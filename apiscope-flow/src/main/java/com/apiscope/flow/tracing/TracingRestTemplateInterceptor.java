@@ -37,12 +37,12 @@ public class TracingRestTemplateInterceptor implements ClientHttpRequestIntercep
         try {
             ClientHttpResponse response = execution.execute(request, body);
             tracingService.recordClientSpan(client, request.getMethod().name(),
-                    request.getURI().getHost(), response.getStatusCode().value(),
+                    TargetAuthority.of(request.getURI()), response.getStatusCode().value(),
                     null, startMs, System.currentTimeMillis());
             return response;
         } catch (IOException | RuntimeException ex) {
             tracingService.recordClientSpan(client, request.getMethod().name(),
-                    request.getURI().getHost(), 0, ex.getClass().getSimpleName(),
+                    TargetAuthority.of(request.getURI()), 0, ex.getClass().getSimpleName(),
                     startMs, System.currentTimeMillis());
             throw ex;
         }

@@ -55,6 +55,11 @@ public class PeerCollector {
         return peers.size();
     }
 
+    /** Configured peer labels (never URLs), for the topology graph. */
+    public List<String> peerLabels() {
+        return peers.stream().map(Peer::label).toList();
+    }
+
     public MergedTrace collect(String traceId, List<Span> localSpans) {
         Map<String, Span> bySpanId = new LinkedHashMap<>();
         localSpans.forEach(span -> bySpanId.putIfAbsent(span.spanId(), span));

@@ -5,6 +5,7 @@ import com.apiscope.flow.model.FlowDoneEvent;
 import com.apiscope.flow.model.FlowRequest;
 import com.apiscope.flow.spi.TraceEventSink;
 import com.apiscope.flow.tracing.TraceContext;
+import com.apiscope.flow.tracing.TargetAuthority;
 import com.apiscope.flow.tracing.TraceParent;
 import com.apiscope.flow.tracing.TracingService;
 import com.apiscope.flow.url.FlowUrlBuilder;
@@ -172,7 +173,7 @@ public class FlowExecutorService {
             });
 
             if (tracing != null && clientContext != null) {
-                tracing.recordClientSpan(clientContext, method, targetUri.getHost(),
+                tracing.recordClientSpan(clientContext, method, TargetAuthority.of(targetUri),
                         response.status(), null, start, System.currentTimeMillis());
             }
             long totalMs   = System.currentTimeMillis() - start;

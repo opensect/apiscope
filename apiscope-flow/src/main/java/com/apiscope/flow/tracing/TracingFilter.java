@@ -17,8 +17,12 @@ import java.util.List;
 /**
  * Creates a server span for traced inbound requests: those carrying a
  * {@code traceparent} header (trace started in another service) or the
- * Flow Tracer's trace header. Ordinary traffic without either header is
- * untouched. APIScope's own endpoints never create server spans.
+ * Flow Tracer's trace header. When {@code recordAllRequests} is on
+ * ({@code apiscope.graph.record-all-requests}, default true) ordinary
+ * traffic also starts a trace — sampling still applies — so the Graph
+ * topology view has live data; turn it off to keep the original
+ * header-only behaviour. APIScope's own endpoints, Actuator and static
+ * noise never create server spans.
  *
  * <p>The trace context is pushed for the request duration so method
  * (aspect), SQL and outbound client spans join the same trace. All
@@ -29,9 +33,15 @@ public class TracingFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(TracingFilter.class);
 
     private final TracingService tracingService;
+    private final boolean recordAllRequests;
 
     public TracingFilter(TracingService tracingService) {
+        this(tracingService, false);
+    }
+
+    public TracingFilter(TracingService tracingService, boolean recordAllRequests) {
         this.tracingService = tracingService;
+        this.recordAllRequests = recordAllRequests;
     }
 
     @Override
@@ -40,7 +50,8 @@ public class TracingFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String traceparent = request.getHeader(TraceParent.HEADER);
         String flowTraceId = request.getHeader(FlowAspect.TRACE_HEADER);
-        if (isApiScopePath(request) || (traceparent == null && flowTraceId == null)) {
+        boolean headerTraced = traceparent != null || flowTraceId != null;
+        if (isExcludedPath(request) || (!headerTraced && !recordAllRequests)) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -89,12 +100,14 @@ public class TracingFilter extends OncePerRequestFilter {
         }
     }
 
-    private boolean isApiScopePath(HttpServletRequest request) {
+    private boolean isExcludedPath(HttpServletRequest request) {
         String uri = request.getRequestURI();
         String contextPath = request.getContextPath();
         String path = uri == null ? ""
                 : contextPath != null && uri.startsWith(contextPath)
                         ? uri.substring(contextPath.length()) : uri;
-        return path.equals("/apiscope") || path.startsWith("/apiscope/");
+        return path.equals("/apiscope") || path.startsWith("/apiscope/")
+                || path.equals("/actuator") || path.startsWith("/actuator/")
+                || path.equals("/favicon.ico") || path.startsWith("/h2-console");
     }
 }

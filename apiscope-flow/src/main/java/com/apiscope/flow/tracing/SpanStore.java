@@ -38,6 +38,11 @@ public class SpanStore {
         return List.copyOf(result);
     }
 
+    /** Copy of every retained span, oldest first; safe to aggregate over. */
+    public synchronized List<Span> snapshot() {
+        return List.copyOf(spans);
+    }
+
     public synchronized int size() {
         return spans.size();
     }

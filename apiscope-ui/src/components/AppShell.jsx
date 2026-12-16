@@ -1,8 +1,8 @@
-import { BookOpen, Bot, Crosshair, FlaskConical, RotateCcw, Workflow } from 'lucide-react'
+import { BookOpen, Bot, Crosshair, FlaskConical, Network, RotateCcw, Workflow } from 'lucide-react'
 
 /**
  * App navigation. Desktop: a labelled sidebar. Narrow screens: a top brand
- * bar plus a bottom tab bar with icon + label, so the four views are
+ * bar plus a bottom tab bar with icon + label, so the five views are
  * always one tap away. The active view is marked with aria-current and a
  * filled violet style — not colour alone.
  */
@@ -27,6 +27,13 @@ const NAV_ITEMS = [
     shortLabel: 'Testing',
     desc: 'Send requests, LLM mock data',
     icon: FlaskConical,
+  },
+  {
+    id: 'graph',
+    label: 'Graph',
+    shortLabel: 'Graph',
+    desc: 'Services, beans, tables & traffic',
+    icon: Network,
   },
   {
     id: 'flow',
@@ -157,7 +164,7 @@ export function MobileTabBar({ tab, onTab }) {
       aria-label="APIScope views"
       className="shrink-0 border-t border-line bg-ink-850 pb-[env(safe-area-inset-bottom)] md:hidden"
     >
-      <ul className="grid grid-cols-4">
+      <ul className="grid grid-cols-5">
         {NAV_ITEMS.map(({ id, label, shortLabel, icon: Icon }) => {
           const active = tab === id
           return (

@@ -1,10 +1,13 @@
-import { useCallback, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useRef, useState } from 'react'
 import { MobileTabBar, MobileTopBar, Sidebar } from './components/AppShell'
 import StatusStrip from './components/StatusStrip'
 import AiChat from './components/AiChat'
 import ApiExplorer from './components/ApiExplorer'
 import FlowTracer from './components/FlowTracer'
 import ApiTester from './components/ApiTester'
+// The Graph view (and d3-force) load on first visit only, so the initial
+// bundle every other view pays for stays lean.
+const GraphView = lazy(() => import('./components/graph/GraphView'))
 
 export default function App() {
   const [tab, setTab] = useState('explorer')
@@ -15,6 +18,14 @@ export default function App() {
   // Cross-view navigation from chat source chips: { method, path, nonce }
   const [explorerFocus, setExplorerFocus] = useState(null)
   const [testingPrefill, setTestingPrefill] = useState(null)
+  // Graph mounts lazily on first visit, then stays mounted (hidden) so
+  // its tabs keep their state when jumping to the Explorer and back.
+  const [graphVisited, setGraphVisited] = useState(false)
+
+  const handleTab = useCallback((id) => {
+    if (id === 'graph') setGraphVisited(true)
+    setTab(id)
+  }, [])
   const nonceRef = useRef(0)
 
   const handleAskAI = useCallback((question) => {
@@ -49,7 +60,7 @@ export default function App() {
       >
         Skip to content
       </a>
-      <Sidebar tab={tab} onTab={setTab} onNewChat={handleNewChat} />
+      <Sidebar tab={tab} onTab={handleTab} onNewChat={handleNewChat} />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <MobileTopBar onNewChat={handleNewChat} />
@@ -68,6 +79,19 @@ export default function App() {
           <div className={tab === 'testing' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
             <ApiTester prefill={testingPrefill} />
           </div>
+          {graphVisited && (
+            <div className={tab === 'graph' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+              <Suspense
+                fallback={
+                  <p className="px-6 py-10 text-sm text-slate-300" role="status">
+                    Loading the Graph view…
+                  </p>
+                }
+              >
+                <GraphView onOpenEndpoint={handleSourceSelect} />
+              </Suspense>
+            </div>
+          )}
           {tab === 'flow' && <FlowTracer />}
           <div className={tab === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
             <AiChat
@@ -80,7 +104,7 @@ export default function App() {
             />
           </div>
         </main>
-        <MobileTabBar tab={tab} onTab={setTab} />
+        <MobileTabBar tab={tab} onTab={handleTab} />
       </div>
     </div>
   )

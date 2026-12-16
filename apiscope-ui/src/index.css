@@ -86,9 +86,19 @@ body {
   background: rgb(139 92 246 / 0.55);
 }
 
+/* Pulsing ring on the live node in the Graph view's Request Flow tab */
+@keyframes graph-pulse {
+  0%, 100% { opacity: 0.9; stroke-width: 2; }
+  50% { opacity: 0.25; stroke-width: 5; }
+}
+.graph-pulse {
+  animation: graph-pulse 1.1s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .typing-dot,
-  .fade-in {
+  .fade-in,
+  .graph-pulse {
     animation: none;
   }
 }

@@ -65,7 +65,11 @@ public class ApiScopeMvcConfigurer implements WebMvcConfigurer {
                         // /status is read-only and cheap, and the UI polls it
                         // to show health — rate-limiting it would make a
                         // healthy backend look down.
-                        "/apiscope/api/status"
+                        "/apiscope/api/status",
+                        // Graph views are read-only and served from cached
+                        // graphs / in-memory buckets; the UI polls them for
+                        // live refresh, so they are not rate-limited either.
+                        "/apiscope/api/graph/**"
                         // /admin/reindex is deliberately NOT excluded: it is the
                         // most expensive endpoint and must stay rate-limited.
                 );

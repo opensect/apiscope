@@ -59,6 +59,18 @@ import java.util.List;
  * apiscope.index.peer-timeout-seconds=5     # peer endpoint fetch timeout
  * apiscope.index.peer-max-response-kb=1024  # peer endpoint payload cap
  * apiscope.security.allow-remote-admin=false # explicit remote reindex/mock opt-out
+ * apiscope.graph.enabled=true               # interactive Graph view + /graph/* APIs
+ * apiscope.graph.topology-window-minutes=60 # default topology/traffic window
+ * apiscope.graph.topology-window-options-minutes=5,15,60,360 # UI window choices
+ * apiscope.graph.refresh-seconds=5          # Graph view live-refresh interval
+ * apiscope.graph.max-nodes=200              # topology/database node cap
+ * apiscope.graph.traffic-bucket-seconds=10  # traffic time-series bucket size
+ * apiscope.graph.traffic-retention-buckets=180 # traffic buckets kept per endpoint
+ * apiscope.graph.traffic-max-endpoints=500  # endpoints tracked for traffic
+ * apiscope.graph.max-beans=300              # bean-graph node cap
+ * apiscope.graph.recent-traces-limit=20     # traces returned per node/edge click
+ * apiscope.graph.record-all-requests=true   # record server spans for ordinary
+ *                                           # traffic too (feeds topology)
  * </pre>
  */
 @ConfigurationProperties(prefix = "apiscope")
@@ -78,7 +90,8 @@ public record ApiScopeProperties(
         List<String>                                       peers,
         String                                             peerToken,
         @DefaultValue @Valid                               Index     index,
-        @DefaultValue @Valid                               Security  security
+        @DefaultValue @Valid                               Security  security,
+        @DefaultValue @Valid                               Graph     graph
 ) {
 
     // @ConstructorBinding: with the compatibility constructors below, Boot
@@ -93,6 +106,18 @@ public record ApiScopeProperties(
         peerToken = peerToken == null || peerToken.isBlank() ? null : peerToken.trim();
         index = index == null ? Index.defaults() : index;
         security = security == null ? Security.defaults() : security;
+        graph = graph == null ? Graph.defaults() : graph;
+    }
+
+    /** Compatibility constructor predating {@code apiscope.graph.*}. */
+    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
+                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
+                                 String adminToken, Llm llm, Retrieval retrieval,
+                                 Tracing tracing, List<String> peers, String peerToken,
+                                 Index index, Security security) {
+        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
+                llm, retrieval, tracing, peers, peerToken, index, security,
+                Graph.defaults());
     }
 
     /** Compatibility constructor predating shared peers/index/security settings. */
@@ -130,7 +155,8 @@ public record ApiScopeProperties(
                 + ", adminToken=" + (adminToken == null ? "unset" : "***")
                 + ", peerCount=" + effectivePeers().size()
                 + ", peerToken=" + (effectivePeerToken() == null ? "unset" : "***")
-                + ", index=" + index + ", security=" + security + "]";
+                + ", index=" + index + ", security=" + security
+                + ", graph=" + graph + "]";
     }
 
 
@@ -252,6 +278,74 @@ public record ApiScopeProperties(
             @DefaultValue("false") boolean allowRemoteAdmin
     ) {
         public static Security defaults() { return new Security(false); }
+    }
+
+    /**
+     * Interactive graph settings — maps to {@code apiscope.graph.*}.
+     * The Graph view (service topology, live request flow, endpoint
+     * traffic, bean dependencies, database schema) is read-only and built
+     * from in-memory data the app already retains (spans, traffic buckets,
+     * the Spring context, the JPA metamodel); disabling it removes the
+     * {@code /apiscope/api/graph/*} endpoints and stops traffic recording.
+     * Every cap exists so the graph can never grow unbounded inside a
+     * host app; hitting a cap sets a {@code truncated} flag in responses
+     * instead of failing.
+     */
+    public record Graph(
+            @DefaultValue("true") boolean enabled,
+            @DefaultValue("60") @Min(1) @Max(10080) int topologyWindowMinutes,
+            List<Integer> topologyWindowOptionsMinutes,
+            @DefaultValue("5") @Min(1) @Max(300) int refreshSeconds,
+            @DefaultValue("200") @Min(10) @Max(5000) int maxNodes,
+            @DefaultValue("10") @Min(1) @Max(3600) int trafficBucketSeconds,
+            @DefaultValue("180") @Min(1) @Max(10000) int trafficRetentionBuckets,
+            @DefaultValue("500") @Min(1) @Max(10000) int trafficMaxEndpoints,
+            @DefaultValue("300") @Min(10) @Max(5000) int maxBeans,
+            @DefaultValue("20") @Min(1) @Max(200) int recentTracesLimit,
+            @DefaultValue("true") boolean recordAllRequests
+    ) {
+        // @ConstructorBinding: with the compatibility constructor below,
+        // Boot cannot infer which constructor binds apiscope.graph.*.
+        @ConstructorBinding
+        public Graph {
+            topologyWindowOptionsMinutes =
+                    topologyWindowOptionsMinutes == null
+                            || topologyWindowOptionsMinutes.isEmpty()
+                            ? List.of(5, 15, 60, 360)
+                            : topologyWindowOptionsMinutes.stream()
+                                    .filter(option -> option != null && option > 0)
+                                    .distinct().sorted().toList();
+            if (topologyWindowOptionsMinutes.isEmpty()) {
+                topologyWindowOptionsMinutes = List.of(60);
+            }
+            // Direct construction (tests) may pass zeros; normalise to the
+            // documented defaults instead of failing on unset values.
+            if (topologyWindowMinutes <= 0) topologyWindowMinutes = 60;
+            if (refreshSeconds <= 0) refreshSeconds = 5;
+            if (maxNodes <= 0) maxNodes = 200;
+            if (trafficBucketSeconds <= 0) trafficBucketSeconds = 10;
+            if (trafficRetentionBuckets <= 0) trafficRetentionBuckets = 180;
+            if (trafficMaxEndpoints <= 0) trafficMaxEndpoints = 500;
+            if (maxBeans <= 0) maxBeans = 300;
+            if (recentTracesLimit <= 0) recentTracesLimit = 20;
+        }
+
+        /** Compatibility constructor predating {@code record-all-requests}. */
+        public Graph(boolean enabled, int topologyWindowMinutes,
+                     List<Integer> topologyWindowOptionsMinutes, int refreshSeconds,
+                     int maxNodes, int trafficBucketSeconds,
+                     int trafficRetentionBuckets, int trafficMaxEndpoints,
+                     int maxBeans, int recentTracesLimit) {
+            this(enabled, topologyWindowMinutes, topologyWindowOptionsMinutes,
+                    refreshSeconds, maxNodes, trafficBucketSeconds,
+                    trafficRetentionBuckets, trafficMaxEndpoints, maxBeans,
+                    recentTracesLimit, true);
+        }
+
+        public static Graph defaults() {
+            return new Graph(true, 60, List.of(5, 15, 60, 360), 5, 200,
+                    10, 180, 500, 300, 20, true);
+        }
     }
 
     /**

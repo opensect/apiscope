@@ -37,13 +37,13 @@ public class TracingWebClientFilter implements ExchangeFilterFunction {
                 .build();
         long startMs = System.currentTimeMillis();
         String method = request.method().name();
-        String host = request.url().getHost();
+        String target = TargetAuthority.of(request.url());
         return next.exchange(traced)
                 .doOnSuccess(response -> tracingService.recordClientSpan(
-                        client, method, host, response.statusCode().value(), null,
+                        client, method, target, response.statusCode().value(), null,
                         startMs, System.currentTimeMillis()))
                 .doOnError(ex -> tracingService.recordClientSpan(
-                        client, method, host, 0, ex.getClass().getSimpleName(),
+                        client, method, target, 0, ex.getClass().getSimpleName(),
                         startMs, System.currentTimeMillis()));
     }
 }

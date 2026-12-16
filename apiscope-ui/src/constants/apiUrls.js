@@ -22,3 +22,17 @@ export const TESTING_EXECUTE_URL   = `${BASE_URL}/apiscope/api/testing/execute`
 export const TESTING_MOCK_DATA_URL = `${BASE_URL}/apiscope/api/testing/mock-data`
 export const llmModelsUrl = (provider) =>
   `${BASE_URL}/apiscope/api/llm/models?provider=${encodeURIComponent(provider)}`
+
+// Graph view (topology / beans / database / traffic). All GET, JSON.
+export const graphTopologyUrl = (windowMinutes) =>
+  `${BASE_URL}/apiscope/api/graph/topology?windowMinutes=${encodeURIComponent(windowMinutes)}`
+export const graphNodeUrl = (service, windowMinutes) =>
+  `${BASE_URL}/apiscope/api/graph/node?service=${encodeURIComponent(service)}` +
+  `&windowMinutes=${encodeURIComponent(windowMinutes)}`
+export const graphEdgeTracesUrl = (source, target, windowMinutes) =>
+  `${BASE_URL}/apiscope/api/graph/edge-traces?source=${encodeURIComponent(source)}` +
+  `&target=${encodeURIComponent(target)}&windowMinutes=${encodeURIComponent(windowMinutes)}`
+export const GRAPH_BEANS_URL = `${BASE_URL}/apiscope/api/graph/beans`
+export const GRAPH_DATABASE_URL = `${BASE_URL}/apiscope/api/graph/database`
+export const graphTrafficUrl = (windowMinutes) =>
+  `${BASE_URL}/apiscope/api/graph/traffic?windowMinutes=${encodeURIComponent(windowMinutes)}`

@@ -39,6 +39,21 @@ class SpanStoreTest {
     }
 
     @Test
+    void snapshotReturnsCopyOfAllSpansOldestFirst() {
+        SpanStore store = new SpanStore(1000);
+        String traceId = TraceParent.newTraceId();
+        store.add(span(traceId, "0000000000000001", 10));
+        store.add(span(TraceParent.newTraceId(), "0000000000000002", 20));
+
+        var snapshot = store.snapshot();
+        store.add(span(traceId, "0000000000000003", 30));
+
+        assertThat(snapshot).extracting(Span::spanId)
+                .containsExactly("0000000000000001", "0000000000000002");
+        assertThat(store.size()).isEqualTo(3);
+    }
+
+    @Test
     void samplingRatioIsDeterministic() {
         TracingProperties half = new TracingProperties(
                 true, null, java.util.List.of(), null, 0.5, 1000, 2);

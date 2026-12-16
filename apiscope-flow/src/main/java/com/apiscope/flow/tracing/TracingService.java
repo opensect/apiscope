@@ -4,6 +4,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 
+import java.net.URI;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +29,8 @@ public class TracingService {
     private final SpanStore spanStore;
     private final String serviceName;
     private final String dbSystem;
+    /** host:port authority -> configured peer label, for client spans. */
+    private final Map<String, String> peerLabelsByAuthority;
 
     public TracingService(TracingProperties properties, SpanStore spanStore,
                           Environment environment) {
@@ -34,6 +38,7 @@ public class TracingService {
         this.spanStore = spanStore;
         this.serviceName = resolveServiceName(properties, environment);
         this.dbSystem = resolveDbSystem(environment);
+        this.peerLabelsByAuthority = resolvePeerLabels(properties);
     }
 
     public String serviceName() {
@@ -88,15 +93,44 @@ public class TracingService {
                 attributes, startMs, endMs);
     }
 
+    /**
+     * Records an outbound HTTP call. {@code target} is the host:port
+     * authority (see {@link TargetAuthority}); it is split into the
+     * OpenTelemetry {@code server.address} / {@code server.port}
+     * attributes, and when it matches a configured {@code label=url}
+     * peer the span also carries {@code peer.service=<label>} so the
+     * topology graph can name the target service. Peer URLs themselves
+     * are never recorded. A bare host (no port) still works and simply
+     * gets no port or peer label.
+     */
     public void recordClientSpan(TraceContext context, String method, String target,
                                  int statusCode, String errorType,
                                  long startMs, long endMs) {
         Map<String, Object> attributes = new LinkedHashMap<>();
         if (method != null) attributes.put("http.request.method", method);
-        if (target != null) attributes.put("server.address", target);
+        String peerLabel = null;
+        try {
+            TargetAuthority.HostPort hostPort = TargetAuthority.parse(target);
+            if (hostPort.host() != null) {
+                attributes.put("server.address", hostPort.host());
+            }
+            if (hostPort.port() != null) {
+                attributes.put("server.port", hostPort.port());
+                peerLabel = peerLabelsByAuthority.get(
+                        TargetAuthority.normalize(target.trim()));
+                if (peerLabel != null) attributes.put("peer.service", peerLabel);
+            }
+        } catch (Throwable t) {
+            // Enrichment is best-effort; the span itself still records.
+            log.debug("Client span target enrichment failed: {}", t.toString());
+        }
         if (statusCode > 0) attributes.put("http.response.status_code", statusCode);
         if (errorType != null) attributes.put("error.type", errorType);
-        record(context, (method == null ? "HTTP" : method) + " " + target, "client",
+        String displayTarget = peerLabel != null ? peerLabel : target;
+        String operation = (method == null ? "HTTP" : method)
+                + (displayTarget == null || displayTarget.isBlank()
+                        ? "" : " " + displayTarget);
+        record(context, operation, "client",
                 statusCode >= 500 || errorType != null ? "error" : "ok",
                 attributes, startMs, endMs);
     }
@@ -134,6 +168,28 @@ public class TracingService {
         } catch (Throwable t) {
             log.debug("Tracing span recording failed: {}", t.toString());
         }
+    }
+
+    /**
+     * Maps each configured peer's host:port authority to its label, so a
+     * client span to that authority can be attributed to the named
+     * service. Only the label is ever exposed; peer URLs stay private.
+     */
+    private Map<String, String> resolvePeerLabels(TracingProperties properties) {
+        Map<String, String> labels = new HashMap<>();
+        try {
+            for (PeerCollector.Peer peer : PeerCollector.parsePeers(properties.peers())) {
+                String authority = TargetAuthority.of(URI.create(peer.baseUrl()));
+                if (authority != null) {
+                    labels.putIfAbsent(TargetAuthority.normalize(authority),
+                            peer.label());
+                }
+            }
+        } catch (Throwable t) {
+            log.debug("Peer label resolution failed: {}", t.toString());
+            return Map.of();
+        }
+        return Map.copyOf(labels);
     }
 
     private String resolveServiceName(TracingProperties properties, Environment environment) {

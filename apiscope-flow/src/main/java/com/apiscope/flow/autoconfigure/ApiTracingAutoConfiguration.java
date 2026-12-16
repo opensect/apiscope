@@ -1,5 +1,7 @@
 package com.apiscope.flow.autoconfigure;
 
+import com.apiscope.flow.graph.GraphSettings;
+import com.apiscope.flow.graph.GraphTopologyController;
 import com.apiscope.flow.guard.FlowGuardSettings;
 import com.apiscope.flow.guard.LoopbackAccessGuard;
 import com.apiscope.flow.tracing.PeerCollector;
@@ -121,6 +123,26 @@ public class ApiTracingAutoConfiguration {
     }
 
     /**
+     * Topology graph over the span store. Registered here so it exists
+     * only when tracing is enabled (the UI explains the 404 otherwise),
+     * and removed entirely by {@code apiscope.graph.enabled=false}. The
+     * data is trace-derived, so it keeps the loopback-only guard.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "apiscope.graph", name = "enabled",
+            havingValue = "true", matchIfMissing = true)
+    public GraphTopologyController graphTopologyController(
+            TracingService tracingService, PeerCollector peerCollector,
+            Environment environment) {
+        boolean allowRemoteAccess =
+                FlowGuardSettings.fromEnvironment(environment).allowRemoteAccess();
+        return new GraphTopologyController(tracingService, peerCollector,
+                GraphSettings.fromEnvironment(environment),
+                new LoopbackAccessGuard(allowRemoteAccess, "APIScope graph"));
+    }
+
+    /**
      * Effective peer configuration: shared {@code apiscope.peers} /
      * {@code apiscope.peer-token} win when set, otherwise the
      * tracing-specific values apply. Never logs peer URLs or the token.
@@ -142,9 +164,12 @@ public class ApiTracingAutoConfiguration {
     }
 
     @Bean
-    public FilterRegistrationBean<TracingFilter> tracingFilter(TracingService tracingService) {
+    public FilterRegistrationBean<TracingFilter> tracingFilter(
+            TracingService tracingService, Environment environment) {
+        GraphSettings graph = GraphSettings.fromEnvironment(environment);
+        boolean recordAll = graph.enabled() && graph.recordAllRequests();
         FilterRegistrationBean<TracingFilter> registration =
-                new FilterRegistrationBean<>(new TracingFilter(tracingService));
+                new FilterRegistrationBean<>(new TracingFilter(tracingService, recordAll));
         registration.addUrlPatterns("/*");
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         return registration;

@@ -11,6 +11,7 @@
 - **API Explorer** — every endpoint with inputs, outputs, constraints, deprecation and auth badges.
 - **API Testing** — send real requests to your own app from the UI, with **LLM-generated mock data** filling the fields from what the API takes as input.
 - **Flow Tracer** — watch the live method-call + SQL chain as an endpoint executes, and **distributed tracing** across microservices with OpenTelemetry-compatible trace context (service-to-service latency, failures, trace IDs).
+- **Interactive Graph** — click through live service topology (animated traffic flow, error/latency heat), a function-call graph that lights up as a request executes, endpoint traffic charts, the Spring bean dependency graph, and the database schema linked to endpoints. Every node fetches live data from the backend.
 - **Your choice of LLM** — Ollama (local, free), OpenAI, Groq or Google Gemini, one small provider file each; or keep your own Spring AI beans.
 - **Failures are visible** — a persistent status strip and in-chat banners show backend/index/provider health in plain English. No silent failures.
 - **Works for monoliths and microservices** — all common controller styles, parameter types and DTO shapes; hundreds of endpoints are fine.
@@ -33,6 +34,7 @@
 - [Configuration Reference](#configuration-reference)
 - [Compatibility](#compatibility)
 - [Distributed Tracing](#distributed-tracing)
+- [Interactive Graph](#interactive-graph)
 - [Multi-Service Aggregation](#multi-service-aggregation)
 - [Contributing](#contributing)
 - [How Chat Retrieval Works](#how-chat-retrieval-works)
@@ -284,7 +286,7 @@ npm run build
 | URL | Description |
 |-----|-------------|
 | `http://localhost:8080/` | Redirects to the APIScope UI |
-| `http://localhost:8080/apiscope` | APIScope UI — AI Chat + API Explorer + API Testing + Flow Tracer |
+| `http://localhost:8080/apiscope` | APIScope UI — AI Chat + API Explorer + API Testing + Flow Tracer + Graph |
 | `http://localhost:8080/apiscope/` | Same as above (trailing slash) |
 | `http://localhost:8080/swagger-ui.html` | Swagger UI (sample app only) |
 | `http://localhost:8080/v3/api-docs` | Raw OpenAPI JSON spec (sample app only) |
@@ -310,6 +312,12 @@ npm run build
 | `GET` | `/apiscope/api/flow/trace/{traceId}` | Flow Tracer: SSE stream of live method/SQL events for a trace |
 | `GET` | `/apiscope/api/flow/traces/{traceId}` | Distributed trace: merged spans from this service + configured peers (needs `apiscope.tracing.enabled=true`) |
 | `GET` | `/apiscope/api/flow/spans/{traceId}` | This service's spans for a trace (peer collection endpoint) |
+| `GET` | `/apiscope/api/graph/topology?windowMinutes=60` | Graph: service/database topology aggregated from retained spans (loopback-guarded like trace reads; needs tracing + graph enabled) |
+| `GET` | `/apiscope/api/graph/node?service=billing&windowMinutes=60` | Graph: one node's operations + recent traces |
+| `GET` | `/apiscope/api/graph/edge-traces?source=payment&target=billing` | Graph: recent traces that travelled one topology edge |
+| `GET` | `/apiscope/api/graph/beans` | Graph: Spring bean dependency graph (application beans by layer) |
+| `GET` | `/apiscope/api/graph/database` | Graph: JPA tables/columns/relations with inferred linked endpoints |
+| `GET` | `/apiscope/api/graph/traffic?windowMinutes=60` | Graph: per-endpoint traffic time-series buckets |
 
 ### API Testing
 
@@ -375,6 +383,10 @@ Inputs & Outputs panel shows both sides, and chat context includes them.
 
 Recent work (see git history for details):
 
+- **Interactive Graph view** — service topology with animated live traffic,
+  function-call flow graph, endpoint traffic charts/heatmap, bean
+  dependency graph and database schema view; see
+  [Interactive Graph](#interactive-graph).
 - **Multi-service aggregated index** — `apiscope.peers` aggregates peer
   services' endpoints into one chat/Explorer, embedded locally with
   service-labelled sources; see
@@ -553,6 +565,17 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 | `apiscope.tracing.max-spans` | `10000` | In-memory span retention cap (oldest evicted) |
 | `apiscope.tracing.peer-timeout-seconds` | `2` | Per-peer span fetch timeout |
 | `apiscope.flow.allow-remote-access` | `false` | Explicit opt-out: allow non-loopback Flow Tracer + API Testing execute without token/login. Does **not** unprotect reindex/mock-data. Only enable behind your own authentication |
+| `apiscope.graph.enabled` | `true` | Interactive Graph view + `/apiscope/api/graph/*` endpoints; `false` removes them and stops traffic recording |
+| `apiscope.graph.topology-window-minutes` | `60` | Default topology/traffic time window |
+| `apiscope.graph.topology-window-options-minutes` | `5,15,60,360` | Window choices offered in the Graph UI |
+| `apiscope.graph.refresh-seconds` | `5` | Graph live-refresh interval (paused while the tab is hidden) |
+| `apiscope.graph.max-nodes` | `200` | Topology/database node cap (busiest kept, `truncated` flag set) |
+| `apiscope.graph.traffic-bucket-seconds` | `10` | Traffic time-series bucket size |
+| `apiscope.graph.traffic-retention-buckets` | `180` | Traffic buckets kept per endpoint (oldest dropped) |
+| `apiscope.graph.traffic-max-endpoints` | `500` | Endpoints tracked for traffic |
+| `apiscope.graph.max-beans` | `300` | Bean-graph node cap |
+| `apiscope.graph.recent-traces-limit` | `20` | Traces returned per node/edge click |
+| `apiscope.graph.record-all-requests` | `true` | With tracing on, record server spans for ordinary traffic too (sampling applies) so Topology has data; `false` restores header-only tracing |
 | `apiscope.retrieval.candidate-pool-size` | `20` | Hybrid-search candidates gathered before reranking |
 | `apiscope.retrieval.min-score` | `0.15` | Minimum reranked score (0–1); below it chat answers "not found in the scanned APIs" |
 | `apiscope.testing.connect-timeout-seconds` | `5` | API Testing execute connect timeout |
@@ -630,6 +653,58 @@ extends across services (Payment → User → Billing → Database):
   bridge; the span model already follows OTel conventions so one can be
   added without changing the wire shape). Status reports
   `tracing: {enabled, serviceName, peerCount}` (never peer URLs/token).
+
+## Interactive Graph
+
+The **Graph** tab turns data APIScope already retains into clickable,
+live diagrams (custom SVG; `d3-force` is used only to lay out nodes).
+Drag nodes, zoom/pan, search, and click anything — every node and edge
+fetches its detail from the backend. Selecting a node highlights its
+upstream + downstream path and dims the rest; a list view is available
+for keyboard/screen-reader access.
+
+- **Topology** — services (local + configured peers) and databases as
+  nodes, calls as edges (thickness = request volume, label = average
+  latency, animated dots while traffic is recent), aggregated from
+  retained trace spans over a selectable window. Error/latency **heat
+  modes** recolour the graph. Click a service for its operations and
+  recent traces (merged with peer health + endpoint counts), click an
+  edge for the traces that travelled it (click through to the waterfall),
+  or expand a service into its endpoint sub-nodes. Needs
+  `apiscope.tracing.enabled=true` (ordinary traffic is spanned too while
+  `apiscope.graph.record-all-requests=true`, the default; sampling still
+  applies); topology reads keep the loopback guard
+  used for trace data. Client spans record the peer label
+  (`peer.service`) when the call target matches a configured
+  `apiscope.peers` entry — peer URLs are never exposed.
+- **Request Flow** — run an endpoint (bearer token supported, held in
+  memory only) and watch the function-call graph light up live:
+  controller → service → repository → SQL. Click any function for its
+  inputs, outputs, timing and SQL; scrub the replay slider to step
+  through the execution. Uses the Flow Tracer stream
+  (`apiscope.flow.enabled=true`).
+- **Traffic** — per-endpoint request/error/latency time series recorded
+  in bounded in-memory buckets (`apiscope.graph.traffic-*`), shown as a
+  busiest-endpoints heatmap plus a per-endpoint chart. APIScope's own
+  and Actuator paths are not recorded.
+- **Beans** — the Spring bean dependency graph (application beans only,
+  coloured by controller/service/repository/component layer), from bean
+  definitions plus constructor/field/setter type matching. Click a bean
+  for its dependencies, dependents and the endpoints it serves.
+- **Database** — JPA tables, columns (type, primary key, nullable,
+  unique, length) and relations from the metamodel, read reflectively
+  (no JPA dependency added). Endpoints linked to a table are **inferred**
+  (repository → entity, then bean-graph paths to controllers) and
+  labelled as such. Without JPA the view explains that instead of
+  failing.
+
+Honest limits: graphs show what is retained in memory — spans
+(`apiscope.tracing.max-spans`) and traffic buckets age out and are lost
+on restart; this is a live developer view, not a metrics database.
+Caps (`apiscope.graph.max-nodes`, `max-beans`, traffic limits) set a
+`truncated` flag rather than failing, and bean/database graphs are
+computed once and cached (restart to pick up new beans/entities).
+Disable everything with `apiscope.graph.enabled=false`.
 
 ## Multi-Service Aggregation
 
