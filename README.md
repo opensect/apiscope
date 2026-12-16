@@ -161,6 +161,101 @@ You can also pass the profile at runtime:
 mvn spring-boot:run -Dspring-boot.run.profiles=ollama
 ```
 
+The sample app is a plain, independent Spring Boot application: its **only**
+APIScope integration is the `apiscope-spring-boot-starter` dependency in
+`apiscope-sample-app/pom.xml`. There are no APIScope annotations, imports or
+required APIScope settings in the sample code — delete that one dependency
+and it is still a fully working Spring Boot app. That is the point: it shows
+what a real host application looks like, with APIScope observing it from the
+outside.
+
+Beyond the original demo controllers, the sample app implements the
+techniques a real project uses, all inside the same app (no extra module):
+
+- **Downstream billing area** (`/api/v1/billing/**`): layered
+  controller → service → repository, DTO records with Bean Validation, a
+  manual DTO mapper, JPA entities, pagination/sorting (`Page<T>`),
+  idempotent creates (`Idempotency-Key` header), refunds with balance
+  checks, multipart attachment upload, `@Cacheable` reads with eviction on
+  write, async application events (invoice-created → receipt notification),
+  `@ConfigurationProperties`, a global `@RestControllerAdvice` error body,
+  and Actuator health/info/metrics (health includes a downstream check).
+- **Service-to-service clients**: four demo endpoints create/fetch invoices
+  on the downstream billing service over real HTTP, one per technique.
+  `sample.downstream.base-url` defaults to the app's own address, so **one
+  instance demonstrates everything** via self-calls; point it at a second
+  instance and the same code makes true cross-service calls. Connect/read
+  timeouts come from configuration, correlation id / idempotency key /
+  Authorization headers propagate downstream, downstream 4xx passes through,
+  and a down or hung downstream returns a clean `502` — the app stays up.
+
+| Demo endpoint | Technique |
+|---|---|
+| `POST/GET /api/v1/demo/clients/rest-template/invoices[/{id}]` | RestTemplate (classic synchronous client) |
+| `POST/GET /api/v1/demo/clients/rest-client/invoices[/{id}]` | RestClient (Spring Framework 6 fluent client) |
+| `POST/GET /api/v1/demo/clients/web-client/invoices[/{id}]` | WebClient (reactive client, bounded block in MVC) |
+| `POST/GET /api/v1/demo/clients/feign/invoices[/{id}]` | OpenFeign (declarative interface client) |
+| `POST/GET /api/v1/billing/invoices[/{id}]`, `POST/GET /api/v1/billing/invoices/{id}/refunds` | Downstream billing API the clients call |
+| `POST /api/v1/billing/invoices/{id}/attachment` | Multipart file upload |
+| `GET /api/v1/billing/notifications/recent` | Async event processing result |
+
+```bash
+# One instance: downstream defaults to itself
+curl -X POST http://localhost:8080/api/v1/demo/clients/feign/invoices \
+  -H 'Content-Type: application/json' \
+  -d '{"customerName":"Alice Johnson","customerEmail":"alice@example.com",
+       "amount":499.00,"currency":"INR"}'
+```
+
+### Two instances: aggregation + distributed tracing demo
+
+Run the same app twice — `payment-service` calling `billing-service` — to
+see multi-service aggregation and a merged cross-service trace:
+
+```bash
+# Terminal 1: downstream billing instance
+cd apiscope-sample-app
+mvn spring-boot:run -Dspring-boot.run.arguments="\
+  --server.port=8081 --spring.application.name=billing-service \
+  --apiscope.tracing.enabled=true --apiscope.peer-token=demo-peer-token \
+  --apiscope.vector-store-path=/tmp/billing-vector-store.json"
+
+# Terminal 2: payment instance, downstream + peer pointing at billing
+mvn spring-boot:run -Dspring-boot.run.arguments="\
+  --server.port=8080 --spring.application.name=payment-service \
+  --sample.downstream.base-url=http://localhost:8081 \
+  --apiscope.tracing.enabled=true \
+  --apiscope.peers=billing-service=http://localhost:8081 \
+  --apiscope.peer-token=demo-peer-token \
+  --apiscope.vector-store-path=/tmp/payment-vector-store.json"
+```
+
+Then open `http://localhost:8080/apiscope`: the Explorer/chat index contains
+both services' endpoints (labelled by service), and calling any demo
+endpoint above produces one trace spanning both services — outbound
+RestTemplate/RestClient/WebClient/Feign calls propagate the W3C
+`traceparent` automatically when tracing is enabled. Stop the billing
+instance and call a demo endpoint again to see the graceful `502`.
+
+### Security demo profile (off by default)
+
+Default boot is completely open. With the `security-demo` profile, billing
+endpoints require HTTP Basic auth and refunds require the ADMIN role
+(`@PreAuthorize`); liveness (`/actuator/health`, `/api/v1/billing/ping`)
+stays public:
+
+```bash
+mvn spring-boot:run -Dspring-boot.run.arguments="--spring.profiles.active=ollama,security-demo"
+curl -u user:user123 http://localhost:8080/api/v1/billing/invoices          # 200
+curl -u user:user123 -X POST http://localhost:8080/api/v1/billing/invoices/1/refunds \
+  -H 'Content-Type: application/json' -d '{"amount":10.00,"reason":"demo"}'  # 403
+curl -u admin:admin123 -X POST http://localhost:8080/api/v1/billing/invoices/1/refunds \
+  -H 'Content-Type: application/json' -d '{"amount":10.00,"reason":"demo"}'  # 201
+```
+
+Demo credentials only (`sample.security.*`, overridable via environment) —
+never ship them anywhere real.
+
 ---
 
 ## Running the UI (Development)
@@ -506,7 +601,7 @@ extends across services (Payment → User → Billing → Database):
 
 - **W3C Trace Context**: inbound `traceparent`/`tracestate` are continued
   (invalid headers start a new trace, never an error); outbound
-  RestTemplate/WebClient/Feign calls during a traced request propagate
+  RestTemplate/RestClient/WebClient/Feign calls during a traced request propagate
   `traceparent` automatically when those libraries are present. Flow
   Tracer executions use W3C trace IDs, so the live SSE view and the
   distributed view share one ID.

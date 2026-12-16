@@ -2,12 +2,14 @@ package com.apiscope.flow.tracing;
 
 import com.apiscope.flow.guard.LoopbackAccessGuard;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -26,10 +28,14 @@ import java.util.Map;
  * or a loopback caller when no token is configured. These read-only views
  * deliberately do not accept the admin token or a login that the execute
  * endpoints accept — trace-read access is not broadened by that policy.
- * Registered as a bean by the tracing auto-configuration only — no
- * stereotype annotation, so component scanning never picks it up when
- * tracing is disabled.
+ * Registered as a bean by the tracing auto-configuration. The
+ * {@code @RestController} stereotype is required for Spring MVC to detect
+ * the handler methods (a bare {@code @RequestMapping} bean 404s live);
+ * {@code @ConditionalOnProperty} keeps component scanning from picking it
+ * up when tracing is disabled.
  */
+@RestController
+@ConditionalOnProperty(prefix = "apiscope.tracing", name = "enabled", havingValue = "true")
 @RequestMapping("/apiscope/api/flow")
 public class TraceController {
 

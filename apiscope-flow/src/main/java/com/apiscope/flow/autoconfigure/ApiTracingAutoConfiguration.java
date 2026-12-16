@@ -21,6 +21,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.web.client.RestClientCustomizer;
 import org.springframework.boot.web.client.RestTemplateCustomizer;
 import org.springframework.boot.web.reactive.function.client.WebClientCustomizer;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -30,6 +31,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ConfigurationCondition.ConfigurationPhase;
 import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -54,7 +56,7 @@ import java.util.List;
  *
  * <p>Client propagation is registered per client type only when that
  * library is present ({@code @ConditionalOnClass}, optional dependencies)
- * — RestTemplate/WebClient via Boot customizers, Feign via a
+ * — RestTemplate/RestClient/WebClient via Boot customizers, Feign via a
  * {@link RequestInterceptor} bean OpenFeign picks up automatically.</p>
  */
 @AutoConfiguration
@@ -156,6 +158,25 @@ public class ApiTracingAutoConfiguration {
             TracingRestTemplateInterceptor interceptor =
                     new TracingRestTemplateInterceptor(tracingService);
             return restTemplate -> restTemplate.getInterceptors().add(interceptor);
+        }
+    }
+
+    /**
+     * RestClient shares the {@code ClientHttpRequestInterceptor} API with
+     * RestTemplate, so the same interceptor propagates traceparent and
+     * records the client span for both. Registered through Boot's
+     * {@link RestClientCustomizer}, which the auto-configured
+     * {@code RestClient.Builder} applies — clients built from that builder
+     * are traced with no code change.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(RestClient.class)
+    static class RestClientTracingConfig {
+        @Bean
+        RestClientCustomizer tracingRestClientCustomizer(TracingService tracingService) {
+            TracingRestTemplateInterceptor interceptor =
+                    new TracingRestTemplateInterceptor(tracingService);
+            return builder -> builder.requestInterceptor(interceptor);
         }
     }
 

@@ -8,7 +8,8 @@ import org.springframework.http.client.ClientHttpResponse;
 import java.io.IOException;
 
 /**
- * Propagates {@code traceparent} on outbound RestTemplate calls made
+ * Propagates {@code traceparent} on outbound RestTemplate and RestClient
+ * calls made
  * during a traced request and records a client span (its duration vs the
  * remote server span is the service-to-service latency). Calls outside a
  * traced request pass through untouched.

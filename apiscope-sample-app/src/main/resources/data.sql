@@ -56,3 +56,12 @@ INSERT INTO payment (payment_ref, order_ref, amount, currency, status, payment_m
 ('PAY-00000006', 'ORD-00000006', 119.98, 'EUR', 'CAPTURED',    'pm_mc_5105',    'AUTH-667788', '2026-03-15 08:30:00'),
 ('PAY-00000007', 'ORD-00000007', 149.99, 'USD', 'AUTHORISED',  'pm_mc_5555',    'AUTH-778899', '2026-03-20 13:00:00'),
 ('PAY-00000008', 'ORD-00000010',  89.99, 'USD', 'REFUNDED',    'pm_visa_4242',  'AUTH-889900', '2026-04-11 10:00:00');
+
+-- ── Billing invoices (downstream demo area) ─────────────────────────────────
+INSERT INTO invoice (invoice_number, customer_name, customer_email, amount, currency, description, status, refunded_amount, issued_at, due_date, idempotency_key, attachment_name, attachment_size, attachment_content_type, version) VALUES
+('INV-000001', 'Alice Johnson', 'alice@example.com', 299.98, 'USD', 'Order ORD-00000001', 'PAID', 0, '2026-01-20 10:06:00', '2026-02-19', NULL, NULL, NULL, NULL, 0),
+('INV-000002', 'Bob Smith', 'bob@example.com', 199.99, 'USD', 'Order ORD-00000002', 'ISSUED', 0, '2026-02-05 14:31:00', '2026-03-07', NULL, NULL, NULL, NULL, 0),
+('INV-000003', 'Carol Davis', 'carol@example.com', 89.99, 'GBP', 'Order ORD-00000003', 'PARTIALLY_REFUNDED', 20.00, '2026-02-22 09:16:00', '2026-03-24', NULL, NULL, NULL, NULL, 0);
+
+INSERT INTO refund (invoice_id, amount, reason, status, created_at) VALUES
+(3, 20.00, 'Damaged packaging', 'PROCESSED', '2026-02-25 11:00:00');
