@@ -1,5 +1,19 @@
 
-**APIScope** is a Spring Boot starter that turns static API documentation (like Swagger) into an interactive AI Agent — powered by RAG (Retrieval-Augmented Generation). It also provides a real-time **Flow Tracer** that visualizes every method call in your application as it executes.
+# APIScope
+
+[![CI](https://github.com/opensect/apiscope/actions/workflows/ci.yml/badge.svg)](https://github.com/opensect/apiscope/actions/workflows/ci.yml)
+
+**APIScope** is a Spring Boot starter that turns static API documentation (like Swagger) into an interactive AI agent. Add one dependency to your Spring Boot app and it scans your REST endpoints, indexes them for AI search (RAG), and serves a built-in web UI at `/apiscope` — no annotations or extra config required, and it never breaks your host app when something is misconfigured.
+
+**What you get:**
+
+- **AI Chat** — ask questions about your APIs in plain English; answers cite the exact endpoints used, label assumptions, and say "not found" instead of inventing endpoints. Hybrid vector + keyword retrieval with reranking.
+- **API Explorer** — every endpoint with inputs, outputs, constraints, deprecation and auth badges.
+- **API Testing** — send real requests to your own app from the UI, with **LLM-generated mock data** filling the fields from what the API takes as input.
+- **Flow Tracer** — watch the live method-call + SQL chain as an endpoint executes, and **distributed tracing** across microservices with OpenTelemetry-compatible trace context (service-to-service latency, failures, trace IDs).
+- **Your choice of LLM** — Ollama (local, free), OpenAI, Groq or Google Gemini, one small provider file each; or keep your own Spring AI beans.
+- **Failures are visible** — a persistent status strip and in-chat banners show backend/index/provider health in plain English. No silent failures.
+- **Works for monoliths and microservices** — all common controller styles, parameter types and DTO shapes; hundreds of endpoints are fine.
 
 ---
 
@@ -7,6 +21,7 @@
 - [Prerequisites](#prerequisites)
 - [Project Structure](#project-structure)
 - [Setup & Running](#setup--running)
+- [Add APIScope to Your Own App](#add-apiscope-to-your-own-app)
 - [Running the Sample App](#running-the-sample-app)
 - [Running the UI (Development)](#running-the-ui-development)
 - [Accessing the Agent](#accessing-the-agent)
@@ -14,7 +29,13 @@
 - [What's New](#whats-new)
 - [LLM Providers](#llm-providers)
 - [Configuration Reference](#configuration-reference)
+- [Compatibility](#compatibility)
+- [Distributed Tracing](#distributed-tracing)
+- [How Chat Retrieval Works](#how-chat-retrieval-works)
+- [Security](#security)
 - [Known Issues & Fixes](#known-issues--fixes)
+- [What Is It?](#what-is-it)
+- [Use Case: Streamlining Microservice Integration](#use-case-streamlining-microservice-integration)
 
 ---
 
@@ -22,10 +43,10 @@
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| Java | 21+ | [Download](https://adoptium.net/) |
+| Java | 21+ to build this repo; host apps need 17+ | [Download](https://adoptium.net/) |
 | Maven | 3.9+ | [Download](https://maven.apache.org/download.cgi) |
-| Node.js | 18+ | Only needed for UI development |
-| Ollama | Latest | Only needed for local LLM — [Download](https://ollama.com/download) |
+| Node.js | 20+ (CI uses 24) | Only needed for UI development |
+| Ollama | Latest | Only needed for the local LLM — [Download](https://ollama.com/download) |
 
 
 
@@ -49,8 +70,8 @@ APIScope/
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/tharun423/APIScope.git
-cd APIScope
+git clone https://github.com/opensect/apiscope.git
+cd apiscope
 ```
 
 ### 2. Build the Project
@@ -59,7 +80,7 @@ cd APIScope
 mvn clean install -DskipTests
 ```
 
-This builds all modules in order: `core` → `spring-boot-starter` → `sample-app`.
+This builds all modules in order: `core` → `flow` → `spring-boot-starter` → `sample-app`, and installs the starter into your local Maven repository. To run the test suite (276 tests): `mvn test`.
 
 ---
 
@@ -85,6 +106,41 @@ ollama serve
 cd apiscope-sample-app
 mvn spring-boot:run
 ```
+
+---
+
+## Add APIScope to Your Own App
+
+APIScope is not on Maven Central yet, so first build and install it locally
+(`mvn clean install -DskipTests` above), then add the starter to your
+Spring Boot 3.x app:
+
+```xml
+<dependency>
+    <groupId>io.github.tharun423</groupId>
+    <artifactId>apiscope-spring-boot-starter</artifactId>
+    <version>1.0.4</version>
+</dependency>
+```
+
+Pick an LLM provider (see [LLM Providers](#llm-providers)) — for example,
+local and free with Ollama:
+
+```properties
+apiscope.llm.provider=ollama
+```
+
+plus the provider's client library (`spring-ai-starter-model-ollama` for
+Ollama, `spring-ai-openai` for OpenAI/Groq/Gemini — they are optional
+dependencies of the starter so you only carry the SDK you use). Start your
+app and open `http://localhost:8080/apiscope`. Your endpoints are scanned
+and indexed automatically; if anything is misconfigured (missing API key,
+embedding model down), your app still starts and the UI explains what to fix.
+
+Optional switches: `apiscope.flow.enabled=true` for the Flow Tracer,
+`apiscope.tracing.enabled=true` for distributed tracing,
+`apiscope.admin-token=...` to protect the reindex endpoint. Full list in the
+[Configuration Reference](#configuration-reference).
 
 ---
 
@@ -126,10 +182,10 @@ npm run build
 | URL | Description |
 |-----|-------------|
 | `http://localhost:8080/` | Redirects to the APIScope UI |
-| `http://localhost:8080/apiscope` | APIScope UI — AI Chat + API Explorer + Flow Tracer |
+| `http://localhost:8080/apiscope` | APIScope UI — AI Chat + API Explorer + API Testing + Flow Tracer |
 | `http://localhost:8080/apiscope/` | Same as above (trailing slash) |
-| `http://localhost:8080/swagger-ui.html` | Swagger UI for the sample app |
-| `http://localhost:8080/v3/api-docs` | Raw OpenAPI JSON spec |
+| `http://localhost:8080/swagger-ui.html` | Swagger UI (sample app only) |
+| `http://localhost:8080/v3/api-docs` | Raw OpenAPI JSON spec (sample app only) |
 
 ---
 
@@ -146,6 +202,12 @@ npm run build
 | `POST` | `/apiscope/api/admin/reindex` | Force a full re-embedding of all endpoints (rate-limited; requires `X-ApiScope-Admin-Token` header when `apiscope.admin-token` is set) |
 | `POST` | `/apiscope/api/testing/execute` | API Testing: run one real request against your own app (loopback-only, see below) |
 | `POST` | `/apiscope/api/testing/mock-data` | API Testing: generate mock input values for an endpoint (LLM only, no fallback; never sends anything) |
+| `GET` | `/apiscope/api/llm/models?provider=gemini` | List models your API key can use, with capability/token-limit details (see LLM Providers) |
+| `GET` | `/apiscope/api/endpoint-metrics` | Per-endpoint request counts, success rate, response times (when Actuator metrics exist) |
+| `POST` | `/apiscope/api/flow/execute` | Flow Tracer: execute an endpoint and start a live trace (loopback-only; needs `apiscope.flow.enabled=true`) |
+| `GET` | `/apiscope/api/flow/trace/{traceId}` | Flow Tracer: SSE stream of live method/SQL events for a trace |
+| `GET` | `/apiscope/api/flow/traces/{traceId}` | Distributed trace: merged spans from this service + configured peers (needs `apiscope.tracing.enabled=true`) |
+| `GET` | `/apiscope/api/flow/spans/{traceId}` | This service's spans for a trace (peer collection endpoint) |
 
 ### API Testing
 
@@ -201,22 +263,35 @@ nested for DTOs) in `GET /apiscope/api/endpoints`.
 
 ## What's New
 
-### v1.1 — Endpoint Inputs & Outputs Panel
+Recent work (see git history for details):
 
-When you click any endpoint in the **API Explorer** tab, the expanded panel now shows a rich **Inputs & Outputs** section:
-
-| Field | Color | What it shows |
-|---|---|---|
-| **Path Params** | 🟡 Amber | `{id}`, `{accountId}` — path variables extracted from `@PathVariable` |
-| **Query Params** | 🔵 Sky | `?page`, `?size` — query strings extracted from `@RequestParam` |
-| **Request Body** | 🟢 Emerald | DTO class name extracted from `@RequestBody` (e.g. `CreateUserRequest`) |
-| **Response** | 🟣 Violet | Return type, unwrapped from `ResponseEntity<T>` (e.g. `UserResponse`) |
-
-This data is extracted **automatically at startup** from your controller method signatures — no annotations or extra config required.
-
-The same fields are also injected into the LLM context, so the AI gives more accurate answers about request shapes and response types.
-
-> Full details: [`docs/13-endpoint-inputs-outputs.md`](docs/13-endpoint-inputs-outputs.md)
+- **Multi-provider LLM** — Ollama, OpenAI, Groq and Google Gemini, one small
+  provider file each, selected with `apiscope.llm.provider`; separate
+  embedding provider (Groq chat pairs with Ollama embeddings by default).
+  **View available models** asks the provider which models your key can use.
+- **API Testing** — send real requests from the UI with LLM-generated mock
+  data (LLM only, no fallback), through the same guarded execution path as
+  the Flow Tracer.
+- **Distributed tracing** — OpenTelemetry-compatible `traceparent`
+  propagation across services, peer span collection, waterfall UI with
+  service-to-service latency, failures and trace-ID search.
+- **Better RAG retrieval** — hybrid vector + BM25 keyword search, metadata
+  filtering, reranking, context-aware follow-ups, deduplication, source
+  references on every answer, verified facts vs labelled assumptions.
+- **New UI** — AI Chat / API Explorer / API Testing / Flow Tracer with a
+  persistent status strip; ingestion/provider/index failures surface in the
+  chat with a Reindex action instead of failing silently.
+- **Security hardening** — CSP/security headers, same-origin CORS default,
+  SSRF/metadata guards, header allowlists, input limits, rate limiting,
+  XSS-safe rendering, no tokens in browser storage.
+- **Scanner coverage** — all common controller styles for monoliths and
+  microservices (see [Compatibility](#compatibility)); endpoint inputs and
+  outputs (path/query/header/cookie params, request-body fields with
+  constraints, response types) are extracted automatically at startup and
+  shown in the Explorer and used as LLM context.
+- **42 audit bugs fixed** — startup ingestion, starter packaging, Flow
+  SSRF, rate-limit spoofing, sample-app validation and more; test suite
+  grown to 276 tests, CI green on GitHub Actions.
 
 ---
 
@@ -480,7 +555,12 @@ like an admin surface:
 
 ---
 
+## Known Issues & Fixes
 
+Historical fixes from early development (kept for reference):
+
+| # | Issue | Fix |
+|---|-------|-----|
 | 2 | `NoSuchMethodError` on `setObservationConvention` | Removed hardcoded `spring-ai-core:1.0.0-M6` — all versions now governed by `spring-ai-bom:1.0.0` |
 | 3 | `spring-ai-core:1.0.0` not found on Maven Central | Replaced with `spring-ai-model` + `spring-ai-vector-store` + `spring-ai-client-chat` (GA split artifacts) |
 | 4 | HTTP 405 on `/apiscope/api/chat` | Added `WebMvcConfigurer` with CORS + `@Qualifier` on `RequestMappingHandlerMapping` + `GET /chat` fallback handler |
@@ -505,11 +585,12 @@ The agent reads your project's REST endpoints and generates the specific **React
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | Java 21 + Spring Boot 3.4.0 |
-| AI / RAG | Spring AI 1.0.0 GA |
-| LLM (cloud) | OpenAI `gpt-4o-mini` |
+| Backend | Java 21 (host apps 17+) + Spring Boot 3.4.0 |
+| AI / RAG | Spring AI 1.0.0 GA, hybrid vector + BM25 retrieval |
+| LLM (cloud) | OpenAI `gpt-4o-mini`, Groq `llama-3.3-70b-versatile`, Google Gemini |
 | LLM (local) | Ollama `llama3.2` + `nomic-embed-text` |
-| Vector Store | Spring AI `SimpleVectorStore` (in-memory) |
+| Vector Store | Spring AI `SimpleVectorStore` (in-memory, persisted to disk with validity marker) |
+| Tracing | W3C Trace Context, OpenTelemetry span conventions |
 | Frontend | React 18 + Vite + Tailwind CSS |
 
 ### Why use this?
@@ -517,7 +598,7 @@ In large companies, developers waste hours trying to understand complex internal
 
 ---
 
-*Built for the 2026 Open Source Community.* | **APIScope** by [@tharun423](https://github.com/tharun423)
+*Built for the 2026 Open Source Community.* | **APIScope** by [@tharun423](https://github.com/tharun423) — repository: [opensect/apiscope](https://github.com/opensect/apiscope)
 
 ---
 
