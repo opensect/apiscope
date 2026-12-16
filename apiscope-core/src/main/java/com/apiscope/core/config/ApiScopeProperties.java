@@ -41,6 +41,8 @@ import java.util.List;
  * apiscope.llm.embedding-model=...          # optional; provider default otherwise
  * apiscope.llm.base-url=...                 # optional; provider default otherwise
  * apiscope.llm.embedding-base-url=...       # optional; defaults to base-url if same provider
+ * apiscope.llm.models-timeout-seconds=10    # list-models call timeout (GET /apiscope/api/llm/models)
+ * apiscope.llm.models-page-size=100         # list-models page size where the provider pages (max 1000)
  * apiscope.retrieval.candidate-pool-size=20 # hybrid-search candidates before reranking
  * apiscope.retrieval.min-score=0.15         # below this, chat says "not found"
  * apiscope.tracing.enabled=false            # distributed tracing (flow module)
@@ -123,8 +125,13 @@ public record ApiScopeProperties(
             String chatModel,
             String embeddingModel,
             String baseUrl,
-            String embeddingBaseUrl
+            String embeddingBaseUrl,
+            @DefaultValue("10") @Min(1) @Max(120) int modelsTimeoutSeconds,
+            @DefaultValue("100") @Min(1) @Max(1000) int modelsPageSize
     ) {
+        // @ConstructorBinding: with the compatibility constructor below,
+        // Boot cannot infer which constructor binds apiscope.llm.*.
+        @ConstructorBinding
         public Llm {
             provider          = normaliseProvider(provider);
             embeddingProvider = normaliseProvider(embeddingProvider);
@@ -134,6 +141,19 @@ public record ApiScopeProperties(
             embeddingModel    = blankToNull(embeddingModel);
             baseUrl           = blankToNull(baseUrl);
             embeddingBaseUrl  = blankToNull(embeddingBaseUrl);
+            // Direct construction (tests, Llm.none()) passes 0 for the
+            // model-listing settings; normalise to the documented defaults
+            // instead of failing validation on a value nobody set.
+            if (modelsTimeoutSeconds <= 0) modelsTimeoutSeconds = 10;
+            if (modelsPageSize <= 0) modelsPageSize = 100;
+        }
+
+        /** Compatibility constructor predating the model-listing settings. */
+        public Llm(String provider, String embeddingProvider, String apiKey,
+                   String embeddingApiKey, String chatModel, String embeddingModel,
+                   String baseUrl, String embeddingBaseUrl) {
+            this(provider, embeddingProvider, apiKey, embeddingApiKey, chatModel,
+                    embeddingModel, baseUrl, embeddingBaseUrl, 10, 100);
         }
 
         /** No provider selected: host-provided chat/embedding beans are used. */

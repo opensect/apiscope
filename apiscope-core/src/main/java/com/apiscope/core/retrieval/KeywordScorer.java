@@ -119,8 +119,12 @@ class KeywordScorer {
         String spaced = text.replaceAll("([a-z0-9])([A-Z])", "$1 $2");
         List<String> tokens = new ArrayList<>();
         for (String raw : spaced.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) {
-            if (raw.length() < 2 || STOPWORDS.contains(raw)) continue;
-            tokens.add(stem(raw));
+            // Check stopwords before and after stemming so "APIs" (stemmed
+            // to the stopword "api") is dropped like "api" itself.
+            String stemmed = stem(raw);
+            if (raw.length() < 2 || STOPWORDS.contains(raw)
+                    || STOPWORDS.contains(stemmed)) continue;
+            tokens.add(stemmed);
         }
         return tokens;
     }
@@ -129,7 +133,8 @@ class KeywordScorer {
         if (token.endsWith("ies") && token.length() > 4) {
             return token.substring(0, token.length() - 3) + "y";
         }
-        if (token.endsWith("s") && token.length() > 3 && !token.endsWith("ss")) {
+        if (token.endsWith("s") && token.length() > 3
+                && !token.endsWith("ss") && !token.endsWith("us")) {
             return token.substring(0, token.length() - 1);
         }
         return token;

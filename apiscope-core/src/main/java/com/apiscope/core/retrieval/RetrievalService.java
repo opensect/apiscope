@@ -131,8 +131,11 @@ public class RetrievalService {
             if (!ranking.contains(key)) ranking.add(key);
             Candidate candidate = candidates.computeIfAbsent(key,
                     k -> new Candidate(byKey.get(key), document.text()));
-            candidate.vectorRelevance = document.score() != null
+            // Duplicate documents for one endpoint keep the strongest
+            // relevance — a later weaker copy must not drag the score down.
+            double relevance = document.score() != null
                     ? clamp(document.score()) : UNKNOWN_VECTOR_RELEVANCE;
+            candidate.vectorRelevance = Math.max(candidate.vectorRelevance, relevance);
             if (candidate.endpoint == null) {
                 candidate.methodOverride = identity[0];
                 candidate.pathOverride = identity[1];

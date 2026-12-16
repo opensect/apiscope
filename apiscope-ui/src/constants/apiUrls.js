@@ -20,3 +20,5 @@ export const distributedTraceUrl = (traceId) =>
   `${BASE_URL}/apiscope/api/flow/traces/${encodeURIComponent(traceId)}`
 export const TESTING_EXECUTE_URL   = `${BASE_URL}/apiscope/api/testing/execute`
 export const TESTING_MOCK_DATA_URL = `${BASE_URL}/apiscope/api/testing/mock-data`
+export const llmModelsUrl = (provider) =>
+  `${BASE_URL}/apiscope/api/llm/models?provider=${encodeURIComponent(provider)}`

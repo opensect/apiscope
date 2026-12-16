@@ -285,6 +285,39 @@ apiscope.llm.embedding-provider=gemini
   the persisted vector store file (and its `.meta` sidecar) or trigger
   `POST /apiscope/api/admin/reindex` after switching.
 
+### Which models can my API key use?
+
+Model names change as providers evolve, so APIScope can ask the provider
+directly. In the UI, **View available models** (in the status strip, shown
+when a provider is selected) lists every model your configured key can
+use — display name, exact model id with a copy button, chat/embedding
+capability, token limits where the provider reports them, and a marker on
+the model you are currently configured with. Copy an id into
+`apiscope.llm.chat-model` or `apiscope.llm.embedding-model`.
+
+The same data is available as an API:
+
+```
+GET /apiscope/api/llm/models?provider=gemini
+```
+
+`provider` is `ollama`, `openai`, `groq` or `gemini` and defaults to the
+configured chat provider. The provider does not have to be selected — with
+only `GEMINI_API_KEY` set, `?provider=gemini` already works, which makes it
+easy to sanity-check model names before switching. Gemini is queried via
+Google's native `GET /v1beta/models` API (key in the `x-goog-api-key`
+header, all pages merged) for the richest details; OpenAI/Groq use their
+OpenAI-compatible `GET /models`, Ollama uses `GET /api/tags`. The response
+is `{provider, configuredChatModel, configuredEmbeddingModel, models[]}`
+with each model carrying `id`, `displayName`, `description`,
+`inputTokenLimit`, `outputTokenLimit`, `supportedMethods`, `chat`,
+`embedding`, `configuredChat`, `configuredEmbedding`, sorted chat-capable
+first. The endpoint is rate-limited (each call spends a request against
+your key); the key itself is never returned. Failures answer
+`{error, kind}` in plain English: `503 llm-not-configured` (no
+provider/key — the message names the env var to set), `502
+llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
+
 ---
 
 ## Configuration Reference
@@ -307,6 +340,8 @@ apiscope.llm.embedding-provider=gemini
 | `apiscope.llm.embedding-model` | per provider (see table) | Embedding model override |
 | `apiscope.llm.base-url` | per provider | Chat endpoint base URL override |
 | `apiscope.llm.embedding-base-url` | `base-url` if same provider, else per provider | Embedding endpoint base URL override |
+| `apiscope.llm.models-timeout-seconds` | `10` | Timeout for the list-models call (`GET /apiscope/api/llm/models`) |
+| `apiscope.llm.models-page-size` | `100` | Page size for providers that page their model list (Gemini; max 1000) |
 | `apiscope.flow.enabled` | `false` | Enable the Flow Tracer |
 | `apiscope.tracing.enabled` | `false` | Enable distributed tracing (W3C trace context, spans, peer collection) |
 | `apiscope.tracing.service-name` | `spring.application.name` | Service name shown on spans |

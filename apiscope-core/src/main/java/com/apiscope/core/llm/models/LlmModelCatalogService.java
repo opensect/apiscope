@@ -1,0 +1,160 @@
+package com.apiscope.core.llm.models;
+
+import com.apiscope.core.config.ApiScopeProperties;
+import com.apiscope.core.llm.LlmProviderDefinition;
+import com.apiscope.core.llm.LlmProviderDefinitions;
+import com.apiscope.core.llm.LlmSettings;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.stereotype.Service;
+
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Function;
+
+/**
+ * Resolves which provider's models to list and with what key/base URL,
+ * delegates the upstream call to that provider's {@link LlmModelCatalog},
+ * then sorts and marks the currently configured models.
+ *
+ * <p>The requested provider does not have to be the selected chat/embedding
+ * provider: with only {@code GEMINI_API_KEY} set, {@code ?provider=gemini}
+ * lists Gemini models so the user can sanity-check model names before
+ * selecting the provider. Base-URL/model overrides from
+ * {@code apiscope.llm.*} apply only to the side that provider is selected
+ * for; otherwise the provider defaults apply. Keys come from properties /
+ * environment only and are never logged or returned.</p>
+ */
+@Service
+public class LlmModelCatalogService {
+
+    private final ApiScopeProperties properties;
+    private final Environment environment;
+    private final Collection<LlmProviderDefinition> definitions;
+    private final Collection<LlmModelCatalog> catalogs;
+
+    @Autowired
+    public LlmModelCatalogService(ApiScopeProperties properties, Environment environment) {
+        this(properties, environment,
+                LlmProviderDefinitions.load(), LlmModelCatalogs.load());
+    }
+
+    /** Explicit registries, for tests. */
+    public LlmModelCatalogService(ApiScopeProperties properties, Environment environment,
+                                  Collection<LlmProviderDefinition> definitions,
+                                  Collection<LlmModelCatalog> catalogs) {
+        this.properties = properties;
+        this.environment = environment;
+        this.definitions = definitions == null ? List.of() : definitions;
+        this.catalogs = catalogs == null ? List.of() : catalogs;
+    }
+
+    /**
+     * Models for {@code requestedProvider} (blank = the configured chat
+     * provider). Throws {@link ModelCatalogException} with a plain-English
+     * message for every failure — never a silent empty list.
+     */
+    public LlmModelsResponse listModels(String requestedProvider) {
+        ApiScopeProperties.Llm llm = properties.llm();
+        Function<String, String> env = LlmSettings.envLookup(environment);
+        LlmSettings settings = LlmSettings.resolve(llm, env, definitions);
+
+        String provider = normalise(requestedProvider);
+        if (provider == null) provider = selectedChatProvider(settings);
+        LlmProviderDefinition definition = definitionFor(provider);
+        LlmModelCatalog catalog = catalogFor(provider);
+
+        boolean chatSide = provider.equals(settings.chat().provider());
+        boolean embeddingSide = provider.equals(settings.embedding().provider());
+        String apiKey = resolveKey(definition, settings, chatSide, embeddingSide, env);
+        if (definition.apiKeyRequired() && apiKey == null) {
+            throw new ModelCatalogException(ModelCatalogException.Kind.NOT_CONFIGURED,
+                    "No API key is set for " + provider + " — set "
+                            + definition.apiKeyEnvVar()
+                            + " (or apiscope.llm.api-key) and restart the app, "
+                            + "then try again.");
+        }
+        String baseUrl = chatSide && settings.chat().baseUrl() != null
+                ? settings.chat().baseUrl()
+                : embeddingSide && settings.embedding().baseUrl() != null
+                        ? settings.embedding().baseUrl()
+                        : definition.defaultBaseUrl();
+
+        List<LlmModelInfo> models = catalog.listModels(new ModelCatalogRequest(
+                baseUrl, apiKey, llm.modelsTimeoutSeconds(), llm.modelsPageSize()));
+
+        String configuredChat = chatSide ? settings.chat().model() : null;
+        String configuredEmbedding = embeddingSide ? settings.embedding().model() : null;
+        List<LlmModelInfo> marked = models.stream()
+                .map(model -> model.withConfigured(
+                        model.id().equals(configuredChat),
+                        model.id().equals(configuredEmbedding)))
+                .sorted(MODEL_ORDER)
+                .toList();
+        return new LlmModelsResponse(provider, configuredChat, configuredEmbedding, marked);
+    }
+
+    /** Chat-capable first, then embedding-only, then the rest; A–Z by id. */
+    private static final Comparator<LlmModelInfo> MODEL_ORDER =
+            Comparator.comparingInt((LlmModelInfo model) ->
+                            model.chat() ? 0 : model.embedding() ? 1 : 2)
+                    .thenComparing(LlmModelInfo::id, String.CASE_INSENSITIVE_ORDER);
+
+    private String selectedChatProvider(LlmSettings settings) {
+        String provider = settings.chat().provider();
+        if (provider == null || "host".equals(provider)) {
+            throw new ModelCatalogException(ModelCatalogException.Kind.NOT_CONFIGURED,
+                    "No LLM provider is selected, so there is no model list to show. "
+                            + "Set apiscope.llm.provider (for example gemini) or pass "
+                            + "?provider=gemini with that provider's API key set.");
+        }
+        return provider;
+    }
+
+    private LlmProviderDefinition definitionFor(String provider) {
+        return definitions.stream()
+                .filter(definition -> provider.equals(definition.provider()))
+                .findFirst()
+                .orElseThrow(() -> new ModelCatalogException(
+                        ModelCatalogException.Kind.NOT_CONFIGURED,
+                        "Unknown LLM provider '" + provider + "' — use "
+                                + knownProviders() + "."));
+    }
+
+    private LlmModelCatalog catalogFor(String provider) {
+        return catalogs.stream()
+                .filter(catalog -> provider.equals(catalog.provider()))
+                .findFirst()
+                .orElseThrow(() -> new ModelCatalogException(
+                        ModelCatalogException.Kind.NOT_CONFIGURED,
+                        "Model listing is not available for '" + provider
+                                + "' in this app — add the APIScope starter so the "
+                                + "provider catalogue is on the classpath."));
+    }
+
+    private String resolveKey(LlmProviderDefinition definition, LlmSettings settings,
+                              boolean chatSide, boolean embeddingSide,
+                              Function<String, String> env) {
+        if (!definition.apiKeyRequired()) return null;
+        if (chatSide && settings.chat().apiKey() != null) return settings.chat().apiKey();
+        if (embeddingSide && settings.embedding().apiKey() != null) {
+            return settings.embedding().apiKey();
+        }
+        String fromEnv = env.apply(definition.apiKeyEnvVar());
+        return fromEnv == null || fromEnv.isBlank() ? null : fromEnv.trim();
+    }
+
+    private String knownProviders() {
+        List<String> names = definitions.stream()
+                .map(LlmProviderDefinition::provider).toList();
+        return names.isEmpty() ? "a provider from the APIScope starter"
+                : String.join(", ", names);
+    }
+
+    private static String normalise(String provider) {
+        if (provider == null || provider.isBlank()) return null;
+        return provider.trim().toLowerCase(Locale.ROOT);
+    }
+}

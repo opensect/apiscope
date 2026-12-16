@@ -133,4 +133,15 @@ public final class ScannerStyleFixtures {
             return "";
         }
     }
+
+    /** Security-annotated handler + multi-path/multi-method mapping. */
+    @RestController
+    public static class SecuredController {
+        @jakarta.annotation.security.RolesAllowed("ADMIN")
+        @RequestMapping(value = {"/api/admin", "/api/manage"},
+                method = {RequestMethod.GET, RequestMethod.POST})
+        public String admin() {
+            return "";
+        }
+    }
 }

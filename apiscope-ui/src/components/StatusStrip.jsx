@@ -5,6 +5,7 @@ import {
 import { useStatus } from '../hooks/useStatus'
 import { formatTimestamp } from '../utils/errors'
 import { describeProvider, missingApiKey, providerLabel } from '../constants/providers'
+import ViewModelsButton from './models/ViewModelsButton'
 
 /**
  * Persistent system-status strip, visible in every view. Driven by the
@@ -194,7 +195,8 @@ export default function StatusStrip() {
           Status
         </span>
         {items}
-        <span className="ml-auto inline-flex items-center gap-2">
+        <span className="ml-auto inline-flex flex-wrap items-center gap-2">
+          {phase === 'ready' && status && <ViewModelsButton status={status} />}
           {checkedTime && (
             <span className="hidden text-xs text-slate-400 lg:inline">
               Checked {checkedTime}
