@@ -1,9 +1,5 @@
 import { KeyRound } from 'lucide-react'
-
-const SECRET_NAME = /password|passwd|token|secret|api[-_]?key|authorization|credential/i
-
-/** True for field/header names that look like secrets. */
-export const isSecretName = (name) => SECRET_NAME.test(name ?? '')
+import { isSecretName } from '../../utils/secretName'
 
 /** Marks a secret-looking field's value as a placeholder, not a real secret. */
 export function SecretBadge() {

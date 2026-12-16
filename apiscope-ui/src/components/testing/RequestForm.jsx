@@ -4,7 +4,8 @@ import MethodBadge from '../MethodBadge'
 import EndpointBadges from '../EndpointBadges'
 import { Notice } from '../Notice'
 import { BODY_METHODS } from '../../api/tryItApi'
-import ParamFields, { SecretBadge, isSecretName } from './ParamFields'
+import ParamFields, { SecretBadge } from './ParamFields'
+import { isSecretName } from '../../utils/secretName'
 
 const inputClass =
   'w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60'
