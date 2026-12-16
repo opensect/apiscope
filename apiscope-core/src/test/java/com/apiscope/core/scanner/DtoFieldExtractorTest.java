@@ -11,7 +11,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class RequestBodyFieldExtractorTest {
+class DtoFieldExtractorTest {
 
     record Address(String city, String zipCode) {}
 
@@ -37,7 +37,7 @@ class RequestBodyFieldExtractorTest {
 
     @Test
     void extractsRecordFieldsWithNestedDto() {
-        List<RequestBodyField> fields = RequestBodyFieldExtractor.extract(CreateUser.class);
+        List<RequestBodyField> fields = DtoFieldExtractor.extractRequestBody(CreateUser.class);
 
         assertThat(fields).extracting(RequestBodyField::name)
                 .containsExactly("name", "age", "address", "tags");
@@ -51,7 +51,7 @@ class RequestBodyFieldExtractorTest {
     void recordComponentAnnotationsAreReadFromPropagatedElements() {
         // @NotBlank/@JsonProperty/@JsonIgnore do not target RECORD_COMPONENT:
         // on a record they land on the field/accessor, and must still be seen.
-        List<RequestBodyField> fields = RequestBodyFieldExtractor.extract(AnnotatedUser.class);
+        List<RequestBodyField> fields = DtoFieldExtractor.extractRequestBody(AnnotatedUser.class);
 
         assertThat(fields).extracting(RequestBodyField::name)
                 .containsExactly("wire_name");
@@ -61,7 +61,7 @@ class RequestBodyFieldExtractorTest {
 
     @Test
     void recursiveDtoIsCycleSafe() {
-        List<RequestBodyField> fields = RequestBodyFieldExtractor.extract(Node.class);
+        List<RequestBodyField> fields = DtoFieldExtractor.extractRequestBody(Node.class);
 
         assertThat(fields).extracting(RequestBodyField::name)
                 .containsExactly("label", "child");
@@ -71,16 +71,34 @@ class RequestBodyFieldExtractorTest {
 
     @Test
     void inheritedFieldsAreIncluded() {
-        assertThat(RequestBodyFieldExtractor.extract(Child.class))
+        assertThat(DtoFieldExtractor.extractRequestBody(Child.class))
                 .extracting(RequestBodyField::name)
                 .containsExactly("extra", "id");
     }
 
+    /** Holder so generic body types can be read reflectively. */
+    static class Bodies {
+        List<CreateUser> userList() { return null; }
+        java.util.Optional<CreateUser> maybeUser() { return null; }
+    }
+
+    @Test
+    void collectionAndOptionalBodiesUnwrapToElementFields() throws Exception {
+        // Request and response share one extractor, so a List<Dto> or
+        // Optional<Dto> body yields the DTO fields just like a response.
+        for (String method : List.of("userList", "maybeUser")) {
+            var type = Bodies.class.getDeclaredMethod(method).getGenericReturnType();
+            assertThat(DtoFieldExtractor.extractRequestBody(type))
+                    .extracting(RequestBodyField::name)
+                    .containsExactly("name", "age", "address", "tags");
+        }
+    }
+
     @Test
     void nonDtoBodiesYieldNoFields() {
-        assertThat(RequestBodyFieldExtractor.extract(Map.class)).isEmpty();
-        assertThat(RequestBodyFieldExtractor.extract(String.class)).isEmpty();
-        assertThat(RequestBodyFieldExtractor.extract(List.class)).isEmpty();
-        assertThat(RequestBodyFieldExtractor.extract(null)).isEmpty();
+        assertThat(DtoFieldExtractor.extractRequestBody(Map.class)).isEmpty();
+        assertThat(DtoFieldExtractor.extractRequestBody(String.class)).isEmpty();
+        assertThat(DtoFieldExtractor.extractRequestBody(List.class)).isEmpty();
+        assertThat(DtoFieldExtractor.extractRequestBody(null)).isEmpty();
     }
 }

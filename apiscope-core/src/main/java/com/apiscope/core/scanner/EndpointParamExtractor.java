@@ -76,8 +76,8 @@ final class EndpointParamExtractor {
                         resolveName(mp, cookieValue.value(), cookieValue.name()),
                         isRequired(cookieValue.required(), cookieValue.defaultValue(), mp)));
             } else if (requestBody != null || modelAttribute != null || requestPart != null) {
-                bodyType = RequestBodyFieldExtractor.renderType(mp.getGenericParameterType());
-                bodyFields = RequestBodyFieldExtractor.extract(mp.getGenericParameterType());
+                bodyType = GenericTypes.renderType(mp.getGenericParameterType());
+                bodyFields = DtoFieldExtractor.extractRequestBody(mp.getGenericParameterType());
             } else if (isMultipartFile(mp)) {
                 bodyType = "multipart/form-data";
                 bodyFields = appendField(bodyFields, new RequestBodyField(

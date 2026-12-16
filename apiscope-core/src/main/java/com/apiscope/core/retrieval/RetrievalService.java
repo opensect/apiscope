@@ -1,6 +1,7 @@
 package com.apiscope.core.retrieval;
 
 import com.apiscope.core.config.ApiScopeProperties;
+import com.apiscope.core.peers.ServiceNames;
 import com.apiscope.core.port.VectorStorePort;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import com.apiscope.core.scanner.EndpointRepository;
@@ -23,7 +24,8 @@ import java.util.regex.Pattern;
  * vector similarity, fused with reciprocal rank fusion, then a transparent
  * rule-based rerank (metadata signals, exact param/field names, document
  * completeness). Candidates below {@code apiscope.retrieval.min-score} are
- * dropped, duplicates of the same method+path collapse to one, and the
+ * dropped, duplicates of the same service+method+path collapse to one
+ * (the same method+path from two services stays two candidates), and the
  * best {@code apiscope.top-k} endpoints become LLM context + sources.
  *
  * <p>Works with no vector store at all (keyword-only) and with no scanned
@@ -35,6 +37,8 @@ public class RetrievalService {
     private static final Logger log = LoggerFactory.getLogger(RetrievalService.class);
     private static final Pattern DOC_IDENTITY =
             Pattern.compile("Endpoint\\s*:\\s*\\[(\\w+)]\\s*(\\S+)");
+    private static final Pattern DOC_SERVICE =
+            Pattern.compile("(?m)^Service\\s*:\\s*(.+)$");
     private static final double UNKNOWN_VECTOR_RELEVANCE = 0.6;
 
     private final EndpointRepository endpointRepository;
@@ -75,13 +79,16 @@ public class RetrievalService {
         List<String> keywordRanking = new ArrayList<>();
         keywordScores.entrySet().stream().limit(pool).forEach(entry -> {
             ApiEndpointMetadata endpoint = entry.getKey();
-            String key = key(endpoint.httpMethod(), endpoint.path());
-            keywordRanking.add(key);
+            String key = key(endpoint.serviceName(),
+                    endpoint.httpMethod(), endpoint.path());
+            if (!keywordRanking.contains(key)) keywordRanking.add(key);
             Candidate candidate = candidates.computeIfAbsent(key,
                     k -> new Candidate(endpoint, endpoint.toLlmReadableText()));
             // Saturating normalization: a weak absolute BM25 score stays
             // weak instead of becoming 1.0 just for being the best match.
-            candidate.keywordRelevance = entry.getValue() / (entry.getValue() + 3.0);
+            // Duplicates of one candidate keep the strongest relevance.
+            candidate.keywordRelevance = Math.max(candidate.keywordRelevance,
+                    entry.getValue() / (entry.getValue() + 3.0));
         });
 
         List<String> vectorRanking = vectorCandidates(query, pool, endpoints, candidates);
@@ -95,7 +102,7 @@ public class RetrievalService {
             double score = rerank(query, candidate, fused.getOrDefault(key, 0.0), signals);
             if (score >= properties.retrieval().minScore()) {
                 ranked.add(new RetrievedEndpoint(candidate.method(), candidate.path(),
-                        candidate.text, score));
+                        candidate.text, score, candidate.service()));
             }
         });
         ranked.sort((a, b) -> Double.compare(b.score(), a.score()));
@@ -123,36 +130,79 @@ public class RetrievalService {
             return ranking;
         }
         Map<String, ApiEndpointMetadata> byKey = new LinkedHashMap<>();
-        endpoints.forEach(e -> byKey.put(key(e.httpMethod(), e.path()), e));
+        Map<String, ApiEndpointMetadata> uniqueByMethodPath = new LinkedHashMap<>();
+        for (ApiEndpointMetadata endpoint : endpoints) {
+            byKey.putIfAbsent(key(endpoint.serviceName(),
+                    endpoint.httpMethod(), endpoint.path()), endpoint);
+            String methodPath = key(null, endpoint.httpMethod(), endpoint.path());
+            // Null marks "not unique": several services share this
+            // method+path, so a service-less document cannot be adopted.
+            if (uniqueByMethodPath.containsKey(methodPath)) {
+                uniqueByMethodPath.put(methodPath, null);
+            } else {
+                uniqueByMethodPath.put(methodPath, endpoint);
+            }
+        }
         for (VectorStorePort.RetrievedDocument document : documents) {
-            String[] identity = identityOf(document);
+            Identity identity = identityOf(document);
             if (identity == null) continue;
-            String key = key(identity[0], identity[1]);
+            String key = key(identity.service(), identity.method(), identity.path());
+            ApiEndpointMetadata endpoint = byKey.get(key);
+            if (endpoint == null) {
+                // Older documents may carry no service identity; adopt the
+                // scanned endpoint only when method+path is unambiguous.
+                endpoint = uniqueByMethodPath.get(
+                        key(null, identity.method(), identity.path()));
+                if (endpoint != null) {
+                    key = key(endpoint.serviceName(),
+                            endpoint.httpMethod(), endpoint.path());
+                }
+            }
             if (!ranking.contains(key)) ranking.add(key);
+            ApiEndpointMetadata matched = endpoint;
             Candidate candidate = candidates.computeIfAbsent(key,
-                    k -> new Candidate(byKey.get(key), document.text()));
+                    k -> new Candidate(matched, document.text()));
             // Duplicate documents for one endpoint keep the strongest
             // relevance — a later weaker copy must not drag the score down.
             double relevance = document.score() != null
                     ? clamp(document.score()) : UNKNOWN_VECTOR_RELEVANCE;
             candidate.vectorRelevance = Math.max(candidate.vectorRelevance, relevance);
             if (candidate.endpoint == null) {
-                candidate.methodOverride = identity[0];
-                candidate.pathOverride = identity[1];
+                candidate.methodOverride = identity.method();
+                candidate.pathOverride = identity.path();
+                candidate.serviceOverride = identity.service();
             }
         }
         return ranking;
     }
 
-    /** Method/path from document metadata, falling back to the document text. */
-    private String[] identityOf(VectorStorePort.RetrievedDocument document) {
-        Object method = document.metadata().get("httpMethod");
-        Object path = document.metadata().get("path");
-        if (method != null && path != null) {
-            return new String[]{method.toString(), path.toString()};
+    /** Service/method/path identity of one vector document. */
+    private record Identity(String service, String method, String path) {}
+
+    /**
+     * Identity from document metadata ({@code serviceName} included),
+     * falling back to the {@code Endpoint : [METHOD] /path} and
+     * {@code Service : name} lines of the document text.
+     */
+    private Identity identityOf(VectorStorePort.RetrievedDocument document) {
+        String text = document.text() == null ? "" : document.text();
+        Map<String, Object> metadata =
+                document.metadata() == null ? Map.of() : document.metadata();
+        Object method = metadata.get("httpMethod");
+        Object path = metadata.get("path");
+        Object service = metadata.get("serviceName");
+        if (method == null || path == null) {
+            Matcher matcher = DOC_IDENTITY.matcher(text);
+            if (!matcher.find()) return null;
+            method = matcher.group(1);
+            path = matcher.group(2);
         }
-        Matcher matcher = DOC_IDENTITY.matcher(document.text() == null ? "" : document.text());
-        return matcher.find() ? new String[]{matcher.group(1), matcher.group(2)} : null;
+        if (service == null) {
+            Matcher matcher = DOC_SERVICE.matcher(text);
+            service = matcher.find() ? matcher.group(1).trim()
+                    : ServiceNames.LOCAL;
+        }
+        return new Identity(service.toString(), method.toString(), path.toString());
     }
 
     /**
@@ -198,17 +248,20 @@ public class RetrievalService {
                 .anyMatch(name -> lower.contains(name.toLowerCase(Locale.ROOT)));
     }
 
-    /** One slot per method+path, keeping the best-scoring duplicate. */
+    /** One slot per service+method+path, keeping the best duplicate. */
     private List<RetrievedEndpoint> dedupe(List<RetrievedEndpoint> ranked) {
         Map<String, RetrievedEndpoint> best = new LinkedHashMap<>();
         for (RetrievedEndpoint endpoint : ranked) {
-            best.putIfAbsent(key(endpoint.method(), endpoint.path()), endpoint);
+            best.putIfAbsent(key(endpoint.serviceName(),
+                    endpoint.method(), endpoint.path()), endpoint);
         }
         return List.copyOf(best.values());
     }
 
-    private String key(String method, String path) {
-        return (method == null ? "" : method.toUpperCase(Locale.ROOT)) + " " + path;
+    private String key(String service, String method, String path) {
+        return ServiceNames.normalized(service) + "|"
+                + (method == null ? "" : method.toUpperCase(Locale.ROOT))
+                + " " + path;
     }
 
     private double clamp(double value) {
@@ -222,6 +275,7 @@ public class RetrievalService {
         private double vectorRelevance;
         private String methodOverride;
         private String pathOverride;
+        private String serviceOverride;
 
         private Candidate(ApiEndpointMetadata endpoint, String text) {
             this.endpoint = endpoint;
@@ -234,6 +288,12 @@ public class RetrievalService {
 
         private String path() {
             return endpoint != null ? endpoint.path() : pathOverride;
+        }
+
+        private String service() {
+            return endpoint != null
+                    ? ServiceNames.display(endpoint.serviceName())
+                    : ServiceNames.display(serviceOverride);
         }
     }
 }

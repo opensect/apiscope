@@ -19,17 +19,11 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
-import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
-import java.lang.reflect.TypeVariable;
-import java.lang.reflect.WildcardType;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Collectors;
 
 /**
  * Scans REST endpoints on {@link ContextRefreshedEvent} and publishes an
@@ -133,6 +127,7 @@ public class ApiMetadataScanner implements EndpointRepository {
     private List<ApiEndpointMetadata> toMetadata(RequestMappingInfo info, HandlerMethod hm) {
         Method method = hm.getMethod();
         String responseType = extractResponseType(hm);
+        var responseFields = DtoFieldExtractor.extractResponse(method.getGenericReturnType());
         String description = extractDescription(method);
         boolean deprecated = EndpointAnnotationReader.isDeprecated(hm);
         boolean authRequired = EndpointAnnotationReader.isAuthRequired(hm);
@@ -165,7 +160,8 @@ public class ApiMetadataScanner implements EndpointRepository {
                                     consumes,
                                     produces,
                                     params.headerParams(),
-                                    params.cookieParams()
+                                    params.cookieParams(),
+                                    responseFields
                             ));
                 })
                 .toList();
@@ -219,46 +215,16 @@ public class ApiMetadataScanner implements EndpointRepository {
         if (returnType == void.class || returnType == Void.class) return "void";
         Type genericReturnType = method.getGenericReturnType();
         // Unwrap ResponseEntity<T> to T, rendering T with its generics intact:
-        // ResponseEntity<List<User>> -> List<User> (not "User").
+        // ResponseEntity<List<User>> -> List<User> (not "User"). Other
+        // wrappers keep their name: Page<User> and ApiResponse<User> render
+        // as-is, while responseFields carries the extracted schema.
         if (("ResponseEntity".equals(returnType.getSimpleName())
                 || "Optional".equals(returnType.getSimpleName()))
                 && genericReturnType instanceof ParameterizedType pt
                 && pt.getActualTypeArguments().length > 0) {
-            return renderType(pt.getActualTypeArguments()[0]);
+            return GenericTypes.renderType(pt.getActualTypeArguments()[0]);
         }
-        return renderType(genericReturnType);
-    }
-
-    /** Renders a type with generics, e.g. {@code Map<String, List<User>>}, {@code String[]}. */
-    private static String renderType(Type type) {
-        if (type instanceof Class<?> clazz) {
-            if (clazz.isArray()) return renderType(clazz.getComponentType()) + "[]";
-            return clazz.getSimpleName();
-        }
-        if (type instanceof ParameterizedType pt) {
-            String args = Arrays.stream(pt.getActualTypeArguments())
-                    .map(ApiMetadataScanner::renderType)
-                    .collect(Collectors.joining(", "));
-            return renderType(pt.getRawType()) + "<" + args + ">";
-        }
-        if (type instanceof WildcardType wildcard) {
-            Type[] lowerBounds = wildcard.getLowerBounds();
-            if (lowerBounds.length > 0 && lowerBounds[0] != Object.class) {
-                return "? super " + renderType(lowerBounds[0]);
-            }
-            Type[] upperBounds = wildcard.getUpperBounds();
-            if (upperBounds.length > 0 && upperBounds[0] != Object.class) {
-                return "? extends " + renderType(upperBounds[0]);
-            }
-            return "?";
-        }
-        if (type instanceof TypeVariable<?> variable) {
-            return variable.getName();
-        }
-        if (type instanceof GenericArrayType array) {
-            return renderType(array.getGenericComponentType()) + "[]";
-        }
-        return type.getTypeName();
+        return GenericTypes.renderType(genericReturnType);
     }
 
     /** Reads @Operation(summary/description) if SpringDoc is present, otherwise converts the method name. */

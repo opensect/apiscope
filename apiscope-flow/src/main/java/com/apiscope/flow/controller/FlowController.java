@@ -1,14 +1,17 @@
 package com.apiscope.flow.controller;
 
 import com.apiscope.flow.executor.FlowExecutorService;
+import com.apiscope.flow.guard.FlowGuardSettings;
 import com.apiscope.flow.guard.LoopbackAccessGuard;
+import com.apiscope.flow.guard.MutatingAccessGuard;
 import com.apiscope.flow.model.FlowRequest;
 import com.apiscope.flow.spi.TraceEmitterProvider;
 import com.apiscope.flow.url.FlowUrlBuilder;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -35,7 +38,7 @@ import java.util.Set;
  *   Body:     FlowRequest  { httpMethod, path, pathParams, body }
  *   Response: { "traceId": "&lt;32-hex W3C trace id&gt;" }   — returned immediately (async execution)
  *             { "error": "..." }      — HTTP 400 for an invalid method/path,
- *                                       HTTP 403 for a non-loopback caller
+ *                                       HTTP 403 for a remote, unauthenticated caller
  *
  * GET /apiscope/api/flow/trace/{traceId}
  *   Produces: text/event-stream
@@ -45,15 +48,15 @@ import java.util.Set;
  *     event: error  data: { "message": "..." }   — network / fatal error
  * </pre>
  *
- * <p>Security: these endpoints make the server issue HTTP requests to itself
- * and stream method arguments/results/SQL, and the module has no
- * authentication of its own. They are therefore restricted to loopback
- * callers by default; set {@code apiscope.flow.allow-remote-access=true} only
- * when the host application provides its own authentication/authorization in
- * front of {@code /apiscope/api/flow/**}. The check uses the connection's
- * remote address only — {@code X-Forwarded-For} is deliberately not trusted,
- * so behind a same-host reverse proxy every caller looks like loopback and
- * the proxy/host app must enforce access control.
+ * <p>Security: execute makes the server issue HTTP requests to itself, so it
+ * is protected by default — loopback caller, valid
+ * {@code X-ApiScope-Admin-Token} header, or a logged-in user — unless
+ * {@code apiscope.flow.allow-remote-access=true} is set (only safe behind
+ * the host app's own authentication/firewall). The trace stream is
+ * read-only and keeps the stricter loopback-only check (the admin token and
+ * login do not broaden trace-read access); {@code X-Forwarded-For} is not
+ * trusted for it, so behind a same-host reverse proxy every caller looks
+ * like loopback and the proxy/host app must enforce access control.
  */
 @RestController
 @RequestMapping("/apiscope/api/flow")
@@ -68,16 +71,28 @@ public class FlowController {
     private final TraceEmitterProvider emitterProvider;
     private final FlowExecutorService  executor;
     private final FlowUrlBuilder       urlBuilder;
+    private final MutatingAccessGuard  executeGuard;
     private final LoopbackAccessGuard  loopbackGuard;
+
+    @Autowired
+    public FlowController(TraceEmitterProvider emitterProvider,
+                          FlowExecutorService executor,
+                          FlowUrlBuilder urlBuilder,
+                          Environment environment) {
+        this(emitterProvider, executor, urlBuilder,
+                FlowGuardSettings.fromEnvironment(environment));
+    }
 
     public FlowController(TraceEmitterProvider emitterProvider,
                           FlowExecutorService executor,
                           FlowUrlBuilder urlBuilder,
-                          @Value("${apiscope.flow.allow-remote-access:false}") boolean allowRemoteAccess) {
+                          FlowGuardSettings guardSettings) {
         this.emitterProvider = emitterProvider;
         this.executor = executor;
         this.urlBuilder = urlBuilder;
-        this.loopbackGuard = new LoopbackAccessGuard(allowRemoteAccess, "Flow tracer");
+        this.executeGuard = new MutatingAccessGuard("Flow tracer", guardSettings);
+        this.loopbackGuard = new LoopbackAccessGuard(
+                guardSettings.allowRemoteAccess(), "Flow tracer");
     }
 
     /**
@@ -92,9 +107,9 @@ public class FlowController {
     @PostMapping("/execute")
     public ResponseEntity<Map<String, String>> execute(@RequestBody FlowRequest request,
                                                        HttpServletRequest httpRequest) {
-        if (!loopbackGuard.isCallerAllowed(httpRequest)) {
+        if (!executeGuard.isCallerAllowed(httpRequest)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", loopbackGuard.rejectionMessage()));
+                    .body(Map.of("error", executeGuard.rejectionMessage()));
         }
 
         URI targetUri;

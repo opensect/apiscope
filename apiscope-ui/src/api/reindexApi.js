@@ -9,7 +9,8 @@ import { ADMIN_TOKEN_HEADER } from '../constants/config'
  * Never throws for an expected outcome; returns one of:
  *   { outcome: 'done' }             200 — reindex finished
  *   { outcome: 'already-running' }  409 — a reindex is already in progress
- *   { outcome: 'unauthorized' }     401 — admin token missing or wrong
+ *   { outcome: 'forbidden', serverMessage } 403 — caller not loopback,
+ *                                    no valid admin token, not logged in
  *   { outcome: 'failed', status, serverMessage }
  *   { outcome: 'unreachable' }      network error, no response at all
  *
@@ -28,13 +29,15 @@ export async function requestReindex(adminToken) {
 
   if (response.ok) return { outcome: 'done' }
   if (response.status === 409) return { outcome: 'already-running' }
-  if (response.status === 401) return { outcome: 'unauthorized' }
 
   let serverMessage = null
   try {
     serverMessage = extractServerMessage(await response.text())
   } catch {
     // Body unreadable — the status code alone will have to do.
+  }
+  if (response.status === 401 || response.status === 403) {
+    return { outcome: 'forbidden', status: response.status, serverMessage }
   }
   return { outcome: 'failed', status: response.status, serverMessage }
 }

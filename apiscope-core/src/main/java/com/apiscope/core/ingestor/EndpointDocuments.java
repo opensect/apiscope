@@ -1,5 +1,6 @@
 package com.apiscope.core.ingestor;
 
+import com.apiscope.core.peers.ServiceNames;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import org.springframework.ai.document.Document;
 
@@ -25,11 +26,11 @@ final class EndpointDocuments {
 
     /**
      * Documents for ingestion with near-duplicates collapsed: endpoints
-     * with the same method+path and the same input signature (params,
+     * with the same service, method+path and input signature (params,
      * body type/fields) produce one canonical document instead of wasting
-     * embedding/context slots. Same method+path with different inputs —
-     * or from different controllers — are all kept, and the Explorer
-     * always shows every scanned endpoint regardless.
+     * embedding/context slots. The same method+path from two different
+     * services is never collapsed, and the Explorer always shows every
+     * scanned endpoint regardless.
      */
     static List<Document> toDocuments(List<ApiEndpointMetadata> endpoints) {
         Map<String, Document> bySignature = new LinkedHashMap<>();
@@ -40,7 +41,8 @@ final class EndpointDocuments {
     }
 
     private static String signature(ApiEndpointMetadata endpoint) {
-        return endpoint.httpMethod() + " " + endpoint.path()
+        return ServiceNames.normalized(endpoint.serviceName())
+                + " " + endpoint.httpMethod() + " " + endpoint.path()
                 + " " + endpoint.pathParams()
                 + " " + endpoint.requiredQueryParams()
                 + " " + endpoint.optionalQueryParams()
@@ -55,12 +57,18 @@ final class EndpointDocuments {
         if (endpoint.controllerName() != null) metadata.put("controller", endpoint.controllerName());
         if (endpoint.controllerPackage() != null) metadata.put("package", endpoint.controllerPackage());
         if (endpoint.methodName() != null) metadata.put("method", endpoint.methodName());
+        metadata.put("serviceName", ServiceNames.display(endpoint.serviceName()));
         return new Document(documentId(endpoint), endpoint.toLlmReadableText(), metadata);
     }
 
-    /** Deterministic ID from the endpoint identity. */
+    /**
+     * Deterministic ID from the endpoint identity, including the
+     * normalised service (blank means {@code "local"}), so the same
+     * method+path in two services gets two documents.
+     */
     static String documentId(ApiEndpointMetadata endpoint) {
-        String identity = endpoint.httpMethod() + " " + endpoint.path()
+        String identity = ServiceNames.normalized(endpoint.serviceName())
+                + " " + endpoint.httpMethod() + " " + endpoint.path()
                 + " " + endpoint.controllerName() + "#" + endpoint.methodName();
         return UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString();
     }

@@ -62,8 +62,9 @@ class PeerCollectorTest {
                 "http://user:pass@evil:8080",
                 "not a url"));
 
+        // Unlabelled peers are peer-N: host names are never exposed.
         assertThat(peers).extracting(PeerCollector.Peer::label)
-                .containsExactly("billing", "user");
+                .containsExactly("billing", "peer-2");
         assertThat(peers.get(0).baseUrl()).isEqualTo("http://billing:8080");
     }
 }

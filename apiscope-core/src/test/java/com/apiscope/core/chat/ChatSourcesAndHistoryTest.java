@@ -165,7 +165,20 @@ class ChatSourcesAndHistoryTest {
                         "GET", "/api/\"odd\"\\path", "text", 0.9)));
 
         assertThat(json).isEqualTo(
-                "[{\"method\":\"GET\",\"path\":\"/api/\\\"odd\\\"\\\\path\"}]");
+                "[{\"method\":\"GET\",\"path\":\"/api/\\\"odd\\\"\\\\path\""
+                        + ",\"serviceName\":\"local\"}]");
         assertThat(ChatStreamEvent.sources(json).type()).isEqualTo("sources");
+    }
+
+    @Test
+    @DisplayName("sources JSON carries the owning service name")
+    void sourcesJson_includesServiceName() {
+        String json = ApiScopeChatService.sourcesJson(List.of(
+                new com.apiscope.core.retrieval.RetrievedEndpoint(
+                        "GET", "/api/users", "text", 0.9, "billing")));
+
+        assertThat(json).isEqualTo(
+                "[{\"method\":\"GET\",\"path\":\"/api/users\""
+                        + ",\"serviceName\":\"billing\"}]");
     }
 }

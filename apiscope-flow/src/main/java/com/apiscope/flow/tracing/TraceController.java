@@ -23,9 +23,12 @@ import java.util.Map;
  * </pre>
  * The peer endpoint accepts a valid {@code X-ApiScope-Peer-Token} (required
  * when {@code apiscope.tracing.peer-token} is set, constant-time compared)
- * or a loopback caller when no token is configured. Registered as a bean
- * by the tracing auto-configuration only — no stereotype annotation, so
- * component scanning never picks it up when tracing is disabled.
+ * or a loopback caller when no token is configured. These read-only views
+ * deliberately do not accept the admin token or a login that the execute
+ * endpoints accept — trace-read access is not broadened by that policy.
+ * Registered as a bean by the tracing auto-configuration only — no
+ * stereotype annotation, so component scanning never picks it up when
+ * tracing is disabled.
  */
 @RequestMapping("/apiscope/api/flow")
 public class TraceController {

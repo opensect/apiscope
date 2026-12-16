@@ -1,5 +1,6 @@
 import { TESTING_EXECUTE_URL, TESTING_MOCK_DATA_URL } from '../constants/apiUrls'
 import { extractServerMessage } from '../utils/errors'
+import { ADMIN_TOKEN_HEADER } from '../constants/config'
 
 /**
  * API Testing transport. Both calls throw an Error carrying .status,
@@ -7,12 +8,15 @@ import { extractServerMessage } from '../utils/errors'
  * .kind === 'network', so the UI
  * can explain every failure in plain English.
  */
-async function postJson(url, payload) {
+async function postJson(url, payload, adminToken) {
   let response
   try {
     response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(adminToken ? { [ADMIN_TOKEN_HEADER]: adminToken } : {}),
+      },
       body: JSON.stringify(payload),
     })
   } catch (err) {
@@ -54,8 +58,8 @@ async function postJson(url, payload) {
  * @returns {Promise<{ status: number, durationMs: number, headers: object,
  *                     body: string, truncated: boolean }>}
  */
-export function executeTestRequest(request) {
-  return postJson(TESTING_EXECUTE_URL, request)
+export function executeTestRequest(request, adminToken) {
+  return postJson(TESTING_EXECUTE_URL, request, adminToken)
 }
 
 /**
@@ -67,12 +71,12 @@ export function executeTestRequest(request) {
  * then clicks Send. Every call is a fresh backend call (no caching), so
  * Regenerate really asks the LLM again.
  *
- * @param {{ httpMethod: string, path: string }} endpoint
+ * @param {{ httpMethod: string, path: string, serviceName?: string }} endpoint
  * @returns {Promise<{ source: 'llm', provider: string|null,
  *                     message: string,
  *                     values: { pathParams: object, queryParams: object,
  *                               headers: object, body: any } }>}
  */
-export function generateMockData(endpoint) {
-  return postJson(TESTING_MOCK_DATA_URL, endpoint)
+export function generateMockData(endpoint, adminToken) {
+  return postJson(TESTING_MOCK_DATA_URL, endpoint, adminToken)
 }

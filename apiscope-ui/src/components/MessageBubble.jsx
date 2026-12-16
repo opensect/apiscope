@@ -181,7 +181,7 @@ export default function MessageBubble({ msg, onRetry, retryDisabled, onSourceSel
             <ul className="mt-2 flex flex-col gap-1.5">
               {msg.sources.map((source) => (
                 <li
-                  key={`${source.method}-${source.path}`}
+                  key={`${source.serviceName ?? ''}-${source.method}-${source.path}`}
                   className="flex flex-wrap items-center gap-2"
                 >
                   <button
@@ -191,6 +191,11 @@ export default function MessageBubble({ msg, onRetry, retryDisabled, onSourceSel
                     className="inline-flex min-w-0 items-center gap-2 rounded-lg border border-line-strong bg-ink-800 px-2.5 py-1.5 text-left transition-colors hover:border-violet-500/50 hover:bg-violet-600/10"
                   >
                     <MethodBadge method={source.method} />
+                    {source.serviceName && (
+                      <span className="shrink-0 rounded-md border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-sky-200">
+                        {source.serviceName}
+                      </span>
+                    )}
                     <code className="truncate font-mono text-[13px] text-slate-100">
                       {source.path}
                     </code>

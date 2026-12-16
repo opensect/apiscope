@@ -173,20 +173,37 @@ public class ApiScopeChatService implements ChatPort {
                 retrieved.stream().map(RetrievedEndpoint::text).toList());
     }
 
-    /** JSON array of {method, path} for the SSE sources event. */
+    /** JSON array of {method, path, serviceName} for the SSE sources event. */
     static String sourcesJson(List<RetrievedEndpoint> retrieved) {
         StringBuilder json = new StringBuilder("[");
         for (int i = 0; i < retrieved.size(); i++) {
             if (i > 0) json.append(',');
             json.append("{\"method\":\"").append(escapeJson(retrieved.get(i).method()))
                     .append("\",\"path\":\"").append(escapeJson(retrieved.get(i).path()))
+                    .append("\",\"serviceName\":\"")
+                    .append(escapeJson(retrieved.get(i).serviceName()))
                     .append("\"}");
         }
         return json.append(']').toString();
     }
 
     private static String escapeJson(String value) {
-        return value == null ? "" : value.replace("\\", "\\\\").replace("\"", "\\\"");
+        if (value == null) return "";
+        StringBuilder escaped = new StringBuilder(value.length());
+        for (char ch : value.toCharArray()) {
+            switch (ch) {
+                case '"' -> escaped.append("\\\"");
+                case '\\' -> escaped.append("\\\\");
+                case '\n' -> escaped.append("\\n");
+                case '\r' -> escaped.append("\\r");
+                case '\t' -> escaped.append("\\t");
+                default -> {
+                    if (ch < 0x20) escaped.append(String.format("\\u%04x", (int) ch));
+                    else escaped.append(ch);
+                }
+            }
+        }
+        return escaped.toString();
     }
 
     private String systemPrompt() {

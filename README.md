@@ -14,6 +14,8 @@
 - **Your choice of LLM** — Ollama (local, free), OpenAI, Groq or Google Gemini, one small provider file each; or keep your own Spring AI beans.
 - **Failures are visible** — a persistent status strip and in-chat banners show backend/index/provider health in plain English. No silent failures.
 - **Works for monoliths and microservices** — all common controller styles, parameter types and DTO shapes; hundreds of endpoints are fine.
+- **Multi-service index** — optionally aggregate peer services' endpoints into one chat/Explorer (embedded locally, service-labelled, stale-safe when a peer is down).
+- **Protected by default** — reindex, mock generation and execute endpoints require loopback, an admin token, or a logged-in user; read-only views keep working.
 
 ---
 
@@ -31,6 +33,8 @@
 - [Configuration Reference](#configuration-reference)
 - [Compatibility](#compatibility)
 - [Distributed Tracing](#distributed-tracing)
+- [Multi-Service Aggregation](#multi-service-aggregation)
+- [Contributing](#contributing)
 - [How Chat Retrieval Works](#how-chat-retrieval-works)
 - [Security](#security)
 - [Known Issues & Fixes](#known-issues--fixes)
@@ -80,7 +84,7 @@ cd apiscope
 mvn clean install -DskipTests
 ```
 
-This builds all modules in order: `core` → `flow` → `spring-boot-starter` → `sample-app`, and installs the starter into your local Maven repository. To run the test suite (276 tests): `mvn test`.
+This builds all modules in order: `core` → `flow` → `spring-boot-starter` → `sample-app`, and installs the starter into your local Maven repository. To run the test suite: `mvn test`.
 
 ---
 
@@ -139,8 +143,11 @@ embedding model down), your app still starts and the UI explains what to fix.
 
 Optional switches: `apiscope.flow.enabled=true` for the Flow Tracer,
 `apiscope.tracing.enabled=true` for distributed tracing,
-`apiscope.admin-token=...` to protect the reindex endpoint. Full list in the
-[Configuration Reference](#configuration-reference).
+`apiscope.peers=billing=http://billing:8080,user=http://user:8080` to
+aggregate peer services into one index (see
+[Multi-Service Aggregation](#multi-service-aggregation)), and
+`apiscope.admin-token` to allow protected actions from non-local callers.
+See the [Configuration Reference](#configuration-reference).
 
 ---
 
@@ -195,16 +202,16 @@ npm run build
 
 | Method | URL | Description |
 |--------|-----|-------------|
-| `GET` | `/apiscope/api/endpoints` | Returns JSON list of all scanned REST endpoints (includes `pathParams`, `queryParams`, `requestBodyType`, `responseType`) |
-| `GET` | `/apiscope/api/status` | Backend/index/LLM-provider health — index state (`ready`/`indexing`/`failed`/`empty`/`unavailable`), last error, chat & embedding provider/model/key-configured flags |
-| `POST` | `/apiscope/api/chat` | RAG chat — body: `{"question": "...", "history": [{"role": "user", "content": "..."}]}` (history optional), response: `{"answer": "...", "sources": [{"method": "GET", "path": "/api/users"}]}` |
+| `GET` | `/apiscope/api/endpoints` | Returns JSON list of scanned REST endpoints — local plus aggregated peers when configured (includes `serviceName`, `pathParams`, `queryParams`, `requestBodyType`, `requestBodyFields`, `responseType`, `responseFields`) |
+| `GET` | `/apiscope/api/status` | Backend/index/LLM-provider health — index state (`ready`/`indexing`/`failed`/`empty`/`unavailable`), last error, chat & embedding provider/model/key-configured flags, per-peer aggregation state (labels/counts only, never URLs/token), and protection state |
+| `POST` | `/apiscope/api/chat` | RAG chat — body: `{"question": "...", "history": [{"role": "user", "content": "..."}]}` (history optional), response: `{"answer": "...", "sources": [{"method": "GET", "path": "/api/users", "serviceName": "user-service"}]}` |
 | `POST` | `/apiscope/api/chat/stream` | Streaming RAG chat (SSE: `sources` JSON array first, then `token`, `done`, `error` events) |
-| `POST` | `/apiscope/api/admin/reindex` | Force a full re-embedding of all endpoints (rate-limited; requires `X-ApiScope-Admin-Token` header when `apiscope.admin-token` is set) |
-| `POST` | `/apiscope/api/testing/execute` | API Testing: run one real request against your own app (loopback-only, see below) |
-| `POST` | `/apiscope/api/testing/mock-data` | API Testing: generate mock input values for an endpoint (LLM only, no fallback; never sends anything) |
+| `POST` | `/apiscope/api/admin/reindex` | Refresh peers + force a full re-embedding of all endpoints (rate-limited; protected — loopback, valid `X-ApiScope-Admin-Token`, or logged-in user; see [Security](#security)) |
+| `POST` | `/apiscope/api/testing/execute` | API Testing: run one real request against your own app (protected; see [Security](#security)) |
+| `POST` | `/apiscope/api/testing/mock-data` | API Testing: generate mock input values for an endpoint (protected; LLM only, no fallback; never sends anything; optional `serviceName` selects a peer endpoint) |
 | `GET` | `/apiscope/api/llm/models?provider=gemini` | List models your API key can use, with capability/token-limit details (see LLM Providers) |
 | `GET` | `/apiscope/api/endpoint-metrics` | Per-endpoint request counts, success rate, response times (when Actuator metrics exist) |
-| `POST` | `/apiscope/api/flow/execute` | Flow Tracer: execute an endpoint and start a live trace (loopback-only; needs `apiscope.flow.enabled=true`) |
+| `POST` | `/apiscope/api/flow/execute` | Flow Tracer: execute an endpoint and start a live trace (protected; needs `apiscope.flow.enabled=true`) |
 | `GET` | `/apiscope/api/flow/trace/{traceId}` | Flow Tracer: SSE stream of live method/SQL events for a trace |
 | `GET` | `/apiscope/api/flow/traces/{traceId}` | Distributed trace: merged spans from this service + configured peers (needs `apiscope.tracing.enabled=true`) |
 | `GET` | `/apiscope/api/flow/spans/{traceId}` | This service's spans for a trace (peer collection endpoint) |
@@ -215,9 +222,12 @@ The **API Testing** tab lets you pick a scanned endpoint, fill its path/query
 params, headers and JSON body, and send a real request to your own app.
 `POST /apiscope/api/testing/execute` runs it server-side through the same
 guarded path as the Flow Tracer: the target is always this application
-itself (scheme/host/port are pinned, so it cannot be used as an open proxy),
-only loopback callers may use it unless `apiscope.flow.allow-remote-access=true`
-is set, request headers pass an allowlist (`Authorization`, `Content-Type`,
+itself (scheme/host/port are pinned, so it cannot be used as an open proxy,
+and peer-service endpoints cannot be executed from here — browsing, chat
+and mock data work for peers, Send/Try It/flow execution stay local-only),
+callers must pass the default protection policy (loopback, admin token, or
+logged-in user; `apiscope.flow.allow-remote-access=true` is the explicit
+opt-out for execute endpoints only), request headers pass an allowlist (`Authorization`, `Content-Type`,
 `Accept`, custom `X-*`; `Cookie`, `Host`, forwarding and admin-token headers
 are stripped), redirects are not followed, and timeouts plus a response-size
 cap apply. A target 4xx/5xx still returns HTTP 200 with the target's code in
@@ -243,8 +253,13 @@ reply is not complete, valid mock data. Unknown endpoints stay `404` and
 rate limiting stays `429`. Generating mock data never sends the request;
 you review and edit, then click Send. **Regenerate** asks the LLM again
 for fresh values (no caching).
-Scanned endpoints now also carry `requestBodyFields` (field name + type,
-nested for DTOs) in `GET /apiscope/api/endpoints`.
+Scanned endpoints carry `requestBodyFields` and `responseFields` (field
+name + type, nested for DTOs) in `GET /apiscope/api/endpoints`. Response
+extraction unwraps `ResponseEntity<T>`, `Page<T>`/`Slice<T>` (the content
+element), collections/arrays, `Optional<T>` and generic wrappers; a `Map`
+response is documented as a map with no invented fields, and
+void/String/primitive/enum responses have no fields. The Explorer's
+Inputs & Outputs panel shows both sides, and chat context includes them.
 
 ### Sample App Endpoints (PaymentsController)
 
@@ -265,6 +280,17 @@ nested for DTOs) in `GET /apiscope/api/endpoints`.
 
 Recent work (see git history for details):
 
+- **Multi-service aggregated index** — `apiscope.peers` aggregates peer
+  services' endpoints into one chat/Explorer, embedded locally with
+  service-labelled sources; see
+  [Multi-Service Aggregation](#multi-service-aggregation).
+- **Response schema extraction** — `responseFields` mirror request-body
+  fields in the Explorer, endpoints API and chat context.
+- **Protected by default** — mutating/costly endpoints require loopback,
+  an admin token, or a logged-in user (see [Security](#security)).
+- **Repo polish** — [CONTRIBUTING.md](CONTRIBUTING.md) with build/test
+  commands, module map and code rules.
+
 - **Multi-provider LLM** — Ollama, OpenAI, Groq and Google Gemini, one small
   provider file each, selected with `apiscope.llm.provider`; separate
   embedding provider (Groq chat pairs with Ollama embeddings by default).
@@ -281,17 +307,17 @@ Recent work (see git history for details):
 - **New UI** — AI Chat / API Explorer / API Testing / Flow Tracer with a
   persistent status strip; ingestion/provider/index failures surface in the
   chat with a Reindex action instead of failing silently.
-- **Security hardening** — CSP/security headers, same-origin CORS default,
+- **Security hardening** — default protection for mutating endpoints, CSP/security headers, same-origin CORS default,
   SSRF/metadata guards, header allowlists, input limits, rate limiting,
   XSS-safe rendering, no tokens in browser storage.
 - **Scanner coverage** — all common controller styles for monoliths and
   microservices (see [Compatibility](#compatibility)); endpoint inputs and
-  outputs (path/query/header/cookie params, request-body fields with
-  constraints, response types) are extracted automatically at startup and
+  outputs (path/query/header/cookie params, request-body and response
+  fields with constraints) are extracted automatically at startup and
   shown in the Explorer and used as LLM context.
 - **42 audit bugs fixed** — startup ingestion, starter packaging, Flow
-  SSRF, rate-limit spoofing, sample-app validation and more; test suite
-  grown to 276 tests, CI green on GitHub Actions.
+  SSRF, rate-limit spoofing, sample-app validation and more; CI green on
+  GitHub Actions.
 
 ---
 
@@ -402,7 +428,13 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 | `apiscope.enabled` | `true` | Enable/disable APIScope |
 | `apiscope.top-k` | `5` | Documents retrieved per chat question (1–50) |
 | `apiscope.vector-store-path` | `./apiscope-vector-store.json` | Persisted vector store file (plus `.meta` sidecar) |
-| `apiscope.admin-token` | *(unset)* | When set, `POST /apiscope/api/admin/reindex` requires a matching `X-ApiScope-Admin-Token` header |
+| `apiscope.admin-token` | *(unset)* | Shared secret for protected endpoints: non-loopback callers may send a matching `X-ApiScope-Admin-Token` header (constant-time compared; never logged/returned) |
+| `apiscope.peers` | *(empty)* | Shared peer list for aggregation **and** tracing: optionally labelled base URLs (`billing=http://billing:8080`), comma-separated. Wins over `apiscope.tracing.peers` when set |
+| `apiscope.peer-token` | *(unset)* | Shared peer token sent as `X-ApiScope-Peer-Token` for aggregation + span collection. Wins over `apiscope.tracing.peer-token` when set |
+| `apiscope.index.peer-refresh-seconds` | `300` | How often peer endpoints are re-fetched for the aggregated index; `0` disables periodic refresh (startup + reindex still refresh) |
+| `apiscope.index.peer-timeout-seconds` | `5` | Per-peer endpoint fetch timeout |
+| `apiscope.index.peer-max-response-kb` | `1024` | Per-peer endpoint payload size cap |
+| `apiscope.security.allow-remote-admin` | `false` | Explicit opt-out: allow non-loopback reindex + mock-data generation without token/login. Does **not** unprotect execute endpoints |
 | `apiscope.rate-limit.enabled` | `true` | Per-IP rate limiting on chat/reindex endpoints |
 | `apiscope.rate-limit.requests-per-minute` | `20` | Rate limit budget per IP |
 | `apiscope.rate-limit.trusted-proxies` | *(empty)* | Exact proxy IPs whose `X-Forwarded-For` may be trusted; empty = never trust it |
@@ -420,12 +452,12 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 | `apiscope.flow.enabled` | `false` | Enable the Flow Tracer |
 | `apiscope.tracing.enabled` | `false` | Enable distributed tracing (W3C trace context, spans, peer collection) |
 | `apiscope.tracing.service-name` | `spring.application.name` | Service name shown on spans |
-| `apiscope.tracing.peers` | *(empty)* | Peer APIScope base URLs, optionally labelled (`billing=http://billing:8080`), comma-separated |
-| `apiscope.tracing.peer-token` | *(unset)* | Shared token required for peer span fetch (`X-ApiScope-Peer-Token`) |
+| `apiscope.tracing.peers` | *(empty)* | Legacy/fallback peer list — honoured only when shared `apiscope.peers` is empty |
+| `apiscope.tracing.peer-token` | *(unset)* | Legacy/fallback peer token — honoured only when shared `apiscope.peer-token` is unset |
 | `apiscope.tracing.sampling-ratio` | `1.0` | Fraction of locally started traces sampled (deterministic per trace ID) |
 | `apiscope.tracing.max-spans` | `10000` | In-memory span retention cap (oldest evicted) |
 | `apiscope.tracing.peer-timeout-seconds` | `2` | Per-peer span fetch timeout |
-| `apiscope.flow.allow-remote-access` | `false` | Allow non-loopback callers for Flow Tracer + API Testing execute. Only enable behind your own authentication |
+| `apiscope.flow.allow-remote-access` | `false` | Explicit opt-out: allow non-loopback Flow Tracer + API Testing execute without token/login. Does **not** unprotect reindex/mock-data. Only enable behind your own authentication |
 | `apiscope.retrieval.candidate-pool-size` | `20` | Hybrid-search candidates gathered before reranking |
 | `apiscope.retrieval.min-score` | `0.15` | Minimum reranked score (0–1); below it chat answers "not found in the scanned APIs" |
 | `apiscope.testing.connect-timeout-seconds` | `5` | API Testing execute connect timeout |
@@ -458,7 +490,10 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
   and `@JsonProperty` names, `consumes`/`produces`, `@Deprecated`, and
   security annotations (`@PreAuthorize`/`@Secured`/`@RolesAllowed` →
   `authRequired`, read reflectively with no Spring Security dependency).
-  OpenAPI `@Operation` descriptions are used when present.
+  OpenAPI `@Operation` descriptions are used when present. Response DTO
+  fields are extracted the same way (unwrapping `ResponseEntity<T>`,
+  `Page<T>`/`Slice<T>`, collections, `Optional<T>`, generic wrappers;
+  depth-limited and recursion-safe).
 - `endpoint.path` includes `server.servlet.context-path` when set.
   Actuator, Spring error and APIScope's own endpoints are excluded.
   With no controllers (or a non-web app) APIScope reports a clear
@@ -483,12 +518,14 @@ extends across services (Payment → User → Billing → Database):
   auth headers/secrets/SQL literals are never recorded. Service name is
   `apiscope.tracing.service-name` or `spring.application.name`.
 - **Collection**: `GET /apiscope/api/flow/traces/{traceId}` merges local
-  spans with peers listed in `apiscope.tracing.peers` (each peer serves
+  spans with peers listed in shared `apiscope.peers` (legacy
+  `apiscope.tracing.peers` still honoured as fallback; each peer serves
   `GET /apiscope/api/flow/spans/{traceId}`), deduplicated by spanId and
   sorted by start. A down/slow peer yields `partial: true` with
   `missingPeers` named — you still see what was collected. Both endpoints
-  are loopback-guarded; set `apiscope.tracing.peer-token` so peers must
-  present `X-ApiScope-Peer-Token` (constant-time compared).
+  are loopback-guarded; set shared `apiscope.peer-token` (legacy
+  `apiscope.tracing.peer-token` honoured) so peers must present
+  `X-ApiScope-Peer-Token` (constant-time compared).
 - **Limits, honestly**: this is OpenTelemetry-*compatible* context
   propagation plus APIScope-native collection for development — not an
   OpenTelemetry Collector/backend replacement. Spans live in a bounded
@@ -498,6 +535,51 @@ extends across services (Payment → User → Billing → Database):
   bridge; the span model already follows OTel conventions so one can be
   added without changing the wire shape). Status reports
   `tracing: {enabled, serviceName, peerCount}` (never peer URLs/token).
+
+## Multi-Service Aggregation
+
+One APIScope instance can aggregate endpoint documents from peer services,
+so chat and the Explorer cover Payment + User + Billing from one UI —
+with or without distributed tracing enabled:
+
+```properties
+# In the aggregating service (peers just need APIScope themselves):
+apiscope.peers=billing=http://billing:8080,user=http://user:8080
+apiscope.peer-token=${APISCOPE_PEER_TOKEN:}   # optional, sent to peers
+```
+
+- **Shared peer config**: `apiscope.peers` / `apiscope.peer-token` are used
+  by both aggregation and tracing. Legacy `apiscope.tracing.peers` /
+  `apiscope.tracing.peer-token` still work as fallback; the shared
+  property wins when both are set. With no peers configured there is zero
+  behaviour change.
+- **Fetch + local embedding**: each peer's `GET /apiscope/api/endpoints`
+  payload is fetched (http/https only, redirects not followed, timeout
+  and size cap from `apiscope.index.*`, peer-token header when configured)
+  and embedded **locally** with the local embedding model — peer vectors
+  are never imported, so everything lives in one consistent vector space.
+  Peers are operator-configured URLs: only point this at services you
+  trust, exactly as you would a service-discovery entry.
+- **Service identity**: every document carries its service in metadata,
+  in the embedded text (`Service:` line) and in the dedupe signature, so
+  the same method+path from two services never collapses. Explorer gets a
+  service filter and service grouping; chat source chips show the service.
+  Peer endpoints can be browsed, chatted about and mock-generated, but
+  Send/Try It/flow execution stay local-only (they would call this app,
+  not the peer).
+- **Refresh lifecycle**: peers are fetched asynchronously at startup
+  (boot is never blocked), on admin reindex, and periodically
+  (`apiscope.index.peer-refresh-seconds`, default 300; `0` disables the
+  periodic refresh). A down/slow peer keeps its last-known documents and
+  is marked `stale` in status; a peer that was never reachable contributes
+  no documents and shows `unreachable`. Removing a peer from config and
+  reindexing removes its documents.
+- **Status**: `GET /apiscope/api/status` reports per-peer
+  `{label, state, endpointCount, lastFetchedAt}` plus the aggregated
+  endpoint count — labels/counts/states only, never peer URLs or the token.
+- **Upgrade note**: documents gained `Service:` and `Response Fields:`
+  lines, which changes document fingerprints — expect **one re-embed** of
+  the index after upgrading (automatic; no action needed).
 
 ## How chat retrieval works
 
@@ -515,20 +597,38 @@ anything the LLM adds beyond the retrieved docs must be labelled
 `Assumption:`. Optional `history` in the chat request expands follow-up
 questions with endpoints cited in recent turns. Duplicate method+path
 endpoints all appear in the Explorer; indexing collapses near-identical
-documents and retrieval spends one context slot per method+path.
+documents and retrieval spends one context slot per method+path **per
+service**, and sources carry `serviceName` when aggregation is on.
 
 ## Security
 
 APIScope is a developer tool embedded in your app — treat `/apiscope/**`
 like an admin surface:
 
-- **Loopback by default** for anything that makes the server call itself
-  (Flow Tracer, API Testing execute). The target is always your own app
-  (SSRF-safe URL building; cloud-metadata and private-range targets cannot
-  be reached, redirects are not followed, headers pass an allowlist).
-  `apiscope.flow.allow-remote-access=true` lifts the loopback rule — only
-  behind your own authentication. Behind a same-host reverse proxy every
-  caller looks like loopback, so the proxy must enforce access control.
+- **Mutating/costly endpoints are protected by default**: admin reindex,
+  mock-data generation, API Testing execute and Flow Tracer execute each
+  require **one of** — a loopback caller, a valid
+  `X-ApiScope-Admin-Token` header (when `apiscope.admin-token` is set), or
+  an authenticated Spring Security user (detected reflectively; no Spring
+  Security dependency, anonymous does not count). Denials answer `403`
+  with a plain-English explanation and the fix. Local development is
+  unchanged: from localhost everything just works.
+- **Scoped opt-outs, never silent**: `apiscope.flow.allow-remote-access=true`
+  allows remote *execute* endpoints only (it does not unprotect reindex or
+  mock-data); `apiscope.security.allow-remote-admin=true` allows remote
+  *reindex + mock-data* only. Enable either only behind your own
+  authentication; a startup warning fires when remote admin/execute is
+  allowed without an admin token.
+- **Read-only endpoints keep their behaviour**: status, endpoints,
+  metrics and the models list stay readable; trace/span peer fetch keeps
+  its loopback + peer-token guards.
+- **Execute targets are always your own app** (SSRF-safe URL building;
+  cloud-metadata and private-range targets cannot be reached, redirects
+  are not followed, headers pass an allowlist). Behind a same-host
+  reverse proxy every caller looks like loopback, so the proxy must
+  enforce access control. `X-Forwarded-For` is never trusted for the
+  protection decision unless `apiscope.rate-limit.trusted-proxies` names
+  the proxy.
 - **Security headers** on APIScope UI/API responses only (host responses
   untouched): tight self-only CSP, `nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on the API.
@@ -540,10 +640,11 @@ like an admin surface:
   trusted only from `apiscope.rate-limit.trusted-proxies`.
 - **API keys** come from config/environment only and are never logged or
   returned — status reports only `apiKeyConfigured` booleans.
-- **Admin reindex** is unauthenticated unless you set
-  `apiscope.admin-token`; a startup warning and `adminTokenRequired` in
-  `GET /apiscope/api/status` make that visible. Setting a token is
-  strongly recommended anywhere beyond your own machine.
+- **Status reports protection state** (`protection` in
+  `GET /apiscope/api/status`: whether mutating endpoints are protected,
+  whether an admin token is configured, and the two opt-out flags) —
+  never the token itself. Setting `apiscope.admin-token` is recommended
+  anywhere non-local callers need these actions.
 - Input size limits and clean `400` errors on every APIScope endpoint;
   error responses never contain stack traces or internal paths.
 
@@ -554,6 +655,11 @@ like an admin surface:
 > removed in a future major version.
 
 ---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, build/test/lint
+commands, the module map, code rules and PR expectations.
 
 ## Known Issues & Fixes
 

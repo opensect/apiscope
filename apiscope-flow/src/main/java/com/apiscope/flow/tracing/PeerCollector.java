@@ -79,7 +79,11 @@ public class PeerCollector {
                 !missing.isEmpty(), List.copyOf(missing));
     }
 
-    /** Parses {@code label=url} or plain URL entries; invalid entries skipped with a warning. */
+    /**
+     * Parses {@code label=url} or plain URL entries; invalid entries are
+     * skipped with a warning that never echoes the entry. Unlabelled
+     * peers are named {@code peer-N} — host names are never exposed.
+     */
     static List<Peer> parsePeers(List<String> entries) {
         List<Peer> peers = new ArrayList<>();
         for (String entry : entries) {
@@ -92,22 +96,38 @@ public class PeerCollector {
                 url = url.substring(equals + 1).trim();
             }
             try {
+                if (label != null && label.chars().anyMatch(Character::isWhitespace)) {
+                    throw new IllegalArgumentException("label must not contain spaces");
+                }
                 URI uri = URI.create(url);
-                boolean valid = ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))
-                        && uri.getHost() != null && uri.getUserInfo() == null;
+                boolean valid = ("http".equalsIgnoreCase(uri.getScheme())
+                        || "https".equalsIgnoreCase(uri.getScheme()))
+                        && uri.getHost() != null && uri.getUserInfo() == null
+                        && uri.getRawQuery() == null && uri.getRawFragment() == null;
                 if (!valid) throw new IllegalArgumentException("not an http(s) base URL");
                 String base = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
-                peers.add(new Peer(label == null || label.isBlank() ? uri.getHost() : label, base));
+                peers.add(new Peer(label == null || label.isBlank()
+                        ? "peer-" + (peers.size() + 1) : label, base));
             } catch (IllegalArgumentException ex) {
-                log.warn("Ignoring invalid apiscope.tracing.peers entry (must be "
-                        + "http(s) base URL, optionally label=url)");
+                log.warn("Ignoring an invalid peer entry (must be an http(s) "
+                        + "base URL, optionally label=url, with no user name "
+                        + "or password)");
             }
         }
         return List.copyOf(peers);
     }
 
     private static PeerFetcher httpFetcher(TracingProperties properties) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        // Redirects are never followed: a redirect could bounce the peer
+        // token to a host the operator did not configure.
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory() {
+            @Override
+            protected void prepareConnection(java.net.HttpURLConnection connection,
+                                             String httpMethod) throws java.io.IOException {
+                super.prepareConnection(connection, httpMethod);
+                connection.setInstanceFollowRedirects(false);
+            }
+        };
         Duration timeout = Duration.ofSeconds(properties.peerTimeoutSeconds());
         factory.setConnectTimeout(timeout);
         factory.setReadTimeout(timeout);

@@ -213,7 +213,12 @@ function ChatHealthBanner({ reindex }) {
   }
 
   const showAdminWarning =
-    phase === 'ready' && status != null && !status.adminTokenRequired
+    phase === 'ready' &&
+    status != null &&
+    (status.protection != null
+      ? status.protection.allowRemoteAdmin &&
+        !status.protection.adminTokenConfigured
+      : !status.adminTokenRequired)
   if (notices.length === 0 && reindex.phase === 'idle' && !showAdminWarning) return null
 
   return (

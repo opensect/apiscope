@@ -9,8 +9,9 @@ import { useTokens } from './useTokens'
  *
  *   idle | running | done | already-running | needs-token | failed | unreachable
  *
- * If the server requires an admin token (status.adminTokenRequired, or a
- * 401 answer), phase becomes 'needs-token' and the UI prompts inline. The
+ * Mutating endpoints are protected by default: loopback callers, a valid
+ * admin token, or a logged-in user may reindex. A 403 answer prompts for
+ * the token inline when one is configured; otherwise it explains the fix. The
  * token is kept in memory only (shared TokenContext, cleared on page
  * reload, never written to browser storage) and sent as the
  * admin-token header (see constants/config.js). Status is refreshed after every
@@ -46,11 +47,20 @@ export function useReindex() {
                 'then check the Knowledge index status above.',
             )
             break
-          case 'unauthorized':
-            setTokenWasRejected(Boolean(tokenToUse))
-            if (tokenToUse) setAdminToken('')
-            setPhase('needs-token')
-            setMessage(null)
+          case 'forbidden':
+            if (status?.adminTokenRequired || status?.protection?.adminTokenConfigured) {
+              setTokenWasRejected(Boolean(tokenToUse))
+              if (tokenToUse) setAdminToken('')
+              setPhase('needs-token')
+              setMessage(null)
+            } else {
+              setPhase('failed')
+              setMessage(
+                result.serverMessage ??
+                  'Reindexing is protected: open this UI from localhost, log in, ' +
+                    'or set an admin token and enter it here.',
+              )
+            }
             break
           case 'unreachable':
             setPhase('unreachable')
@@ -73,13 +83,18 @@ export function useReindex() {
         refreshStatus()
       }
     },
-    [refreshStatus, setAdminToken],
+    [refreshStatus, setAdminToken, status?.adminTokenRequired, status?.protection?.adminTokenConfigured],
   )
 
   /** Starts a reindex, prompting for the admin token first if one is required. */
   const run = useCallback(() => {
     const token = adminToken
-    if (status?.adminTokenRequired && !token) {
+    // Loopback callers need no token; only prompt up front when this page
+    // was clearly not opened via localhost. A 403 still prompts inline.
+    const viaLocalhost = ['localhost', '127.0.0.1', '::1'].includes(
+      window.location.hostname,
+    )
+    if (status?.adminTokenRequired && !token && !viaLocalhost) {
       setTokenWasRejected(false)
       setPhase('needs-token')
       setMessage(null)

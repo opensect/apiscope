@@ -3,6 +3,7 @@ package com.apiscope.core.ingestor;
 import com.apiscope.core.config.ApiScopeProperties;
 import com.apiscope.core.config.VectorStoreMarker;
 import com.apiscope.core.llm.LlmSettings;
+import com.apiscope.core.peers.PeerConfigParser;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import com.apiscope.core.scanner.ApiScanCompletedEvent;
 import org.slf4j.Logger;
@@ -102,6 +103,14 @@ public class ApiDocumentIngestor {
 
     @EventListener
     public void onScanCompleted(ApiScanCompletedEvent event) {
+        if (!PeerConfigParser.parse(properties.effectivePeers()).isEmpty()) {
+            // Peers configured: the aggregated repository ingests local +
+            // peer endpoints after its first fetch. Ingesting local-only
+            // here would delete peer documents as stale on every startup.
+            log.info("[APIScope] Peer services configured — aggregated "
+                    + "indexing will run after the first peer fetch.");
+            return;
+        }
         try {
             ingest(event.endpoints(), false);
         } catch (ReindexAlreadyRunningException ex) {
@@ -126,6 +135,19 @@ public class ApiDocumentIngestor {
      */
     public void reindex(List<ApiEndpointMetadata> endpoints) {
         ingest(endpoints, true);
+    }
+
+    /**
+     * Non-forced ingest for peer aggregation refreshes: embeds the
+     * aggregated endpoint set when it changed, deletes documents of
+     * endpoints that disappeared (including a peer removed from the
+     * configuration, even when the aggregated set is now empty), and
+     * skips re-embedding when the index already matches exactly. Unlike
+     * {@link #reindex}, an empty set is not an error here — it clears
+     * stale documents instead of refusing.
+     */
+    public void refreshIngest(List<ApiEndpointMetadata> endpoints) {
+        ingest(endpoints, false);
     }
 
     /** Consistent snapshot of the current ingestion state; cheap enough to poll. */
@@ -191,12 +213,12 @@ public class ApiDocumentIngestor {
         }
 
         if (endpoints == null || endpoints.isEmpty()) {
-            statusTracker.recordOutcome("No endpoints found to ingest");
             if (forced) {
+                statusTracker.recordOutcome("No endpoints found to ingest");
                 throw new IngestionException("No endpoints found to ingest — refusing to "
                         + "replace the existing index with an empty one.");
             }
-            log.warn("[APIScope] No endpoints found to ingest. Is the host app a @SpringBootApplication?");
+            clearStaleDocuments(vectorStore);
             return;
         }
 
@@ -245,21 +267,53 @@ public class ApiDocumentIngestor {
 
         Set<String> staleIds = new LinkedHashSet<>(previousIds);
         staleIds.removeAll(documentIds);
-        if (!staleIds.isEmpty()) {
-            try {
-                vectorStore.delete(List.copyOf(staleIds));
-                log.info("[APIScope] Removed {} stale endpoint documents from the vector store.",
-                        staleIds.size());
-            } catch (Exception ex) {
-                statusTracker.recordFailure(summarize(
-                        "Could not remove stale documents from the vector store", ex));
-                throw new IngestionException("Ingested new documents but failed to delete "
-                        + staleIds.size() + " stale documents: " + ex.getMessage(), ex);
-            }
-        }
-
+        deleteStale(vectorStore, staleIds);
         persist(vectorStore);
+        writeMarker(fingerprint, documentIds);
 
+        statusTracker.recordSuccess(documentIds, fingerprint, true);
+        log.info("[APIScope] Ingested {} endpoint documents into the vector store.", documents.size());
+    }
+
+    /**
+     * Empty aggregated set on a non-forced refresh (for example the last
+     * peer was removed and the local app has no endpoints): delete every
+     * previously ingested document instead of leaving stale results.
+     * With nothing previously ingested this is the plain no-endpoints
+     * outcome.
+     */
+    private void clearStaleDocuments(VectorStore vectorStore) {
+        Set<String> previousIds = new LinkedHashSet<>(statusTracker.ingestedIds());
+        VectorStoreMarker.read(properties.vectorStorePath())
+                .ifPresent(marker -> previousIds.addAll(marker.documentIds()));
+        if (previousIds.isEmpty()) {
+            statusTracker.recordOutcome("No endpoints found to ingest");
+            log.warn("[APIScope] No endpoints found to ingest. Is the host app a @SpringBootApplication?");
+            return;
+        }
+        deleteStale(vectorStore, previousIds);
+        persist(vectorStore);
+        String fingerprint = EndpointDocuments.fingerprint(List.of());
+        writeMarker(fingerprint, Set.of());
+        statusTracker.recordSuccess(Set.of(), fingerprint, true);
+        log.info("[APIScope] No endpoints remain — cleared the endpoint index.");
+    }
+
+    private void deleteStale(VectorStore vectorStore, Set<String> staleIds) {
+        if (staleIds.isEmpty()) return;
+        try {
+            vectorStore.delete(List.copyOf(staleIds));
+            log.info("[APIScope] Removed {} stale endpoint documents from the vector store.",
+                    staleIds.size());
+        } catch (Exception ex) {
+            statusTracker.recordFailure(summarize(
+                    "Could not remove stale documents from the vector store", ex));
+            throw new IngestionException("Failed to delete "
+                    + staleIds.size() + " stale documents: " + ex.getMessage(), ex);
+        }
+    }
+
+    private void writeMarker(String fingerprint, Set<String> documentIds) {
         try {
             VectorStoreMarker.write(properties.vectorStorePath(), fingerprint, documentIds);
         } catch (IOException | RuntimeException ex) {
@@ -268,9 +322,6 @@ public class ApiDocumentIngestor {
             // Deliberately not recorded as lastError: the index is ready.
             log.warn("[APIScope] Could not write vector store marker: {}", ex.getMessage(), ex);
         }
-
-        statusTracker.recordSuccess(documentIds, fingerprint, true);
-        log.info("[APIScope] Ingested {} endpoint documents into the vector store.", documents.size());
     }
 
     /**

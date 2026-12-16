@@ -9,7 +9,10 @@ import java.util.List;
  * Distributed tracing settings — maps to {@code apiscope.tracing.*}.
  * Tracing is opt-in ({@code enabled=false} by default). Peer entries are
  * base URLs, optionally labelled: {@code billing=http://billing:8080}.
- * The peer token is never logged or returned by any endpoint.
+ * The shared {@code apiscope.peers} / {@code apiscope.peer-token} settings
+ * win over these tracing-specific ones when set (resolved in the
+ * auto-configuration, since flow has no core dependency). The peer token
+ * is never logged or returned by any endpoint.
  */
 @ConfigurationProperties(prefix = "apiscope.tracing")
 public record TracingProperties(
@@ -27,6 +30,13 @@ public record TracingProperties(
         samplingRatio = Math.max(0.0, Math.min(1.0, samplingRatio));
         maxSpans = Math.max(100, maxSpans);
         peerTimeoutSeconds = Math.max(1, peerTimeoutSeconds);
+    }
+
+    /** Copy with the effective (shared-or-tracing) peers and peer token. */
+    public TracingProperties withPeersAndToken(List<String> effectivePeers,
+                                               String effectivePeerToken) {
+        return new TracingProperties(enabled, serviceName, effectivePeers,
+                effectivePeerToken, samplingRatio, maxSpans, peerTimeoutSeconds);
     }
 
     public static TracingProperties defaults() {

@@ -4,16 +4,23 @@ import com.apiscope.core.config.ApiScopeProperties;
 import com.apiscope.core.ingestor.ApiDocumentIngestor;
 import com.apiscope.core.llm.ApiscopeEmbeddingModel;
 import com.apiscope.core.llm.LlmProviderInfo;
+import com.apiscope.core.peers.AggregatedEndpointRepository;
+import com.apiscope.core.peers.PeerAggregationStatus;
+import com.apiscope.core.peers.PeerConfigParser;
 import com.apiscope.core.port.LlmPort;
 import com.apiscope.core.scanner.EndpointRepository;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * Reports real backend/index health so the web UI can show honest state
@@ -46,7 +53,20 @@ import org.springframework.web.bind.annotation.RestController;
  *     "apiKeyConfigured": false
  *   },
  *   "vectorStore": { "configured": true },
- *   "adminTokenRequired": false
+ *   "adminTokenRequired": false,
+ *   "tracing": { "enabled": false, "serviceName": "payments", "peerCount": 1 },
+ *   "peers": {
+ *     "configured": true,
+ *     "totalEndpoints": 12,
+ *     "peers": [
+ *       { "label": "billing", "state": "reachable",
+ *         "endpointCount": 12, "lastFetchedAt": "2026-12-16T05:37:04Z" }
+ *     ]
+ *   },
+ *   "localServiceName": "payments",
+ *   "protection": { "mutatingEndpointsProtected": true,
+ *                   "adminTokenConfigured": false,
+ *                   "allowRemoteAdmin": false, "allowRemoteAccess": false }
  * }
  * </pre>
  *
@@ -70,6 +90,12 @@ import org.springframework.web.bind.annotation.RestController;
  * embedding model or a vector store exists. API key values are never
  * returned.</p>
  *
+ * <p>{@code endpointsScanned} is the aggregated local + peer count.
+ * Peer state is {@code pending|reachable|stale|unreachable} with the
+ * configured label or {@code peer-N}; peer URLs, host names and the peer
+ * token are never returned, and {@code tracing.peerCount} counts the
+ * effective (shared, else tracing) peers.</p>
+ *
  * <p>{@code lastError} is a short plain-English summary recorded by the
  * ingestor at the failure site — never a raw exception message, stack trace,
  * file path, URL, or secret. Read-only and cheap; excluded from rate
@@ -87,6 +113,7 @@ public class ApiScopeStatusController {
     private final ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider;
     private final ApiScopeProperties properties;
     private final Environment environment;
+    private final ObjectProvider<AggregatedEndpointRepository> aggregatedProvider;
 
     @Autowired
     public ApiScopeStatusController(EndpointRepository endpointRepository,
@@ -96,7 +123,8 @@ public class ApiScopeStatusController {
                                     ObjectProvider<LlmProviderInfo> providerInfoProvider,
                                     ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider,
                                     ApiScopeProperties properties,
-                                    Environment environment) {
+                                    Environment environment,
+                                    ObjectProvider<AggregatedEndpointRepository> aggregatedProvider) {
         this.endpointRepository    = endpointRepository;
         this.ingestor              = ingestor;
         this.llmProvider           = llmProvider;
@@ -105,6 +133,21 @@ public class ApiScopeStatusController {
         this.embeddingModelProvider  = embeddingModelProvider;
         this.properties            = properties;
         this.environment           = environment;
+        this.aggregatedProvider    = aggregatedProvider;
+    }
+
+    /** Compatibility constructor without the aggregated repository. */
+    public ApiScopeStatusController(EndpointRepository endpointRepository,
+                                    ApiDocumentIngestor ingestor,
+                                    ObjectProvider<LlmPort> llmProvider,
+                                    ObjectProvider<VectorStore> vectorStoreProvider,
+                                    ObjectProvider<LlmProviderInfo> providerInfoProvider,
+                                    ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider,
+                                    ApiScopeProperties properties,
+                                    Environment environment) {
+        this(endpointRepository, ingestor, llmProvider, vectorStoreProvider,
+                providerInfoProvider, embeddingModelProvider, properties,
+                environment, null);
     }
 
     /** Compatibility constructor without environment (service name from properties only). */
@@ -151,7 +194,10 @@ public class ApiScopeStatusController {
                         info.embedding().apiKeyConfigured()),
                 new ApiScopeStatusResponse.Configured(vectorStoreConfigured),
                 adminTokenRequired(),
-                tracingStatus()));
+                tracingStatus(),
+                peersStatus(),
+                localServiceName(),
+                protectionStatus()));
     }
 
     private static String deriveState(boolean vectorStoreConfigured,
@@ -171,7 +217,68 @@ public class ApiScopeStatusController {
         }
         if (serviceName == null || serviceName.isBlank()) serviceName = "unknown-service";
         return new ApiScopeStatusResponse.TracingStatus(
-                tracing.enabled(), serviceName, tracing.peers().size());
+                tracing.enabled(), serviceName,
+                PeerConfigParser.parse(properties.effectivePeers()).size());
+    }
+
+    private ApiScopeStatusResponse.PeersStatus peersStatus() {
+        AggregatedEndpointRepository aggregated = aggregated();
+        PeerAggregationStatus snapshot = aggregated != null
+                ? aggregated.peerStatus() : pendingPeers();
+        List<ApiScopeStatusResponse.PeerStatus> peers = snapshot.peers().stream()
+                .map(peer -> new ApiScopeStatusResponse.PeerStatus(
+                        peer.label(), peer.state(), peer.endpointCount(),
+                        peer.lastFetchedAt() == null
+                                ? null : peer.lastFetchedAt().toString()))
+                .toList();
+        return new ApiScopeStatusResponse.PeersStatus(
+                snapshot.configured(), snapshot.totalEndpoints(), peers);
+    }
+
+    /** Configured peers as pending when no aggregated repository exists. */
+    private PeerAggregationStatus pendingPeers() {
+        var configs = PeerConfigParser.parse(properties.effectivePeers());
+        if (configs.isEmpty()) return PeerAggregationStatus.none();
+        return new PeerAggregationStatus(true, 0, configs.stream()
+                .map(config -> new PeerAggregationStatus.PeerInfo(
+                        config.displayLabel(), "pending", 0, null))
+                .toList());
+    }
+
+    private String localServiceName() {
+        AggregatedEndpointRepository aggregated = aggregated();
+        if (aggregated != null) return aggregated.localServiceName();
+        String configured = environment == null ? null
+                : environment.getProperty("spring.application.name");
+        if (configured != null && !configured.isBlank()) return configured.trim();
+        String tracing = properties.tracing().serviceName();
+        return tracing == null || tracing.isBlank() ? "local" : tracing.trim();
+    }
+
+    private AggregatedEndpointRepository aggregated() {
+        if (aggregatedProvider == null) return null;
+        try {
+            return aggregatedProvider.getIfAvailable();
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private ApiScopeStatusResponse.ProtectionStatus protectionStatus() {
+        boolean allowRemoteAdmin = properties.security().allowRemoteAdmin();
+        boolean allowRemoteAccess = false;
+        if (environment != null) {
+            try {
+                allowRemoteAccess = Binder.get(environment)
+                        .bind("apiscope.flow.allow-remote-access", Bindable.of(Boolean.class))
+                        .orElse(false);
+            } catch (RuntimeException ex) {
+                allowRemoteAccess = false;
+            }
+        }
+        return new ApiScopeStatusResponse.ProtectionStatus(
+                !allowRemoteAdmin && !allowRemoteAccess,
+                adminTokenRequired(), allowRemoteAdmin, allowRemoteAccess);
     }
 
     private boolean adminTokenRequired() {

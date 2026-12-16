@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { executeFlow, subscribeToTrace } from '../api/flowApi'
 import { CONFIG_PROPERTIES, LIMITS } from '../constants/config'
+import { useTokens } from './useTokens'
 
 
 /**
@@ -41,10 +42,11 @@ function describeFlowError(error) {
   const { status, serverMessage } = error ?? {}
   if (status === 403) {
     return {
-      title: 'Flow Tracer is loopback-only',
+      title: 'Flow Tracer execute is protected',
       message:
-        'For safety, traces can only be started from the same machine that runs ' +
-        'the app (localhost). Open this page on that machine, or — only on a ' +
+        'For safety, traces can only be started by a loopback caller, with ' +
+        'the admin token, or by a logged-in user. Open this page on the ' +
+        'machine that runs the app (localhost), log in, or — only on a ' +
         `trusted network — set ${CONFIG_PROPERTIES.flowAllowRemoteAccess}=true in your ` +
         'application configuration and restart.' +
         (serverMessage ? ` Server said: ${serverMessage}` : ''),
@@ -86,6 +88,7 @@ function describeFlowError(error) {
  * for 30s is reported as timed out instead of spinning forever.
  */
 export function useFlowTracer() {
+  const { adminToken } = useTokens()
   const [steps, setSteps] = useState([])
   const [status, setStatus] = useState('idle') // idle | running | done | error
   const [finalResponse, setFinalResponse] = useState(null)
@@ -160,7 +163,7 @@ export function useFlowTracer() {
       }
 
       try {
-        const { traceId } = await executeFlow(request, bearerToken)
+        const { traceId } = await executeFlow(request, bearerToken, adminToken || undefined)
         if (runSeqRef.current !== seq) return
         setLastTraceId(traceId)
 
@@ -184,7 +187,7 @@ export function useFlowTracer() {
         fail(describeFlowError(err))
       }
     },
-    [stopStream, clearTimers],
+    [stopStream, clearTimers, adminToken],
   )
 
   const retry = useCallback(() => {

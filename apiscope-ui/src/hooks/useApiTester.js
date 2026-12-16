@@ -8,6 +8,7 @@ import {
   bodyTemplate, mergeHeaderRows, mergeParams, mockBodyText, mockNotice,
 } from './apiTesterHelpers'
 import { LIMITS } from '../constants/config'
+import { useTokens } from './useTokens'
 
 let nextRowId = 1
 const headerRow = (name = '', value = '') => ({ id: nextRowId++, name, value })
@@ -23,6 +24,7 @@ const defaultHeaders = () => [headerRow('Content-Type', 'application/json')]
  * stay manually editable at all times. Sending happens only from send().
  */
 export function useApiTester() {
+  const { adminToken } = useTokens()
   const [endpoint, setEndpoint] = useState(null)
   const [pathParams, setPathParams] = useState({})
   const [queryParams, setQueryParams] = useState({})
@@ -86,10 +88,14 @@ export function useApiTester() {
     busyRef.current = true
     setMock({ phase: 'loading', notice: null })
     try {
-      const result = await generateMockData({
-        httpMethod: endpoint.httpMethod,
-        path: endpoint.path,
-      })
+      const result = await generateMockData(
+        {
+          httpMethod: endpoint.httpMethod,
+          path: endpoint.path,
+          serviceName: endpoint.serviceName ?? undefined,
+        },
+        adminToken || undefined,
+      )
       const values = result?.values
       setPathParams((prev) => mergeParams(prev, values?.pathParams))
       setQueryParams((prev) => mergeParams(prev, values?.queryParams))
@@ -104,7 +110,7 @@ export function useApiTester() {
     } finally {
       busyRef.current = false
     }
-  }, [endpoint])
+  }, [endpoint, adminToken])
 
   const send = useCallback(
     async (bearerToken) => {
@@ -151,14 +157,17 @@ export function useApiTester() {
         )
 
       try {
-        const response = await executeTestRequest({
-          httpMethod: endpoint.httpMethod,
-          path: endpoint.path,
-          pathParams,
-          queryParams,
-          headers,
-          body: BODY_METHODS.has(endpoint.httpMethod) && body.trim() ? body : null,
-        })
+        const response = await executeTestRequest(
+          {
+            httpMethod: endpoint.httpMethod,
+            path: endpoint.path,
+            pathParams,
+            queryParams,
+            headers,
+            body: BODY_METHODS.has(endpoint.httpMethod) && body.trim() ? body : null,
+          },
+          adminToken || undefined,
+        )
         setExecution({ phase: 'done', response, error: null })
         record(response?.status ?? null)
       } catch (err) {
@@ -168,7 +177,7 @@ export function useApiTester() {
         busyRef.current = false
       }
     },
-    [endpoint, pathParams, queryParams, cookieParams, headerRows, body],
+    [endpoint, pathParams, queryParams, cookieParams, headerRows, body, adminToken],
   )
 
   /** Reloads a history entry's inputs (does not send anything). */

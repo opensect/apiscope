@@ -6,6 +6,7 @@ import EndpointMeta from './EndpointMeta'
 import TryItPanel from './TryItPanel'
 import MetricsBadges from './MetricsBadges'
 import { buildEndpointAiPrompt } from '../constants/messages'
+import { endpointService, isLocalEndpoint } from '../utils/serviceName'
 
 /**
  * One endpoint: method + path + metadata badges + metrics in the summary
@@ -13,7 +14,8 @@ import { buildEndpointAiPrompt } from '../constants/messages'
  * Try It / Ask AI actions. `highlighted` (arriving from a chat source
  * chip) expands the row, rings it, and scrolls it into view.
  */
-export default function EndpointRow({ endpoint, onAskAI, token, highlighted = false }) {
+export default function EndpointRow({ endpoint, onAskAI, token, highlighted = false, localServiceName }) {
+  const local = isLocalEndpoint(endpoint, localServiceName)
   const [expanded, setExpanded] = useState(false)
   const [tryItOpen, setTryItOpen] = useState(false)
   const detailId = useId()
@@ -49,7 +51,7 @@ export default function EndpointRow({ endpoint, onAskAI, token, highlighted = fa
           {endpoint.path}
         </code>
         <EndpointBadges endpoint={endpoint} showService />
-        <MetricsBadges path={endpoint.path} method={endpoint.httpMethod} />
+        {local && <MetricsBadges path={endpoint.path} method={endpoint.httpMethod} />}
         {endpoint.description && (
           <span className="hidden max-w-xs truncate text-sm text-slate-400 xl:block">
             {endpoint.description}
@@ -118,9 +120,15 @@ export default function EndpointRow({ endpoint, onAskAI, token, highlighted = fa
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={!local}
+              title={
+                local
+                  ? undefined
+                  : `Try It calls this app itself, so it is disabled for ${endpointService(endpoint, localServiceName)} endpoints`
+              }
               onClick={() => setTryItOpen((value) => !value)}
               aria-expanded={tryItOpen}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                 tryItOpen
                   ? 'bg-violet-600 text-white hover:bg-violet-500'
                   : 'border border-violet-500/50 bg-violet-600/10 text-violet-200 hover:bg-violet-600/25'
@@ -139,7 +147,14 @@ export default function EndpointRow({ endpoint, onAskAI, token, highlighted = fa
             </button>
           </div>
 
-          {tryItOpen && <TryItPanel endpoint={endpoint} token={token} />}
+          {tryItOpen && local && <TryItPanel endpoint={endpoint} token={token} />}
+          {!local && (
+            <p className="mt-3 text-sm text-slate-400">
+              Peer endpoint from {endpointService(endpoint, localServiceName)} —
+              browsing, chat and mock data work here; Try It is disabled because
+              it would call this app, not the peer service.
+            </p>
+          )}
         </div>
       )}
     </div>

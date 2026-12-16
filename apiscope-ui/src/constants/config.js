@@ -33,6 +33,7 @@ export const CONFIG_PROPERTIES = {
   llmApiKey: 'apiscope.llm.api-key',
   embeddingProvider: 'apiscope.llm.embedding-provider',
   flowAllowRemoteAccess: 'apiscope.flow.allow-remote-access',
+  allowRemoteAdmin: 'apiscope.security.allow-remote-admin',
 }
 
 /** Header the admin token is sent in for reindexing. */

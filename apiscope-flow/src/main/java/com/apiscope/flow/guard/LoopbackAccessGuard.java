@@ -8,12 +8,15 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 
 /**
- * Loopback-only caller check shared by the Flow Tracer and API Testing
- * execute endpoints. Both make the server issue HTTP requests to itself
- * and the module has no authentication of its own, so they are restricted
- * to loopback callers unless {@code apiscope.flow.allow-remote-access=true}
- * is set (only safe when the host app provides its own authentication in
- * front of {@code /apiscope/api/**}).
+ * Loopback-only caller check for the read-only trace/span endpoints
+ * (flow trace stream, merged traces, peer spans). The mutating execute
+ * endpoints use {@link MutatingAccessGuard} instead (loopback, admin token,
+ * or login); trace reads deliberately do <em>not</em> accept the admin token
+ * or a login, so their access is never broadened by the execute policy.
+ * Trace reads stay loopback-only unless
+ * {@code apiscope.flow.allow-remote-access=true} is set (only safe when the
+ * host app provides its own authentication in front of
+ * {@code /apiscope/api/**}).
  *
  * <p>The check uses the connection's remote address only —
  * {@code X-Forwarded-For} is deliberately not trusted, so behind a

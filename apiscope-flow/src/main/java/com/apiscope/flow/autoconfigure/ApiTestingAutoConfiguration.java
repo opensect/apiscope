@@ -1,6 +1,6 @@
 package com.apiscope.flow.autoconfigure;
 
-import com.apiscope.flow.guard.LoopbackAccessGuard;
+import com.apiscope.flow.guard.MutatingAccessGuard;
 import com.apiscope.flow.testing.ApiTestingController;
 import com.apiscope.flow.testing.DefaultTestingExecutor;
 import com.apiscope.flow.testing.TestingExecutor;
@@ -68,9 +68,11 @@ public class ApiTestingAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public ApiTestingController apiTestingController(
-            TestingExecutor testingExecutor,
-            @Value("${apiscope.flow.allow-remote-access:false}") boolean allowRemoteAccess) {
+            TestingExecutor testingExecutor, Environment environment) {
+        // Defence-in-depth: execute stays protected (loopback / admin token /
+        // login, or the allow-remote-access opt-out) even without the core
+        // module's central protection interceptor.
         return new ApiTestingController(testingExecutor,
-                new LoopbackAccessGuard(allowRemoteAccess, "API testing"));
+                MutatingAccessGuard.fromEnvironment(environment, "API testing"));
     }
 }

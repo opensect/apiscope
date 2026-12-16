@@ -1,6 +1,6 @@
 package com.apiscope.flow.testing;
 
-import com.apiscope.flow.guard.LoopbackAccessGuard;
+import com.apiscope.flow.guard.MutatingAccessGuard;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -17,32 +17,33 @@ import java.util.Map;
  * against the host app itself for the API Testing tab. This is a real
  * request: POST/PUT/PATCH/DELETE can change data in the host app.
  *
- * <p>Guarded exactly like the Flow Tracer: loopback callers only (unless
- * {@code apiscope.flow.allow-remote-access=true}), SSRF-safe URL building
- * pinned to this application, header allowlists, timeouts and a response
- * size cap. Target 4xx/5xx answers return HTTP 200 with the target's code
- * in {@code status}; only a test that could not run at all is an error
- * (400 invalid, 403 non-loopback, 429 busy, 502 unreachable/timeout).
- * Rate-limited like the other APIScope endpoints.</p>
+ * <p>Protected by default exactly like Flow Tracer execute: loopback
+ * caller, valid {@code X-ApiScope-Admin-Token} header, or a logged-in user
+ * (unless {@code apiscope.flow.allow-remote-access=true}), SSRF-safe URL
+ * building pinned to this application, header allowlists, timeouts and a
+ * response size cap. Target 4xx/5xx answers return HTTP 200 with the
+ * target's code in {@code status}; only a test that could not run at all is
+ * an error (400 invalid, 403 remote/unauthenticated, 429 busy, 502
+ * unreachable/timeout). Rate-limited like the other APIScope endpoints.</p>
  */
 @RestController
 @RequestMapping("/apiscope/api/testing")
 public class ApiTestingController {
 
     private final TestingExecutor executor;
-    private final LoopbackAccessGuard loopbackGuard;
+    private final MutatingAccessGuard executeGuard;
 
-    public ApiTestingController(TestingExecutor executor, LoopbackAccessGuard loopbackGuard) {
+    public ApiTestingController(TestingExecutor executor, MutatingAccessGuard executeGuard) {
         this.executor = executor;
-        this.loopbackGuard = loopbackGuard;
+        this.executeGuard = executeGuard;
     }
 
     @PostMapping("/execute")
     public ResponseEntity<?> execute(@RequestBody(required = false) TestingExecuteRequest request,
                                      HttpServletRequest httpRequest) {
-        if (!loopbackGuard.isCallerAllowed(httpRequest)) {
+        if (!executeGuard.isCallerAllowed(httpRequest)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", loopbackGuard.rejectionMessage()));
+                    .body(Map.of("error", executeGuard.rejectionMessage()));
         }
         try {
             return ResponseEntity.ok(executor.execute(request));

@@ -34,7 +34,8 @@ public record ApiEndpointMetadata(
         List<String> consumes,
         List<String> produces,
         List<ParamInfo> headerParams,
-        List<ParamInfo> cookieParams
+        List<ParamInfo> cookieParams,
+        List<RequestBodyField> responseFields
 ) {
 
     /** One header/cookie parameter. */
@@ -70,6 +71,31 @@ public record ApiEndpointMetadata(
         produces = copy(produces);
         headerParams = copy(headerParams);
         cookieParams = copy(cookieParams);
+        responseFields = copy(responseFields);
+    }
+
+    /** Compatibility constructor predating response-field extraction. */
+    public ApiEndpointMetadata(String path, String httpMethod, String controllerName,
+                               String controllerPackage, String methodName, String description,
+                               List<String> pathParams, List<String> requiredQueryParams,
+                               List<String> optionalQueryParams, String requestBodyType,
+                               List<RequestBodyField> requestBodyFields, String responseType,
+                               boolean deprecated, boolean authRequired, String serviceName,
+                               List<String> consumes, List<String> produces,
+                               List<ParamInfo> headerParams, List<ParamInfo> cookieParams) {
+        this(path, httpMethod, controllerName, controllerPackage, methodName, description,
+                pathParams, requiredQueryParams, optionalQueryParams, requestBodyType,
+                requestBodyFields, responseType, deprecated, authRequired, serviceName,
+                consumes, produces, headerParams, cookieParams, List.of());
+    }
+
+    /** Copy with a different service name (peer aggregation relabelling). */
+    public ApiEndpointMetadata withServiceName(String newServiceName) {
+        return new ApiEndpointMetadata(path, httpMethod, controllerName, controllerPackage,
+                methodName, description, pathParams, requiredQueryParams,
+                optionalQueryParams, requestBodyType, requestBodyFields, responseType,
+                deprecated, authRequired, newServiceName, consumes, produces,
+                headerParams, cookieParams, responseFields);
     }
 
     private static <T> List<T> copy(List<T> list) {
@@ -105,6 +131,7 @@ public record ApiEndpointMetadata(
     public String toLlmReadableText() {
         return """
                 Endpoint         : [%s] %s
+                Service          : %s
                 Controller       : %s
                 Method           : %s
                 Path Params      : %s
@@ -115,13 +142,16 @@ public record ApiEndpointMetadata(
                 Request Body     : %s
                 Request Body Fields : %s
                 Response Type    : %s
+                Response Fields  : %s
                 Consumes         : %s
                 Produces         : %s
                 Deprecated       : %s
                 Auth Required    : %s
                 Summary          : %s
                 """.formatted(
-                httpMethod, path, controllerName, methodName,
+                httpMethod, path,
+                serviceName == null || serviceName.isBlank() ? "local" : serviceName,
+                controllerName, methodName,
                 joinOrNone(pathParams),
                 joinOrNone(requiredQueryParams),
                 joinOrNone(optionalQueryParams),
@@ -130,6 +160,7 @@ public record ApiEndpointMetadata(
                 requestBodyType != null ? requestBodyType : "none",
                 requestBodyFields.isEmpty() ? "none" : describeFields(requestBodyFields, ""),
                 responseType != null ? responseType : "void",
+                responseFields.isEmpty() ? "none" : describeFields(responseFields, ""),
                 joinOrNone(consumes),
                 joinOrNone(produces),
                 deprecated ? "yes" : "no",

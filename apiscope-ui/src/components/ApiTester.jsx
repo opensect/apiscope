@@ -13,6 +13,7 @@ import { useApiTester } from '../hooks/useApiTester'
 import { useStatus } from '../hooks/useStatus'
 import { useTokens } from '../hooks/useTokens'
 import { CONFIG_PROPERTIES } from '../constants/config'
+import { endpointService, isLocalEndpoint } from '../utils/serviceName'
 import {
   PROVIDER_NAMES_TEXT, apiKeyFix, missingApiKey,
 } from '../constants/providers'
@@ -38,7 +39,10 @@ export default function ApiTester({ prefill }) {
     if (endpointsState.loading || endpointsState.error) return
     const match = endpointsState.endpoints.find(
       (endpoint) =>
-        endpoint.httpMethod === prefill.method && endpoint.path === prefill.path,
+        endpoint.httpMethod === prefill.method &&
+        endpoint.path === prefill.path &&
+        (prefill.serviceName == null ||
+          endpointService(endpoint, status?.localServiceName) === prefill.serviceName),
     )
     consumedPrefillRef.current = prefill.nonce
     if (match) {
@@ -51,6 +55,9 @@ export default function ApiTester({ prefill }) {
   }, [prefill, endpointsState.loading, endpointsState.error, endpointsState.endpoints])
 
   const backendDown = phase === 'unreachable'
+  const localServiceName = status?.localServiceName ?? status?.tracing?.serviceName
+  const peerEndpoint =
+    tester.endpoint != null && !isLocalEndpoint(tester.endpoint, localServiceName)
   const sending = tester.execution.phase === 'running'
   const mockDisabledReason = backendDown
     ? 'Backend unreachable — mock data is unavailable until your app is reachable again.'
@@ -186,7 +193,7 @@ export default function ApiTester({ prefill }) {
                     <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
                       <PrimaryButton
                         onClick={() => tester.send(token)}
-                        disabled={sending || backendDown}
+                        disabled={sending || backendDown || peerEndpoint}
                       >
                         {sending ? (
                           <>
@@ -203,14 +210,18 @@ export default function ApiTester({ prefill }) {
                       <p className="text-sm text-slate-400">
                         {backendDown
                           ? 'Backend unreachable — sending is disabled until your app is reachable again.'
-                          : `Sends ${tester.endpoint.httpMethod} ${tester.endpoint.path} to your app now.`}
+                          : peerEndpoint
+                            ? `This endpoint belongs to ${endpointService(tester.endpoint, localServiceName)}. ` +
+                              'Mock data works here, but Send is disabled because execution ' +
+                              'would call this app, not the peer service.'
+                            : `Sends ${tester.endpoint.httpMethod} ${tester.endpoint.path} to your app now.`}
                       </p>
                     </div>
 
                     <ResponseViewer
                       execution={tester.execution}
                       onRetry={() => tester.send(token)}
-                      retryDisabled={sending || backendDown}
+                      retryDisabled={sending || backendDown || peerEndpoint}
                     />
                   </>
                 )}

@@ -23,7 +23,8 @@ class ApiScopeProviderStatusTest extends ApiScopeStatusTestSupport {
 
         assertThat(fieldNames(json)).containsExactlyInAnyOrder(
                 "backend", "endpointsScanned", "index", "llm", "embedding",
-                "vectorStore", "adminTokenRequired", "tracing");
+                "vectorStore", "adminTokenRequired", "tracing", "peers",
+                "localServiceName", "protection");
         assertThat(fieldNames(json.get("index"))).containsExactlyInAnyOrder(
                 "state", "indexedDocuments", "reindexInProgress", "lastError",
                 "lastIndexedAt");
@@ -36,6 +37,17 @@ class ApiScopeProviderStatusTest extends ApiScopeStatusTestSupport {
                 .containsExactlyInAnyOrder("enabled", "serviceName", "peerCount");
         assertThat(json.get("tracing").get("enabled").asBoolean()).isFalse();
         assertThat(json.get("tracing").get("peerCount").asInt()).isZero();
+        assertThat(fieldNames(json.get("peers"))).containsExactlyInAnyOrder(
+                "configured", "totalEndpoints", "peers");
+        assertThat(json.get("peers").get("configured").asBoolean()).isFalse();
+        assertThat(json.get("peers").get("totalEndpoints").asInt()).isZero();
+        assertThat(json.get("peers").get("peers")).isEmpty();
+        assertThat(json.get("localServiceName").asText()).isEqualTo("local");
+        assertThat(fieldNames(json.get("protection"))).containsExactlyInAnyOrder(
+                "mutatingEndpointsProtected", "adminTokenConfigured",
+                "allowRemoteAdmin", "allowRemoteAccess");
+        assertThat(json.get("protection").get("mutatingEndpointsProtected")
+                .asBoolean()).isTrue();
 
         assertThat(json.get("backend").asText()).isEqualTo("ok");
         assertThat(json.get("endpointsScanned").asInt()).isEqualTo(2);

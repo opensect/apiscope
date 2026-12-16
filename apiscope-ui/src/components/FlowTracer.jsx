@@ -15,6 +15,8 @@ import { Notice, PrimaryButton, SecondaryButton, SkeletonRows, StatePanel } from
 import { useEndpoints } from '../hooks/useEndpoints'
 import { useFlowTracer } from '../hooks/useFlowTracer'
 import { useTokens } from '../hooks/useTokens'
+import { useStatus } from '../hooks/useStatus'
+import { isLocalEndpoint } from '../utils/serviceName'
 import { BODY_METHODS } from '../api/tryItApi'
 import { describeRequestError, httpStatusLabel } from '../utils/errors'
 import { endpointKey } from '../utils/endpointKey'
@@ -79,6 +81,15 @@ export default function FlowTracer() {
   } = useEndpoints()
   const { steps, status, finalResponse, error, lastTraceId, send, retry, reset } =
     useFlowTracer()
+  const { status: appStatus } = useStatus()
+  const localServiceName =
+    appStatus?.localServiceName ?? appStatus?.tracing?.serviceName
+  // Live tracing executes against this app itself; peer endpoints are
+  // browsable/chat-able via aggregation but cannot be traced from here.
+  const localEndpoints = useMemo(
+    () => endpoints.filter((endpoint) => isLocalEndpoint(endpoint, localServiceName)),
+    [endpoints, localServiceName],
+  )
   const [mode, setMode] = useState('live') // 'live' | 'distributed'
   const [distributedTrace, setDistributedTrace] = useState({ traceId: null, nonce: 0 })
 
@@ -101,8 +112,8 @@ export default function FlowTracer() {
   const handleTokenChange = setToken
 
   const selectedEndpoint = useMemo(
-    () => endpoints.find((e) => endpointKey(e) === selectedKey),
-    [endpoints, selectedKey],
+    () => localEndpoints.find((e) => endpointKey(e) === selectedKey),
+    [localEndpoints, selectedKey],
   )
   const pathParamNames = useMemo(
     () => [...selectedPath.matchAll(/\{(\w+)\}/g)].map((match) => match[1]),
@@ -110,8 +121,8 @@ export default function FlowTracer() {
   )
   const filteredEndpoints = useMemo(() => {
     const query = endpointSearch.trim().toLowerCase()
-    if (!query) return endpoints
-    return endpoints.filter(
+    if (!query) return localEndpoints
+    return localEndpoints.filter(
       (endpoint) =>
         endpoint.path.toLowerCase().includes(query) ||
         endpoint.httpMethod.toLowerCase().includes(query) ||
@@ -119,7 +130,7 @@ export default function FlowTracer() {
         endpoint.serviceName?.toLowerCase().includes(query) ||
         endpoint.description?.toLowerCase().includes(query),
     )
-  }, [endpoints, endpointSearch])
+  }, [localEndpoints, endpointSearch])
   const groupedEndpoints = useMemo(() => {
     const groups = {}
     for (const endpoint of filteredEndpoints) {
@@ -151,7 +162,7 @@ export default function FlowTracer() {
   const handleSelect = (event) => {
     // Value is the full endpoint identity: duplicate method+path pairs from
     // different controllers must stay selectable distinctly.
-    const endpoint = endpoints.find((e) => endpointKey(e) === event.target.value)
+    const endpoint = localEndpoints.find((e) => endpointKey(e) === event.target.value)
     if (!endpoint) return
     setSelectedKey(event.target.value)
     setSelectedMethod(endpoint.httpMethod)

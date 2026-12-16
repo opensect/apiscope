@@ -3,6 +3,7 @@ import { extractServerMessage } from '../utils/errors'
 
 const INDEX_STATES = new Set(['ready', 'indexing', 'failed', 'empty', 'unavailable'])
 const PROVIDERS = new Set(['ollama', 'openai', 'groq', 'gemini', 'host'])
+const PEER_STATES = new Set(['reachable', 'stale', 'unreachable', 'pending'])
 
 /**
  * Normalises one provider block (llm / embedding). Defensive against older
@@ -30,6 +31,39 @@ function normalizeProvider(raw) {
   }
 }
 
+function normalizePeers(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const peers = Array.isArray(raw.peers)
+    ? raw.peers
+        .filter((peer) => peer && typeof peer === 'object')
+        .map((peer) => ({
+          label: typeof peer.label === 'string' && peer.label ? peer.label : 'peer',
+          state: PEER_STATES.has(peer.state) ? peer.state : 'unreachable',
+          endpointCount:
+            typeof peer.endpointCount === 'number' ? peer.endpointCount : 0,
+          lastFetchedAt:
+            typeof peer.lastFetchedAt === 'string' ? peer.lastFetchedAt : null,
+        }))
+    : []
+  return {
+    configured: raw.configured === true || peers.length > 0,
+    totalEndpoints:
+      typeof raw.totalEndpoints === 'number' ? raw.totalEndpoints : null,
+    peers,
+  }
+}
+
+function normalizeProtection(raw, adminTokenRequired) {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    mutatingEndpointsProtected: raw.mutatingEndpointsProtected === true,
+    adminTokenConfigured:
+      raw.adminTokenConfigured === true || adminTokenRequired,
+    allowRemoteAdmin: raw.allowRemoteAdmin === true,
+    allowRemoteAccess: raw.allowRemoteAccess === true,
+  }
+}
+
 /**
  * Normalises the /status payload into the shape the UI relies on, so a
  * missing or unexpected field degrades to "unknown/unavailable" instead of
@@ -53,6 +87,15 @@ function normalizeStatus(raw) {
     embedding: normalizeProvider(raw?.embedding),
     vectorStore: { configured: raw?.vectorStore?.configured === true },
     adminTokenRequired: raw?.adminTokenRequired === true,
+    localServiceName:
+      typeof raw?.localServiceName === 'string' && raw.localServiceName
+        ? raw.localServiceName
+        : null,
+    peers: normalizePeers(raw?.peers),
+    protection: normalizeProtection(
+      raw?.protection,
+      raw?.adminTokenRequired === true,
+    ),
     // Absent on older backends → null (strip shows nothing for tracing).
     tracing:
       raw?.tracing && typeof raw.tracing === 'object'

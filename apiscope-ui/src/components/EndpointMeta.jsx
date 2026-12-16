@@ -20,6 +20,38 @@ function Chip({ className, children }) {
   )
 }
 
+/**
+ * DTO fields (request body or response) with types, required flags and
+ * constraints; nested DTO fields render indented under their parent.
+ */
+function FieldList({ fields }) {
+  return (
+    <ul className="flex w-full flex-col gap-1 pt-1">
+      {fields.map((field) => (
+        <li key={field.name} className="font-mono text-[13px] text-slate-200">
+          {field.name}
+          {field.type && <span className="text-slate-400"> : {field.type}</span>}
+          {field.required && (
+            <span className="ml-2 font-sans text-xs font-semibold text-red-300">
+              required
+            </span>
+          )}
+          {field.constraints?.length > 0 && (
+            <span className="ml-2 font-sans text-xs text-amber-200">
+              {field.constraints.join(', ')}
+            </span>
+          )}
+          {field.fields?.length > 0 && (
+            <div className="pl-4">
+              <FieldList fields={field.fields} />
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 const paramChip = (param, prefix) => (
   <Chip
     key={param.name}
@@ -38,13 +70,16 @@ const paramChip = (param, prefix) => (
 /**
  * Inputs & outputs of one endpoint, including the additive scanner
  * metadata when present: consumes/produces media types, header and cookie
- * parameters, and request-body fields with types, required flags and
- * constraints. Every field is optional — older backends render the subset
- * they provide.
+ * parameters, and request-body/response fields with types, required flags
+ * and constraints. Every field is optional — older backends render the
+ * subset they provide.
  */
 export default function EndpointMeta({ endpoint }) {
   const bodyFields = Array.isArray(endpoint.requestBodyFields)
     ? endpoint.requestBodyFields
+    : []
+  const responseFields = Array.isArray(endpoint.responseFields)
+    ? endpoint.responseFields
     : []
   const hasAny =
     endpoint.pathParams?.length > 0 ||
@@ -56,7 +91,8 @@ export default function EndpointMeta({ endpoint }) {
     endpoint.produces?.length > 0 ||
     endpoint.requestBodyType ||
     bodyFields.length > 0 ||
-    endpoint.responseType
+    endpoint.responseType ||
+    responseFields.length > 0
 
   return (
     <div className="mt-3 overflow-hidden rounded-xl border border-line">
@@ -123,26 +159,7 @@ export default function EndpointMeta({ endpoint }) {
                   {endpoint.requestBodyType}
                 </Chip>
               )}
-              {bodyFields.length > 0 && (
-                <ul className="flex w-full flex-col gap-1 pt-1">
-                  {bodyFields.map((field) => (
-                    <li key={field.name} className="font-mono text-[13px] text-slate-200">
-                      {field.name}
-                      {field.type && <span className="text-slate-400"> : {field.type}</span>}
-                      {field.required && (
-                        <span className="ml-2 font-sans text-xs font-semibold text-red-300">
-                          required
-                        </span>
-                      )}
-                      {field.constraints?.length > 0 && (
-                        <span className="ml-2 font-sans text-xs text-amber-200">
-                          {field.constraints.join(', ')}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
+              {bodyFields.length > 0 && <FieldList fields={bodyFields} />}
             </IoRow>
           )}
           {endpoint.produces?.length > 0 && (
@@ -154,12 +171,15 @@ export default function EndpointMeta({ endpoint }) {
               ))}
             </IoRow>
           )}
-          {endpoint.responseType && (
+          {(endpoint.responseType || responseFields.length > 0) && (
             <IoRow label="Response" hint="Type returned">
               <ArrowRight size={13} className="text-slate-400" aria-hidden="true" />
-              <Chip className="border-violet-500/40 bg-violet-500/10 text-violet-200">
-                {endpoint.responseType}
-              </Chip>
+              {endpoint.responseType && (
+                <Chip className="border-violet-500/40 bg-violet-500/10 text-violet-200">
+                  {endpoint.responseType}
+                </Chip>
+              )}
+              {responseFields.length > 0 && <FieldList fields={responseFields} />}
             </IoRow>
           )}
         </div>

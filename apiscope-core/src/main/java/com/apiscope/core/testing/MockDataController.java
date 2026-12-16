@@ -1,7 +1,11 @@
 package com.apiscope.core.testing;
 
+import com.apiscope.core.peers.AggregatedEndpointRepository;
+import com.apiscope.core.peers.ServiceNames;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import com.apiscope.core.scanner.EndpointRepository;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -9,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -29,26 +34,39 @@ public class MockDataController {
 
     private final EndpointRepository endpointRepository;
     private final MockDataPort mockDataPort;
+    private final ObjectProvider<AggregatedEndpointRepository> aggregatedProvider;
 
-    public MockDataController(EndpointRepository endpointRepository, MockDataPort mockDataPort) {
+    @Autowired
+    public MockDataController(EndpointRepository endpointRepository,
+                              MockDataPort mockDataPort,
+                              ObjectProvider<AggregatedEndpointRepository> aggregatedProvider) {
         this.endpointRepository = endpointRepository;
         this.mockDataPort = mockDataPort;
+        this.aggregatedProvider = aggregatedProvider;
+    }
+
+    /** Compatibility constructor without the aggregated repository. */
+    public MockDataController(EndpointRepository endpointRepository, MockDataPort mockDataPort) {
+        this(endpointRepository, mockDataPort, null);
     }
 
     @PostMapping("/mock-data")
     public ResponseEntity<?> mockData(@RequestBody(required = false) MockDataRequest request) {
         if (request != null && ((request.httpMethod() != null
                         && request.httpMethod().length() > 10)
-                || (request.path() != null && request.path().length() > 500))) {
+                || (request.path() != null && request.path().length() > 500)
+                || (request.serviceName() != null
+                        && request.serviceName().length() > 100))) {
             return ResponseEntity.badRequest()
-                    .body(Map.of("error", "httpMethod or path is too long."));
+                    .body(Map.of("error", "httpMethod, path or serviceName is too long."));
         }
         if (request == null || isBlank(request.httpMethod()) || isBlank(request.path())) {
             return ResponseEntity.badRequest()
                     .body(Map.of("error", "httpMethod and path are required."));
         }
-        Optional<ApiEndpointMetadata> endpoint =
-                find(request.httpMethod().trim(), request.path().trim());
+        Optional<ApiEndpointMetadata> endpoint = find(
+                request.httpMethod().trim(), request.path().trim(),
+                isBlank(request.serviceName()) ? null : request.serviceName().trim());
         if (endpoint.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error",
                     "No scanned endpoint matches that method and path. "
@@ -62,18 +80,54 @@ public class MockDataController {
         }
     }
 
-    /** Exact method match first, then an unrestricted ({@code ANY}) mapping. */
-    private Optional<ApiEndpointMetadata> find(String method, String path) {
+    /**
+     * Exact method match first, then an unrestricted ({@code ANY})
+     * mapping. With a service name, only that service is considered.
+     * Without one, the local service wins when several services expose
+     * the same method+path (local endpoints also come first in the
+     * aggregated list, so single-service behaviour is unchanged).
+     */
+    private Optional<ApiEndpointMetadata> find(String method, String path,
+                                               String serviceName) {
         var endpoints = endpointRepository.getScannedEndpoints();
-        Optional<ApiEndpointMetadata> exact = endpoints.stream()
+        if (endpoints == null) return Optional.empty();
+        List<ApiEndpointMetadata> scoped = serviceName == null ? endpoints
+                : endpoints.stream()
+                        .filter(e -> ServiceNames.same(e.serviceName(), serviceName))
+                        .toList();
+        Optional<ApiEndpointMetadata> exact = preferLocal(scoped.stream()
                 .filter(e -> path.equals(e.path())
                         && method.equalsIgnoreCase(e.httpMethod()))
-                .findFirst();
+                .toList());
         if (exact.isPresent()) return exact;
-        return endpoints.stream()
+        return preferLocal(scoped.stream()
                 .filter(e -> path.equals(e.path())
                         && "ANY".equalsIgnoreCase(e.httpMethod()))
-                .findFirst();
+                .toList());
+    }
+
+    private Optional<ApiEndpointMetadata> preferLocal(
+            List<ApiEndpointMetadata> matches) {
+        if (matches.isEmpty()) return Optional.empty();
+        String local = localServiceName();
+        return matches.stream()
+                .filter(e -> e.serviceName() == null || e.serviceName().isBlank()
+                        || ServiceNames.same(e.serviceName(), local))
+                .findFirst()
+                .or(() -> Optional.of(matches.get(0)));
+    }
+
+    private String localServiceName() {
+        if (aggregatedProvider != null) {
+            try {
+                AggregatedEndpointRepository aggregated =
+                        aggregatedProvider.getIfAvailable();
+                if (aggregated != null) return aggregated.localServiceName();
+            } catch (RuntimeException ignored) {
+                // Fall through to the unnamed-local default below.
+            }
+        }
+        return ServiceNames.LOCAL;
     }
 
     private boolean isBlank(String value) {

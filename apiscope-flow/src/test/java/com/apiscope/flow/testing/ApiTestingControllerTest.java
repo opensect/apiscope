@@ -1,11 +1,12 @@
 package com.apiscope.flow.testing;
 
-import com.apiscope.flow.guard.LoopbackAccessGuard;
+import com.apiscope.flow.guard.MutatingAccessGuard;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,7 +38,7 @@ class ApiTestingControllerTest {
     @Test
     void loopbackCallerCanExecute() {
         ApiTestingController controller = new ApiTestingController(
-                executor, new LoopbackAccessGuard(false, "API testing"));
+                executor, new MutatingAccessGuard("API testing", false, null, List.of()));
 
         ResponseEntity<?> response = controller.execute(
                 request("GET", "/api/users"), caller("127.0.0.1"));
@@ -48,7 +49,7 @@ class ApiTestingControllerTest {
     @Test
     void nonLoopbackCallerGets403() {
         ApiTestingController controller = new ApiTestingController(
-                executor, new LoopbackAccessGuard(false, "API testing"));
+                executor, new MutatingAccessGuard("API testing", false, null, List.of()));
 
         ResponseEntity<?> response = controller.execute(
                 request("GET", "/api/users"), caller("203.0.113.10"));
@@ -60,7 +61,7 @@ class ApiTestingControllerTest {
     @Test
     void remoteAccessOptInAllowsNonLoopback() {
         ApiTestingController controller = new ApiTestingController(
-                executor, new LoopbackAccessGuard(true, "API testing"));
+                executor, new MutatingAccessGuard("API testing", true, null, List.of()));
 
         ResponseEntity<?> response = controller.execute(
                 request("GET", "/api/users"), caller("203.0.113.10"));
@@ -69,9 +70,24 @@ class ApiTestingControllerTest {
     }
 
     @Test
+    void remoteCallerWithValidAdminTokenCanExecute() {
+        ApiTestingController controller = new ApiTestingController(
+                executor, new MutatingAccessGuard(
+                        "API testing", false, "s3cret", List.of()));
+        HttpServletRequest remote = caller("203.0.113.10");
+        when(remote.getHeader(MutatingAccessGuard.ADMIN_TOKEN_HEADER))
+                .thenReturn("s3cret");
+
+        ResponseEntity<?> response = controller.execute(
+                request("GET", "/api/users"), remote);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
     void invalidRequestGets400AndUnreachableGets502() {
         ApiTestingController controller = new ApiTestingController(
-                executor, new LoopbackAccessGuard(false, "API testing"));
+                executor, new MutatingAccessGuard("API testing", false, null, List.of()));
 
         assertThat(controller.execute(request("TRACE", "/api/users"), caller("127.0.0.1"))
                 .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);

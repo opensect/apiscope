@@ -1,5 +1,6 @@
 import { FLOW_EXECUTE_URL, flowTraceUrl } from '../constants/apiUrls'
 import { extractServerMessage } from '../utils/errors'
+import { ADMIN_TOKEN_HEADER } from '../constants/config'
 
 /**
  * Flow Tracer transport.
@@ -24,7 +25,7 @@ function bearerHeader(bearerToken) {
  * @param {{ httpMethod: string, path: string, pathParams: object,
  *           queryParams: object, body: string|null }} request
  */
-export async function executeFlow(request, bearerToken) {
+export async function executeFlow(request, bearerToken, adminToken) {
   const authorization = bearerHeader(bearerToken)
   let response
   try {
@@ -33,6 +34,7 @@ export async function executeFlow(request, bearerToken) {
       headers: {
         'Content-Type': 'application/json',
         ...(authorization ? { Authorization: authorization } : {}),
+        ...(adminToken ? { [ADMIN_TOKEN_HEADER]: adminToken } : {}),
       },
       body: JSON.stringify({ ...request, authorizationHeader: authorization }),
     })

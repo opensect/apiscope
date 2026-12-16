@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import EndpointRow from './EndpointRow'
 import WarmupNotice from './WarmupNotice'
+import ServiceFilter from './ServiceFilter'
 import PageHeader from './PageHeader'
 import BearerTokenRow from './BearerTokenRow'
 import { Notice, PrimaryButton, SecondaryButton, SkeletonRows, StatePanel } from './Notice'
@@ -17,6 +18,7 @@ import { useTokens } from '../hooks/useTokens'
 import { warmupAllEndpoints } from '../api/warmupApi'
 import { describeRequestError } from '../utils/errors'
 import { endpointKey } from '../utils/endpointKey'
+import { endpointService, isLocalEndpoint } from '../utils/serviceName'
 
 /**
  * API Explorer: every endpoint the backend scanned, grouped by controller,
@@ -28,9 +30,11 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
   const { endpoints, loading, refreshing, error, reload } = useEndpoints()
   const reindex = useReindex()
   const { phase: statusPhase, status, refresh: refreshStatus } = useStatus()
+  const localServiceName = status?.localServiceName ?? status?.tracing?.serviceName
 
   const [search, setSearch] = useState('')
   const [filterMethod, setFilterMethod] = useState('ALL')
+  const [filterService, setFilterService] = useState('ALL')
   const [collapsedGroups, setCollapsedGroups] = useState({})
   const [highlighted, setHighlighted] = useState(null)
 
@@ -40,8 +44,13 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
     if (focusEndpoint) {
       setSearch(focusEndpoint.path)
       setFilterMethod(focusEndpoint.method)
+      setFilterService(focusEndpoint.serviceName || 'ALL')
       setCollapsedGroups({})
-      setHighlighted({ method: focusEndpoint.method, path: focusEndpoint.path })
+      setHighlighted({
+        method: focusEndpoint.method,
+        path: focusEndpoint.path,
+        serviceName: focusEndpoint.serviceName ?? null,
+      })
       onFocusConsumed?.()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -57,13 +66,21 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
     refreshStatus()
   }, [reload, refreshStatus])
 
+  // Warm-up calls this app itself, so peer endpoints are excluded —
+  // calling a peer path here would hit the wrong service.
+  const localEndpoints = useMemo(
+    () => endpoints.filter((endpoint) => isLocalEndpoint(endpoint, localServiceName)),
+    [endpoints, localServiceName],
+  )
   const runWarmup = useCallback(async () => {
-    setWarmup({ phase: 'running', done: 0, total: endpoints.length, ok: 0, failed: 0 })
-    const result = await warmupAllEndpoints(endpoints, (done, total) => {
+    setWarmup({ phase: 'running', done: 0, total: localEndpoints.length, ok: 0, failed: 0 })
+    const result = await warmupAllEndpoints(localEndpoints, (done, total) => {
       setWarmup((prev) => ({ ...prev, done, total }))
     })
-    setWarmup({ phase: 'done', done: endpoints.length, total: endpoints.length, ...result })
-  }, [endpoints])
+    setWarmup({
+      phase: 'done', done: localEndpoints.length, total: localEndpoints.length, ...result,
+    })
+  }, [localEndpoints])
 
   const methods = useMemo(
     () => ['ALL', ...new Set(endpoints.map((endpoint) => endpoint.httpMethod))],
@@ -77,10 +94,29 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
     return counts
   }, [endpoints])
 
+  const services = useMemo(
+    () => [
+      'ALL',
+      ...new Set(endpoints.map((endpoint) => endpointService(endpoint, localServiceName))),
+    ],
+    [endpoints, localServiceName],
+  )
+  const serviceCounts = useMemo(() => {
+    const counts = {}
+    for (const endpoint of endpoints) {
+      const service = endpointService(endpoint, localServiceName)
+      counts[service] = (counts[service] ?? 0) + 1
+    }
+    return counts
+  }, [endpoints, localServiceName])
+
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
     return endpoints.filter((endpoint) => {
       const matchesMethod = filterMethod === 'ALL' || endpoint.httpMethod === filterMethod
+      const matchesService =
+        filterService === 'ALL' ||
+        endpointService(endpoint, localServiceName) === filterService
       const matchesSearch =
         !query ||
         endpoint.path.toLowerCase().includes(query) ||
@@ -88,28 +124,34 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
         endpoint.controllerName?.toLowerCase().includes(query) ||
         endpoint.methodName?.toLowerCase().includes(query) ||
         endpoint.serviceName?.toLowerCase().includes(query)
-      return matchesMethod && matchesSearch
+      return matchesMethod && matchesService && matchesSearch
     })
-  }, [endpoints, search, filterMethod])
+  }, [endpoints, search, filterMethod, filterService, localServiceName])
 
   const grouped = useMemo(() => {
     const groups = {}
     for (const endpoint of filtered) {
-      const key = endpoint.controllerName || 'Other controllers'
+      const service = endpointService(endpoint, localServiceName)
+      const controller = endpoint.controllerName || 'Other controllers'
+      const key = services.length > 2 ? `${service} — ${controller}` : controller
       if (!groups[key]) groups[key] = []
       groups[key].push(endpoint)
     }
     return groups
-  }, [filtered])
+  }, [filtered, localServiceName, services.length])
 
   const clearFilters = () => {
     setSearch('')
     setFilterMethod('ALL')
+    setFilterService('ALL')
   }
 
   const loadError = error ? describeRequestError(error, 'load the endpoint list') : null
   const showAdminWarning =
-    statusPhase === 'ready' && status != null && !status.adminTokenRequired
+    statusPhase === 'ready' &&
+    status != null &&
+    status.protection?.allowRemoteAdmin === true &&
+    !status.protection?.adminTokenConfigured
   const showNotices =
     reindex.phase !== 'idle' ||
     warmup.phase !== 'idle' ||
@@ -124,7 +166,7 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
         description={
           loading
             ? 'Loading the endpoints scanned from your app…'
-            : `${endpoints.length} endpoint${endpoints.length === 1 ? '' : 's'} discovered in your app — expand one to see its inputs, try it, or ask the AI.`
+            : `${endpoints.length} endpoint${endpoints.length === 1 ? '' : 's'} discovered across your services — expand one to see its inputs and outputs, try local ones, or ask the AI.`
         }
         actions={
           <>
@@ -135,7 +177,7 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
             <button
               type="button"
               onClick={() => setWarmup((prev) => ({ ...prev, phase: 'confirm' }))}
-              disabled={loading || endpoints.length === 0 || warmup.phase === 'running'}
+              disabled={loading || localEndpoints.length === 0 || warmup.phase === 'running'}
               title="Call every endpoint once so metrics badges show real values"
               className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-ink-800 px-3.5 py-2 text-sm font-semibold text-slate-200 transition-colors hover:border-amber-500/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -207,6 +249,14 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
               })}
             </div>
 
+            <ServiceFilter
+              services={services}
+              counts={serviceCounts}
+              total={endpoints.length}
+              active={filterService}
+              onSelect={setFilterService}
+            />
+
             <span className="text-sm text-slate-400" aria-live="polite">
               {filtered.length} result{filtered.length === 1 ? '' : 's'}
             </span>
@@ -234,7 +284,7 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
 
           <WarmupNotice
             warmup={warmup}
-            endpointCount={endpoints.length}
+            endpointCount={localEndpoints.length}
             onConfirm={runWarmup}
             onDismiss={() =>
               setWarmup({ phase: 'idle', done: 0, total: 0, ok: 0, failed: 0 })
@@ -322,7 +372,8 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
                   “<span className="font-medium text-slate-100">{search.trim()}</span>”
                 </>
               )}
-              {filterMethod !== 'ALL' && <> with method {filterMethod}</>}. Try a
+              {filterMethod !== 'ALL' && <> with method {filterMethod}</>}
+              {filterService !== 'ALL' && <> in service {filterService}</>}. Try a
               shorter search, or clear the filters to see everything.
             </p>
           </StatePanel>
@@ -368,10 +419,14 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
                         endpoint={endpoint}
                         onAskAI={onAskAI}
                         token={token}
+                        localServiceName={localServiceName}
                         highlighted={
                           highlighted != null &&
                           endpoint.httpMethod === highlighted.method &&
-                          endpoint.path === highlighted.path
+                          endpoint.path === highlighted.path &&
+                          (highlighted.serviceName == null ||
+                            endpointService(endpoint, localServiceName) ===
+                              highlighted.serviceName)
                         }
                       />
                     ))}

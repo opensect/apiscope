@@ -52,6 +52,13 @@ import java.util.List;
  * apiscope.tracing.sampling-ratio=1.0       # fraction of new traces sampled
  * apiscope.tracing.max-spans=10000          # in-memory span retention cap
  * apiscope.tracing.peer-timeout-seconds=2   # per-peer span fetch timeout
+ * apiscope.peers=                           # shared peers for aggregation + tracing;
+ *                                           # overrides apiscope.tracing.peers when set
+ * apiscope.peer-token=                      # shared peer token; overrides tracing token
+ * apiscope.index.peer-refresh-seconds=300   # peer endpoint refresh; 0 disables periodic
+ * apiscope.index.peer-timeout-seconds=5     # peer endpoint fetch timeout
+ * apiscope.index.peer-max-response-kb=1024  # peer endpoint payload cap
+ * apiscope.security.allow-remote-admin=false # explicit remote reindex/mock opt-out
  * </pre>
  */
 @ConfigurationProperties(prefix = "apiscope")
@@ -67,7 +74,11 @@ public record ApiScopeProperties(
         String                                             adminToken,
         @DefaultValue @Valid                               Llm       llm,
         @DefaultValue @Valid                               Retrieval retrieval,
-        @DefaultValue @Valid                               Tracing   tracing
+        @DefaultValue @Valid                               Tracing   tracing,
+        List<String>                                       peers,
+        String                                             peerToken,
+        @DefaultValue @Valid                               Index     index,
+        @DefaultValue @Valid                               Security  security
 ) {
 
     // @ConstructorBinding: with the compatibility constructors below, Boot
@@ -78,7 +89,50 @@ public record ApiScopeProperties(
         llm = llm == null ? Llm.none() : llm;
         retrieval = retrieval == null ? Retrieval.defaults() : retrieval;
         tracing = tracing == null ? Tracing.defaults() : tracing;
+        peers = peers == null ? List.of() : List.copyOf(peers);
+        peerToken = peerToken == null || peerToken.isBlank() ? null : peerToken.trim();
+        index = index == null ? Index.defaults() : index;
+        security = security == null ? Security.defaults() : security;
     }
+
+    /** Compatibility constructor predating shared peers/index/security settings. */
+    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
+                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
+                                 String adminToken, Llm llm, Retrieval retrieval,
+                                 Tracing tracing) {
+        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
+                llm, retrieval, tracing, List.of(), null, Index.defaults(),
+                Security.defaults());
+    }
+
+    /**
+     * Effective peer list: shared {@code apiscope.peers} wins when non-empty;
+     * otherwise the legacy {@code apiscope.tracing.peers} list is honoured.
+     */
+    public List<String> effectivePeers() {
+        return peers.isEmpty() ? tracing.peers() : peers;
+    }
+
+    /**
+     * Effective peer token: shared {@code apiscope.peer-token} wins when set;
+     * otherwise the legacy {@code apiscope.tracing.peer-token} is honoured.
+     */
+    public String effectivePeerToken() {
+        if (peerToken != null) return peerToken;
+        String legacy = tracing.peerToken();
+        return legacy == null || legacy.isBlank() ? null : legacy.trim();
+    }
+
+    @Override
+    public String toString() {
+        return "ApiScopeProperties[enabled=" + enabled + ", topK=" + topK
+                + ", vectorStorePath=" + vectorStorePath
+                + ", adminToken=" + (adminToken == null ? "unset" : "***")
+                + ", peerCount=" + effectivePeers().size()
+                + ", peerToken=" + (effectivePeerToken() == null ? "unset" : "***")
+                + ", index=" + index + ", security=" + security + "]";
+    }
+
 
     /** Compatibility constructor predating {@code apiscope.tracing.*}. */
     public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
@@ -171,6 +225,33 @@ public record ApiScopeProperties(
             String trimmed = value.trim();
             return trimmed.isEmpty() ? null : trimmed;
         }
+    }
+
+    /** Peer endpoint aggregation settings — maps to {@code apiscope.index.*}. */
+    public record Index(
+            @DefaultValue("300") @Min(0) @Max(86400) int peerRefreshSeconds,
+            @DefaultValue("5") @Min(1) @Max(60) int peerTimeoutSeconds,
+            @DefaultValue("1024") @Min(16) @Max(16384) int peerMaxResponseKb
+    ) {
+        public Index {
+            if (peerRefreshSeconds < 0) peerRefreshSeconds = 0;
+            if (peerTimeoutSeconds <= 0) peerTimeoutSeconds = 5;
+            if (peerMaxResponseKb <= 0) peerMaxResponseKb = 1024;
+        }
+        public static Index defaults() { return new Index(300, 5, 1024); }
+    }
+
+    /**
+     * Protection settings — maps to {@code apiscope.security.*}.
+     * {@code allowRemoteAdmin} is the explicit opt-out that lets remote,
+     * unauthenticated callers trigger reindex/mock-data generation. Execute
+     * endpoints keep their separate {@code apiscope.flow.allow-remote-access}
+     * opt-out. Neither opt-out is implied by the other.
+     */
+    public record Security(
+            @DefaultValue("false") boolean allowRemoteAdmin
+    ) {
+        public static Security defaults() { return new Security(false); }
     }
 
     /**

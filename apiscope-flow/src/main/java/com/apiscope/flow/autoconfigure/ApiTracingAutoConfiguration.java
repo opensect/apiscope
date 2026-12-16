@@ -1,5 +1,6 @@
 package com.apiscope.flow.autoconfigure;
 
+import com.apiscope.flow.guard.FlowGuardSettings;
 import com.apiscope.flow.guard.LoopbackAccessGuard;
 import com.apiscope.flow.tracing.PeerCollector;
 import com.apiscope.flow.tracing.SpanStore;
@@ -11,7 +12,6 @@ import com.apiscope.flow.tracing.TracingRestTemplateInterceptor;
 import com.apiscope.flow.tracing.TracingService;
 import com.apiscope.flow.tracing.TracingWebClientFilter;
 import feign.RequestInterceptor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -19,6 +19,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.web.client.RestTemplateCustomizer;
 import org.springframework.boot.web.reactive.function.client.WebClientCustomizer;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -31,12 +33,24 @@ import org.springframework.core.env.Environment;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.util.List;
+
 /**
  * Distributed tracing: W3C trace-context propagation, server/client/db/
  * internal spans in a bounded in-memory store, and peer span collection.
  * Opt-in via {@code apiscope.tracing.enabled=true}; independent of the
  * Flow Tracer UI ({@code apiscope.flow.enabled}), though internal method
  * spans come from the flow aspect when that is enabled too.
+ *
+ * <p>Peer configuration is shared with endpoint aggregation: non-empty
+ * {@code apiscope.peers} wins over {@code apiscope.tracing.peers}, and
+ * {@code apiscope.peer-token} wins over
+ * {@code apiscope.tracing.peer-token}. Flow has no core dependency, so
+ * the shared values are resolved from the {@link Environment} with the
+ * Boot {@link Binder} and folded into a resolved
+ * {@link TracingProperties} copy used by the collector and controller
+ * (so incoming peer span requests accept the shared token too).
+ * Aggregation itself works whether or not tracing is enabled.</p>
  *
  * <p>Client propagation is registered per client type only when that
  * library is present ({@code @ConditionalOnClass}, optional dependencies)
@@ -79,23 +93,50 @@ public class ApiTracingAutoConfiguration {
     @ConditionalOnMissingBean
     public TracingService tracingService(TracingProperties properties, SpanStore spanStore,
                                          Environment environment) {
-        return new TracingService(properties, spanStore, environment);
+        return new TracingService(
+                resolveEffectivePeers(properties, environment), spanStore, environment);
     }
 
     @Bean
     @ConditionalOnMissingBean
-    public PeerCollector peerCollector(TracingProperties properties) {
-        return new PeerCollector(properties);
+    public PeerCollector peerCollector(TracingProperties properties,
+                                       Environment environment) {
+        return new PeerCollector(resolveEffectivePeers(properties, environment));
     }
 
     @Bean
     @ConditionalOnMissingBean
     public TraceController traceController(
             TracingService tracingService, PeerCollector peerCollector,
-            TracingProperties properties,
-            @Value("${apiscope.flow.allow-remote-access:false}") boolean allowRemoteAccess) {
-        return new TraceController(tracingService, peerCollector, properties,
+            TracingProperties properties, Environment environment) {
+        // Trace/span reads keep the loopback-only guard: the admin token and
+        // login accepted by execute must not broaden trace-read access.
+        boolean allowRemoteAccess =
+                FlowGuardSettings.fromEnvironment(environment).allowRemoteAccess();
+        return new TraceController(tracingService, peerCollector,
+                resolveEffectivePeers(properties, environment),
                 new LoopbackAccessGuard(allowRemoteAccess, "Flow tracer"));
+    }
+
+    /**
+     * Effective peer configuration: shared {@code apiscope.peers} /
+     * {@code apiscope.peer-token} win when set, otherwise the
+     * tracing-specific values apply. Never logs peer URLs or the token.
+     */
+    static TracingProperties resolveEffectivePeers(TracingProperties properties,
+                                                   Environment environment) {
+        Binder binder = Binder.get(environment);
+        List<String> sharedPeers = binder
+                .bind("apiscope.peers", Bindable.listOf(String.class))
+                .orElse(List.of());
+        String sharedToken = binder
+                .bind("apiscope.peer-token", Bindable.of(String.class))
+                .orElse(null);
+        List<String> peers = sharedPeers == null || sharedPeers.isEmpty()
+                ? properties.peers() : sharedPeers;
+        String token = sharedToken == null || sharedToken.isBlank()
+                ? properties.peerToken() : sharedToken.trim();
+        return properties.withPeersAndToken(peers, token);
     }
 
     @Bean

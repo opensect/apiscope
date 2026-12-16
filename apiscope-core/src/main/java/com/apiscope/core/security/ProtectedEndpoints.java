@@ -1,0 +1,82 @@
+package com.apiscope.core.security;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The mutating/costly APIScope endpoints that are protected by default.
+ *
+ * <p>Two groups, each with its own explicit remote-access opt-out. Neither
+ * opt-out implies the other: {@code apiscope.flow.allow-remote-access=true}
+ * opens only the execute endpoints, and
+ * {@code apiscope.security.allow-remote-admin=true} opens only reindex and
+ * mock-data generation. Read-only endpoints (status, endpoints, metrics,
+ * models, trace/span reads) are deliberately not listed here and keep their
+ * existing behaviour.</p>
+ */
+public final class ProtectedEndpoints {
+
+    /** Header carrying the optional admin token for protected endpoints. */
+    public static final String ADMIN_TOKEN_HEADER = "X-ApiScope-Admin-Token";
+
+    public static final String REINDEX_PATH = "/apiscope/api/admin/reindex";
+    public static final String MOCK_DATA_PATH = "/apiscope/api/testing/mock-data";
+    public static final String TESTING_EXECUTE_PATH = "/apiscope/api/testing/execute";
+    public static final String FLOW_EXECUTE_PATH = "/apiscope/api/flow/execute";
+
+    /** Protection group: decides which opt-out property applies. */
+    public enum Group {
+        /** Reindex + mock-data; opt-out {@code apiscope.security.allow-remote-admin}. */
+        ADMIN("apiscope.security.allow-remote-admin"),
+        /** Testing/flow execute; opt-out {@code apiscope.flow.allow-remote-access}. */
+        EXECUTE("apiscope.flow.allow-remote-access");
+
+        private final String optOutProperty;
+
+        Group(String optOutProperty) {
+            this.optOutProperty = optOutProperty;
+        }
+
+        public String optOutProperty() {
+            return optOutProperty;
+        }
+    }
+
+    private static final Map<String, Group> BY_PATH = Map.of(
+            REINDEX_PATH, Group.ADMIN,
+            MOCK_DATA_PATH, Group.ADMIN,
+            TESTING_EXECUTE_PATH, Group.EXECUTE,
+            FLOW_EXECUTE_PATH, Group.EXECUTE);
+
+    private ProtectedEndpoints() {
+    }
+
+    /**
+     * All protected paths, for interceptor registration. Trailing-slash
+     * variants are included so the interceptor also runs for
+     * {@code .../execute/} (the controller itself still 404s there).
+     */
+    public static List<String> paths() {
+        List<String> paths = new ArrayList<>(BY_PATH.keySet());
+        BY_PATH.keySet().forEach(path -> paths.add(path + "/"));
+        return List.copyOf(paths);
+    }
+
+    /**
+     * The protection group for a request, or empty when the request is not a
+     * protected call. Only {@code POST} is protected (that is the only method
+     * these endpoints accept); a single trailing slash is tolerated so a
+     * {@code .../execute/} variant cannot slip past the check.
+     */
+    public static Optional<Group> groupFor(String method, String path) {
+        if (method == null || path == null || !"POST".equalsIgnoreCase(method)) {
+            return Optional.empty();
+        }
+        String normalised = path.length() > 1 && path.endsWith("/")
+                ? path.substring(0, path.length() - 1)
+                : path;
+        return Optional.ofNullable(BY_PATH.get(normalised));
+    }
+}

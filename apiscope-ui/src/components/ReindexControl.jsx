@@ -62,7 +62,8 @@ function AdminTokenForm({ reindex }) {
       onDismiss={reindex.dismiss}
     >
       <p>
-        This server protects reindexing with a token. Enter the value of{' '}
+        Reindexing is protected: it needs a loopback caller, a logged-in
+        user, or the admin token. Enter the value of{' '}
         <code className="rounded bg-ink-950 px-1.5 py-0.5 font-mono text-xs text-amber-200">
           {CONFIG_PROPERTIES.adminToken}
         </code>{' '}
@@ -155,23 +156,32 @@ export default function ReindexControl({ reindex, label }) {
 }
 
 /**
- * Visible warning wherever reindex is offered while the backend reports
- * adminTokenRequired=false: anyone who can reach this UI can trigger a
- * reindex. Surface only — reindex is not blocked (the default-open
- * decision is the app owner's).
+ * Visible warning only when reindex is genuinely unprotected: remote admin
+ * explicitly allowed with no admin token configured. By default mutating
+ * endpoints require loopback, the admin token, or a logged-in user, so no
+ * warning is shown for the default protected state.
  */
 export function ReindexAdminWarning() {
   const { phase, status } = useStatus()
-  if (phase !== 'ready' || !status || status.adminTokenRequired) return null
+  const unprotected =
+    status?.protection != null
+      ? status.protection.allowRemoteAdmin &&
+        !status.protection.adminTokenConfigured
+      : status != null && !status.adminTokenRequired
+  if (phase !== 'ready' || !status || !unprotected) return null
   return (
-    <Notice tone="warning" icon={ShieldAlert} title="Admin reindex is unprotected">
+    <Notice tone="warning" icon={ShieldAlert} title="Remote admin is unprotected">
       <p>
-        Admin reindex is unprotected — set{' '}
+        Remote admin is allowed without a token — anyone who can reach this
+        app can trigger a reindex or mock-data generation. Set{' '}
         <code className="rounded bg-ink-950 px-1.5 py-0.5 font-mono text-xs text-amber-200">
           {CONFIG_PROPERTIES.adminToken}
         </code>{' '}
-        in your application configuration and restart to require a token.
-        Until then, anyone who can open this page can trigger a reindex.
+        or turn off{' '}
+        <code className="rounded bg-ink-950 px-1.5 py-0.5 font-mono text-xs text-amber-200">
+          {CONFIG_PROPERTIES.allowRemoteAdmin}
+        </code>{' '}
+        in your application configuration and restart.
       </p>
     </Notice>
   )

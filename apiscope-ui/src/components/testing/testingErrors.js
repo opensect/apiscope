@@ -5,11 +5,19 @@ import { CONFIG_PROPERTIES } from '../../constants/config'
  * { title, message } for display in a Notice — nothing fails silently.
  */
 
-const LOOPBACK_HINT =
-  'For safety, API testing can only be run from the same machine that runs ' +
-  'the app (localhost). Open this page on that machine, or — only on a ' +
-  `trusted network — set ${CONFIG_PROPERTIES.flowAllowRemoteAccess}=true in your ` +
-  'application configuration and restart.'
+const EXECUTE_HINT =
+  'For safety, API testing execute needs a loopback caller, the admin ' +
+  'token, or a logged-in user. Open this page on the machine that runs ' +
+  'the app (localhost), log in, or — only on a trusted network — set ' +
+  `${CONFIG_PROPERTIES.flowAllowRemoteAccess}=true in your application ` +
+  'configuration and restart.'
+
+const MOCK_HINT =
+  'For safety, mock-data generation needs a loopback caller, the admin ' +
+  'token, or a logged-in user. Open this page on the machine that runs ' +
+  'the app (localhost), log in, or — only on a trusted network — set ' +
+  `${CONFIG_PROPERTIES.allowRemoteAdmin}=true in your application ` +
+  'configuration and restart.'
 
 /** Errors from POST /testing/execute (the test itself could not run). */
 export function describeExecuteError(error) {
@@ -25,8 +33,8 @@ export function describeExecuteError(error) {
   const { status, serverMessage, kind } = error ?? {}
   if (status === 403) {
     return {
-      title: 'API testing is loopback-only',
-      message: LOOPBACK_HINT + (serverMessage ? ` Server said: ${serverMessage}` : ''),
+      title: 'API testing is protected',
+      message: EXECUTE_HINT + (serverMessage ? ` Server said: ${serverMessage}` : ''),
     }
   }
   if (status === 400) {
@@ -145,8 +153,8 @@ export function describeMockError(error) {
   }
   if (status === 403) {
     return {
-      title: 'Mock data is loopback-only',
-      message: LOOPBACK_HINT + (serverMessage ? ` Server said: ${serverMessage}` : ''),
+      title: 'Mock data generation is protected',
+      message: MOCK_HINT + (serverMessage ? ` Server said: ${serverMessage}` : ''),
     }
   }
   return {
