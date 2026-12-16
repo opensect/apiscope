@@ -1,68 +1,65 @@
 import { Component } from 'react'
-import { AlertTriangle, RotateCcw } from 'lucide-react'
+import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react'
 
 /**
- * React Error Boundary — catches any unhandled render/lifecycle errors in the
- * component tree below it and shows a graceful fallback UI instead of a blank
- * white screen.
- *
- * Usage:
- * ```jsx
- * <ErrorBoundary>
- *   <YourComponent />
- * </ErrorBoundary>
- * ```
- *
- * @see https://react.dev/reference/react/Component#catching-rendering-errors-with-an-error-boundary
+ * Catches render errors anywhere below it and shows a recoverable,
+ * explained fallback instead of a blank page.
  */
 export default class ErrorBoundary extends Component {
   constructor(props) {
     super(props)
-    this.state = { hasError: false, error: null }
+    this.state = { error: null }
   }
 
   static getDerivedStateFromError(error) {
-    return { hasError: true, error }
+    return { error }
   }
 
   componentDidCatch(error, info) {
-    // Replace with your own logging service (e.g. Sentry) when needed
-    console.error('[ErrorBoundary] Caught an error:', error, info.componentStack)
+    console.error('[APIScope] UI error:', error, info.componentStack)
   }
 
-  handleReset = () => {
-    this.setState({ hasError: false, error: null })
-  }
+  handleReset = () => this.setState({ error: null })
 
   render() {
-    if (this.state.hasError) {
-      return (
-        <div className="flex flex-col items-center justify-center flex-1 gap-4 px-6 py-12 text-center bg-slate-900 min-h-screen">
-          <div className="flex items-center justify-center w-16 h-16 rounded-2xl bg-red-600/20 border border-red-500/30">
-            <AlertTriangle size={32} className="text-red-400" />
-          </div>
-          <div>
-            <h2 className="text-white text-xl font-semibold mb-2">Something went wrong</h2>
-            <p className="text-slate-400 text-sm max-w-sm">
-              An unexpected error occurred. You can try resetting the view, or check the browser
-              console for more details.
-            </p>
-          </div>
-          {this.state.error && (
-            <pre className="text-xs text-red-300 bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 max-w-lg overflow-x-auto text-left">
-              {this.state.error.message}
-            </pre>
-          )}
+    const { error } = this.state
+    if (!error) return this.props.children
+
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-ink-900 px-6 py-12 text-center">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-red-500/40 bg-red-500/10">
+          <AlertTriangle size={30} className="text-red-300" aria-hidden="true" />
+        </div>
+        <h1 className="mt-5 text-xl font-semibold text-white">
+          Something went wrong in the APIScope UI
+        </h1>
+        <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-300">
+          The page hit an unexpected error and stopped rendering. Your app itself is
+          unaffected. Try resetting the view; if it keeps happening, reload the page
+          and check the browser console for details.
+        </p>
+        {error.message && (
+          <pre className="scrollbar-thin mt-4 max-w-lg overflow-x-auto rounded-lg border border-line bg-ink-950 px-4 py-3 text-left font-mono text-[13px] whitespace-pre-wrap text-red-200">
+            {error.message}
+          </pre>
+        )}
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
           <button
+            type="button"
             onClick={this.handleReset}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium transition-colors"
+            className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-violet-500"
           >
-            <RotateCcw size={14} /> Try again
+            <RotateCcw size={15} aria-hidden="true" /> Reset the view
+          </button>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-ink-800 px-4 py-2 text-sm font-semibold text-slate-200 transition-colors hover:border-violet-500/50 hover:text-white"
+          >
+            <RefreshCw size={15} aria-hidden="true" /> Reload the page
           </button>
         </div>
-      )
-    }
-
-    return this.props.children
+      </div>
+    )
   }
 }

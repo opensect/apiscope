@@ -71,6 +71,23 @@ class ApiEndpointMetadataTest {
     }
 
     @Test
+    @DisplayName("toLlmReadableText() includes request body fields when known")
+    void toLlmReadableText_includesRequestBodyFields() {
+        ApiEndpointMetadata meta = new ApiEndpointMetadata(
+                "/api/users", "POST", "UserController", "com.example", "createUser",
+                "Create user", List.of(), List.of(), List.of(), "CreateUserRequest",
+                List.of(new ApiEndpointMetadata.RequestBodyField("email", "String"),
+                        new ApiEndpointMetadata.RequestBodyField("address", "Address",
+                                List.of(new ApiEndpointMetadata.RequestBodyField("city", "String")))),
+                "UserResponse");
+
+        assertThat(meta.toLlmReadableText())
+                .contains("email (String)")
+                .contains("address.city (String)");
+        assertThat(meta.controllerPackage()).isEqualTo("com.example");
+    }
+
+    @Test
     @DisplayName("toLlmReadableText() includes HTTP method and path in the same line")
     void toLlmReadableText_includesMethodAndPathTogether() {
         // GIVEN: a GET endpoint

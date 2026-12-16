@@ -49,7 +49,11 @@ public class PaymentService {
         // Simulate the payment gateway call latency
         try { Thread.sleep(30); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
 
-        Map<String, Object> record = paymentRepository.createPaymentRecord(orderId, amount);
+        // Generate the auth code first and persist it with the payment row,
+        // so the saved record matches what this response reports.
+        String authCode = "AUTH-" + (int)(Math.random() * 900000 + 100000);
+        Map<String, Object> record = paymentRepository.createPaymentRecord(
+                orderId, amount, paymentMethodId, authCode);
 
         return Map.of(
                 "paymentId",        record.get("paymentId"),
@@ -57,7 +61,7 @@ public class PaymentService {
                 "amount",           amount,
                 "paymentMethodId",  paymentMethodId,
                 "status",           "AUTHORISED",
-                "authCode",         "AUTH-" + (int)(Math.random() * 900000 + 100000)
+                "authCode",         authCode
         );
     }
 }

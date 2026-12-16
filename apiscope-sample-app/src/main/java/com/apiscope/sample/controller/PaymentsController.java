@@ -9,7 +9,7 @@ import java.util.Map;
 
 /**
  * Demo Payments &amp; Subscriptions API.
- * All endpoints are indexed by Agentic Docs and available for RAG queries.
+ * All endpoints are indexed by APIScope and available for RAG queries.
  */
 @RestController
 @RequestMapping("/api/v1")

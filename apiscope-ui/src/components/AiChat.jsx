@@ -1,67 +1,374 @@
-import { useRef, useEffect } from 'react'
-import MessageBubble    from './MessageBubble'
-import TypingIndicator  from './TypingIndicator'
-import InputBar         from './InputBar'
-import SuggestionChips  from './SuggestionChips'
-import { useChat }      from '../hooks/useChat'
-import { Bot, MessageSquare } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+import {
+  Binary, Bot, Database, KeyRound, Loader2, RefreshCw, RotateCcw, WifiOff,
+} from 'lucide-react'
+import MessageBubble from './MessageBubble'
+import TypingIndicator from './TypingIndicator'
+import InputBar from './InputBar'
+import SuggestionChips from './SuggestionChips'
+import PageHeader from './PageHeader'
+import { Notice, SecondaryButton } from './Notice'
+import { ReindexAdminWarning, ReindexButton, ReindexOutcome } from './ReindexControl'
+import { useChat } from '../hooks/useChat'
+import { useReindex } from '../hooks/useReindex'
+import { useStatus } from '../hooks/useStatus'
+import { formatTimestamp } from '../utils/errors'
+import {
+  PROVIDER_NAMES_TEXT, apiKeyFix, describeProvider, missingApiKey, providerLabel,
+} from '../constants/providers'
+import { CONFIG_PROPERTIES } from '../constants/config'
 
-export default function AiChat({ pendingQuestion, onPendingConsumed }) {
-  const { messages, loading, sendMessage } = useChat()
-  const bottomRef       = useRef(null)
-  const showSuggestions = messages.length === 0
+/**
+ * Health banner inside the chat. This is where ingestion/provider failures
+ * surface: if indexing failed, the index is empty, a provider is missing
+ * its API key, embeddings are not configured, or the backend is down, the
+ * chat says so in plain English with the fix — and a Reindex button for
+ * index problems — instead of silently giving bad answers.
+ */
+function ChatHealthBanner({ reindex }) {
+  const { phase, status, error, refresh } = useStatus()
+  const notices = []
 
-  // Show typing indicator only while waiting for the FIRST token.
-  // Once the assistant message has content, the text itself is visible — no spinner needed.
-  const lastMsg              = messages[messages.length - 1]
-  const waitingForFirstToken = loading && lastMsg?.role === 'assistant' && !lastMsg?.content
+  if (phase === 'loading') {
+    notices.push(
+      <Notice key="loading" tone="neutral" icon={Loader2} title="Checking system status…">
+        <p>Verifying the backend, knowledge index and AI providers.</p>
+      </Notice>,
+    )
+  } else if (phase === 'unreachable' || !status) {
+    notices.push(
+      <Notice
+        key="unreachable"
+        tone="error"
+        icon={WifiOff}
+        title="Backend unreachable — AI Chat cannot work right now"
+        actions={
+          <SecondaryButton onClick={refresh}>
+            <RefreshCw size={14} aria-hidden="true" /> Check again
+          </SecondaryButton>
+        }
+      >
+        <p>
+          The APIScope backend did not answer the status check
+          {error?.status ? ` (HTTP ${error.status})` : ''}:{' '}
+          {error?.message ?? 'no response received.'} Make sure your Spring Boot app
+          is running. This banner clears automatically once it is reachable again.
+        </p>
+      </Notice>,
+    )
+  } else {
+    const { llm, embedding, index, vectorStore, endpointsScanned } = status
+
+    if (missingApiKey(llm)) {
+      notices.push(
+        <Notice
+          key="chat-key"
+          tone="error"
+          icon={KeyRound}
+          title={`${providerLabel(llm.provider)} API key missing — chat cannot answer`}
+        >
+          <p>
+            {apiKeyFix(llm, CONFIG_PROPERTIES.llmApiKey)} Until then AI Chat is disabled;
+            API Explorer and Flow Tracer still work.
+          </p>
+        </Notice>,
+      )
+    } else if (llm.configured === false) {
+      notices.push(
+        <Notice
+          key="chat-none"
+          tone="error"
+          icon={Bot}
+          title="No chat provider configured — chat cannot answer"
+        >
+          <p>
+            Configure a chat model ({PROVIDER_NAMES_TEXT}) in your application
+            configuration and restart. API Explorer and
+            Flow Tracer still work without one.
+          </p>
+        </Notice>,
+      )
+    }
+
+    if (missingApiKey(embedding)) {
+      notices.push(
+        <Notice
+          key="embedding-key"
+          tone="error"
+          icon={KeyRound}
+          title={`Embeddings: ${providerLabel(embedding.provider)} API key missing — indexing cannot work`}
+        >
+          <p>
+            {apiKeyFix(embedding)} Without embeddings, endpoints cannot be indexed, so
+            chat answers will have no knowledge of your API.
+          </p>
+        </Notice>,
+      )
+    } else if (embedding.configured === false) {
+      notices.push(
+        <Notice
+          key="embedding-none"
+          tone="error"
+          icon={Binary}
+          title="No embedding provider configured — indexing cannot work"
+        >
+          <p>
+            Endpoints are embedded into the knowledge index before the AI can answer
+            from them, and no embedding provider is configured, so chat answers will
+            have no API knowledge. Configure an embedding provider and restart.
+            {(llm.provider === 'groq' || embedding.provider === 'groq') &&
+              ` Note: ${providerLabel('groq')} has no embeddings — pair ` +
+                `${providerLabel('groq')} chat with ${providerLabel('ollama')}, ` +
+                `${providerLabel('gemini')} or ${providerLabel('openai')} ` +
+                `embeddings via ${CONFIG_PROPERTIES.embeddingProvider}.`}
+          </p>
+        </Notice>,
+      )
+    }
+
+    const lastIndexed = formatTimestamp(index.lastIndexedAt)
+    if (index.reindexInProgress || index.state === 'indexing') {
+      notices.push(
+        <Notice key="indexing" tone="info" icon={Loader2} title="Indexing your endpoints…">
+          <p>
+            Ingestion is running now. Answers may be incomplete until it finishes —
+            watch the Knowledge index status above.
+          </p>
+        </Notice>,
+      )
+    } else if (index.state === 'failed') {
+      notices.push(
+        <Notice
+          key="index-failed"
+          tone="error"
+          icon={Database}
+          title="Knowledge index failed — ingestion did not work"
+          actions={<ReindexButton reindex={reindex} />}
+        >
+          <p>
+            {index.lastError
+              ? `Indexing failed with: ${index.lastError} `
+              : 'The last indexing run failed. '}
+            Until indexing succeeds, AI answers may be missing or wrong. Fix the cause
+            (check the application logs, embedding provider and vector store), then
+            reindex.
+            {lastIndexed && ` Last successful index: ${lastIndexed}.`}
+          </p>
+        </Notice>,
+      )
+    } else if (index.state === 'empty') {
+      notices.push(
+        <Notice
+          key="index-empty"
+          tone="warning"
+          icon={Database}
+          title="Knowledge index is empty — nothing is indexed yet"
+          actions={<ReindexButton reindex={reindex} />}
+        >
+          <p>
+            Ingestion has not indexed any endpoints, so the AI has no knowledge of
+            your API and answers may be missing or wrong.
+            {embedding.configured === false || missingApiKey(embedding)
+              ? ' Fix the embedding provider above first, then reindex.'
+              : ' Run a reindex to embed the scanned endpoints.'}
+            {!vectorStore.configured &&
+              ' A vector store also needs to be configured before indexing can store anything.'}
+          </p>
+        </Notice>,
+      )
+    } else if (index.state === 'unavailable') {
+      notices.push(
+        <Notice
+          key="index-unavailable"
+          tone="error"
+          icon={Database}
+          title="Knowledge index unavailable"
+          actions={<ReindexButton reindex={reindex} />}
+        >
+          <p>
+            {vectorStore.configured
+              ? 'The index could not be reached, so the AI has no endpoint knowledge ' +
+                'to answer from. Check the application logs, then reindex.'
+              : 'No vector store is configured, so indexed endpoints have nowhere to ' +
+                'be stored and the AI has no API knowledge. Configure a vector store, ' +
+                'restart, then reindex.'}
+            {index.lastError && ` Last error: ${index.lastError}`}
+          </p>
+        </Notice>,
+      )
+    } else if (index.state === 'ready' && endpointsScanned === 0) {
+      notices.push(
+        <Notice key="no-endpoints" tone="warning" icon={Database} title="No endpoints were scanned">
+          <p>
+            The scanner found no REST endpoints in this app, so there is nothing for
+            the AI to answer about. Check that this is a Spring Boot app with{' '}
+            <code className="rounded bg-ink-950 px-1.5 py-0.5 font-mono text-xs text-amber-200">
+              @RestController
+            </code>{' '}
+            classes, then restart it.
+          </p>
+        </Notice>,
+      )
+    }
+  }
+
+  const showAdminWarning =
+    phase === 'ready' && status != null && !status.adminTokenRequired
+  if (notices.length === 0 && reindex.phase === 'idle' && !showAdminWarning) return null
+
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 pt-4 sm:px-6">
+      {notices}
+      <ReindexAdminWarning />
+      <ReindexOutcome reindex={reindex} />
+    </div>
+  )
+}
+
+function chatDisabledReason(phase, status) {
+  if (phase === 'unreachable') {
+    return 'Backend unreachable — chat is unavailable until your app is reachable again.'
+  }
+  if (phase !== 'ready' || !status) return null
+  if (missingApiKey(status.llm)) {
+    return `${providerLabel(status.llm.provider)} API key missing — chat is unavailable until the key is set and the app restarted.`
+  }
+  if (status.llm.configured === false) {
+    return 'No chat provider configured — chat is unavailable until one is set up.'
+  }
+  return null
+}
+
+function heroText(phase, status) {
+  if (phase === 'unreachable') {
+    return 'The backend cannot be reached right now, so chat is unavailable. ' +
+      'Once your app is running again, you can ask about its endpoints here.'
+  }
+  if (phase !== 'ready' || !status) {
+    return 'Ask questions about the REST API of this app — explanations, ' +
+      'parameters, and code samples.'
+  }
+  const { llm, index, endpointsScanned } = status
+  if (missingApiKey(llm) || llm.configured === false) {
+    return 'Configure a chat provider (see the message above) and this page will ' +
+      'answer questions about your API endpoints.'
+  }
+  if (index.reindexInProgress || index.state === 'indexing') {
+    return 'Your endpoints are being indexed right now. You can already ask, but ' +
+      'answers may be incomplete until indexing finishes.'
+  }
+  if (index.state === 'ready') {
+    const scanned = endpointsScanned == null ? 'your' : endpointsScanned
+    const docs = index.indexedDocuments
+    return (
+      `APIScope scanned ${scanned} endpoint${endpointsScanned === 1 ? '' : 's'}` +
+      (docs == null ? '' : ` and indexed ${docs} document${docs === 1 ? '' : 's'}`) +
+      '. Ask me to explain an endpoint, its parameters, or to generate a code sample.'
+    )
+  }
+  return 'The knowledge index is not ready yet (see the message above), so answers ' +
+    'may be missing or wrong until indexing succeeds.'
+}
+
+export default function AiChat({ pendingQuestion, onPendingConsumed, onNewChat, onSourceSelect, onSourceTest }) {
+  const { messages, loading, sendMessage, retryMessage, stopGenerating } = useChat()
+  const reindex = useReindex()
+  const { phase, status } = useStatus()
+  const scrollRef = useRef(null)
+  const stickToBottomRef = useRef(true)
+  const consumedNonceRef = useRef(null)
+
+  const lastMessage = messages[messages.length - 1]
+  const waitingForFirstToken =
+    loading && lastMessage?.role === 'assistant' && !lastMessage.content && !lastMessage.error
+  const disabledReason = chatDisabledReason(phase, status)
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, loading])
-
-  useEffect(() => {
-    if (pendingQuestion) {
-      sendMessage(pendingQuestion)
+    if (pendingQuestion && consumedNonceRef.current !== pendingQuestion.nonce) {
+      consumedNonceRef.current = pendingQuestion.nonce
+      sendMessage(pendingQuestion.text)
       onPendingConsumed()
     }
   }, [pendingQuestion, sendMessage, onPendingConsumed])
 
+  useEffect(() => {
+    const element = scrollRef.current
+    if (element && stickToBottomRef.current) {
+      element.scrollTop = element.scrollHeight
+    }
+  }, [messages, loading])
+
+  const handleScroll = () => {
+    const element = scrollRef.current
+    if (!element) return
+    stickToBottomRef.current =
+      element.scrollHeight - element.scrollTop - element.clientHeight < 120
+  }
+
+  const providerSummary =
+    phase === 'ready' && status ? describeProvider(status.llm) : null
+
   return (
-    <div className="flex flex-col flex-1 overflow-hidden bg-[#0f1117]">
-      {/* Page header */}
-      <div className="shrink-0 flex items-center gap-3 px-6 py-4 border-b border-white/5 bg-[#13151f]/60 backdrop-blur-sm">
-        <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-violet-600/20 border border-violet-500/20">
-          <Bot size={15} className="text-violet-400" />
-        </div>
-        <div>
-          <h2 className="text-sm font-semibold text-white">AI Chat</h2>
-          <p className="text-[11px] text-slate-500">
-            {showSuggestions ? 'Start a conversation' : `${messages.length} message${messages.length !== 1 ? 's' : ''}`}
-          </p>
-        </div>
-        {!showSuggestions && (
-          <div className="ml-auto flex items-center gap-1.5 text-[10px] text-slate-600">
-            <MessageSquare size={10} />
-            <span>Session active</span>
+    <div className="flex min-h-0 flex-1 flex-col bg-ink-900">
+      <PageHeader
+        icon={Bot}
+        title="AI Chat"
+        description={
+          messages.length === 0
+            ? 'Ask questions about your API in plain English'
+            : `${messages.length} message${messages.length === 1 ? '' : 's'} in this conversation`
+        }
+        actions={
+          <>
+            {providerSummary && (
+              <span className="hidden rounded-full border border-line bg-ink-800 px-3 py-1.5 text-xs font-medium text-slate-300 sm:inline-flex">
+                Chat: {providerSummary}
+              </span>
+            )}
+            {messages.length > 0 && (
+              <SecondaryButton onClick={onNewChat}>
+                <RotateCcw size={14} aria-hidden="true" /> New Chat
+              </SecondaryButton>
+            )}
+          </>
+        }
+      />
+
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="scrollbar-thin min-h-0 flex-1 overflow-y-auto"
+      >
+        <ChatHealthBanner reindex={reindex} />
+        {messages.length === 0 ? (
+          <SuggestionChips
+            onSelect={sendMessage}
+            heroText={heroText(phase, status)}
+            disabledReason={disabledReason}
+          />
+        ) : (
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6">
+            {messages.map((msg) => (
+              <MessageBubble
+                key={msg.id}
+                msg={msg}
+                onRetry={retryMessage}
+                retryDisabled={loading || Boolean(disabledReason)}
+                onSourceSelect={onSourceSelect}
+                onSourceTest={onSourceTest}
+              />
+            ))}
+            {waitingForFirstToken && <TypingIndicator />}
           </div>
         )}
       </div>
 
-      {/* Message area */}
-      <main className="flex flex-col flex-1 overflow-y-auto scrollbar-thin">
-        {showSuggestions ? (
-          <SuggestionChips onSelect={sendMessage} />
-        ) : (
-          <div className="max-w-3xl mx-auto w-full px-6 py-6 flex flex-col gap-6">
-            {messages.map((msg, i) => <MessageBubble key={`${msg.role}-${msg.timestamp}-${i}`} msg={msg} />)}
-            {waitingForFirstToken && <TypingIndicator />}
-            <div ref={bottomRef} />
-          </div>
-        )}
-      </main>
-
-      <InputBar onSend={sendMessage} loading={loading} />
+      <InputBar
+        onSend={sendMessage}
+        loading={loading}
+        onStop={stopGenerating}
+        disabledReason={disabledReason}
+      />
     </div>
   )
 }

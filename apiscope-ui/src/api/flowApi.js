@@ -1,72 +1,130 @@
-const BASE = import.meta.env.VITE_API_BASE_URL ?? ''
-const EXECUTE_URL = `${BASE}/apiscope/api/flow/execute`
-const TRACE_URL   = (id) => `${BASE}/apiscope/api/flow/trace/${id}`
+import { FLOW_EXECUTE_URL, flowTraceUrl } from '../constants/apiUrls'
+import { extractServerMessage } from '../utils/errors'
 
 /**
- * Sends the flow execution request to the backend.
- * Returns { traceId } immediately — execution is async.
+ * Flow Tracer transport.
  *
- * @param {{ httpMethod: string, path: string, pathParams: Record<string,string>, body: string }} request
- * @returns {Promise<{ traceId: string }>}
+ * executeFlow throws an Error carrying .status and .serverMessage (or
+ * .kind === 'network') so the UI can explain 400/403/etc. in plain English.
+ * subscribeToTrace reports problems as { kind, message } where kind is
+ * 'server' (the backend sent an error event, e.g. unknown traceId) or
+ * 'connection-lost' (the SSE connection dropped).
  */
-export async function executeFlow(request) {
-  const token = localStorage.getItem('apiscope_bearer_token')
-  const headers = { 'Content-Type': 'application/json' }
-  if (token) headers['Authorization'] = token.startsWith('Bearer ') ? token : `Bearer ${token}`
 
-  const res = await fetch(EXECUTE_URL, {
-    method:  'POST',
-    headers,
-    body:    JSON.stringify({
-      ...request,
-      authorizationHeader: token ? (token.startsWith('Bearer ') ? token : `Bearer ${token}`) : null,
-    }),
-  })
-  if (!res.ok) {
-    const text = await res.text()
-    throw new Error(`Execute failed (${res.status}): ${text}`)
-  }
-  return res.json()
+function bearerHeader(bearerToken) {
+  const token = bearerToken?.trim()
+  if (!token) return null
+  return token.startsWith('Bearer ') ? token : `Bearer ${token}`
 }
 
 /**
- * Opens an EventSource SSE connection for the given traceId.
+ * Starts a traced execution. Returns { traceId } immediately — the actual
+ * request runs asynchronously and its steps stream over SSE.
  *
- * @param {string}   traceId
- * @param {(event: object) => void} onStep   — called for each TraceEvent
- * @param {(event: object) => void} onDone   — called with FlowDoneEvent when complete
- * @param {(msg: string)  => void}  onError  — called on SSE error event or connection failure
- * @returns {() => void} cleanup — call to close the EventSource
+ * @param {{ httpMethod: string, path: string, pathParams: object,
+ *           queryParams: object, body: string|null }} request
  */
-export function subscribeToTrace(traceId, onStep, onDone, onError) {
-  const es = new EventSource(TRACE_URL(traceId))
-
-  es.addEventListener('step', (e) => {
-    try { onStep(JSON.parse(e.data)) } catch { onStep(e.data) }
-  })
-
-  es.addEventListener('done', (e) => {
-    try { onDone(JSON.parse(e.data)) } catch { onDone(e.data) }
-    es.close()
-  })
-
-  es.addEventListener('error', (e) => {
-    try {
-      const data = JSON.parse(e.data)
-      onError(data.message ?? 'Unknown error')
-    } catch {
-      onError('SSE connection error')
-    }
-    es.close()
-  })
-
-  // onerror fires on network failure (readyState goes to CLOSED)
-  // Only handle it when the stream was not already closed by a named error event
-  es.onerror = () => {
-    if (es.readyState === EventSource.CLOSED) return
-    onError('Lost connection to the backend.')
-    es.close()
+export async function executeFlow(request, bearerToken) {
+  const authorization = bearerHeader(bearerToken)
+  let response
+  try {
+    response = await fetch(FLOW_EXECUTE_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authorization ? { Authorization: authorization } : {}),
+      },
+      body: JSON.stringify({ ...request, authorizationHeader: authorization }),
+    })
+  } catch (err) {
+    const error = new Error('The trace request could not reach the backend.')
+    error.kind = 'network'
+    error.cause = err
+    throw error
   }
 
-  return () => es.close()
+  const text = await response.text()
+  let data = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = text
+    }
+  }
+
+  if (!response.ok) {
+    const serverMessage = extractServerMessage(data)
+    const error = new Error(serverMessage ?? `HTTP ${response.status}`)
+    error.status = response.status
+    error.serverMessage = serverMessage
+    error.data = data
+    throw error
+  }
+  if (!data?.traceId) {
+    const error = new Error('The backend accepted the trace but returned no trace id.')
+    error.data = data
+    throw error
+  }
+  return data
+}
+
+/**
+ * Subscribes to the step stream for a trace.
+ *
+ * @param {string} traceId
+ * @param {(step: object) => void} onStep
+ * @param {(done: object) => void} onDone
+ * @param {(error: { kind: 'server'|'connection-lost', message: string }) => void} onError
+ * @returns {() => void} cleanup — closes the EventSource
+ */
+export function subscribeToTrace(traceId, onStep, onDone, onError) {
+  const source = new EventSource(flowTraceUrl(traceId))
+  let finished = false
+
+  const finish = (fn, arg) => {
+    if (finished) return
+    finished = true
+    source.close()
+    fn(arg)
+  }
+
+  source.addEventListener('step', (event) => {
+    try {
+      onStep(JSON.parse(event.data))
+    } catch {
+      // A malformed step should not kill the whole trace; skip it.
+    }
+  })
+
+  source.addEventListener('done', (event) => {
+    let payload = {}
+    try {
+      payload = JSON.parse(event.data)
+    } catch {
+      payload = { responseBody: event.data }
+    }
+    finish(onDone, payload)
+  })
+
+  // Both a server-sent `error` event (which has data) and a dropped
+  // connection (which does not) land here. Closing immediately also stops
+  // EventSource's automatic reconnect, which would replay/duplicate steps.
+  source.addEventListener('error', (event) => {
+    if (finished) return
+    if (event.data) {
+      const message = extractServerMessage(event.data) ?? event.data
+      finish(onError, { kind: 'server', message })
+    } else {
+      finish(onError, {
+        kind: 'connection-lost',
+        message: 'The live trace connection was lost before the trace finished.',
+      })
+    }
+  })
+
+  return () => {
+    finished = true
+    source.close()
+  }
 }

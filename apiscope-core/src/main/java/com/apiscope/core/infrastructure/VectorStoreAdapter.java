@@ -38,4 +38,26 @@ public class VectorStoreAdapter implements VectorStorePort {
                 .map(Document::getText)
                 .toList();
     }
+
+    @Override
+    public List<RetrievedDocument> findRelevantDocuments(String question, int topK) {
+        VectorStore vectorStore = vectorStoreProvider.getIfAvailable();
+        if (vectorStore == null) return List.of();
+        return vectorStore.similaritySearch(
+                        SearchRequest.builder().query(question).topK(topK).build())
+                .stream()
+                .map(doc -> new RetrievedDocument(
+                        doc.getText(), doc.getMetadata(), doc.getScore()))
+                .toList();
+    }
+
+    @Override
+    public void deleteByIds(List<String> documentIds) {
+        if (documentIds == null || documentIds.isEmpty()) return;
+        VectorStore vectorStore = vectorStoreProvider.getIfAvailable();
+        if (vectorStore == null) {
+            throw new IllegalStateException("No VectorStore available — cannot delete documents.");
+        }
+        vectorStore.delete(documentIds);
+    }
 }

@@ -1,9 +1,11 @@
 package com.apiscope.sample.service;
 
+import com.apiscope.sample.entity.Product;
 import com.apiscope.sample.entity.SalesOrder;
 import com.apiscope.sample.repository.dao.ProductCatalogDao;
 import com.apiscope.sample.repository.dao.SalesOrderDao;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.Map;
@@ -53,35 +55,85 @@ public class OrderService {
      * @throws IllegalArgumentException if required fields are missing
      */
     public Map<String, Object> validateOrder(Map<String, Object> request) {
-        String productId      = (String) request.get("productId");
-        String paymentMethodId= (String) request.get("paymentMethodId");
-        Object quantityObj    = request.get("quantity");
-
-        if (productId == null || productId.isBlank()) {
-            throw new IllegalArgumentException("productId is required");
+        if (request == null) {
+            throw new IllegalArgumentException("request body is required");
         }
-        if (paymentMethodId == null || paymentMethodId.isBlank()) {
-            throw new IllegalArgumentException("paymentMethodId is required");
-        }
+        String productId       = requireString(request, "productId");
+        String paymentMethodId = requireString(request, "paymentMethodId");
+        int    quantity        = parseQuantity(request);
 
-        int quantity = quantityObj instanceof Number n ? n.intValue() : 1;
-        double price = request.get("unitPrice") instanceof Number p ? p.doubleValue() : 29.99;
+        // Price always comes from the product record — any client-supplied
+        // unitPrice is ignored, so callers cannot set their own price.
+        Product product = productCatalogDao.findBySku(productId)
+                .orElseThrow(() -> new IllegalArgumentException("Product not found: " + productId));
+        if (!"ACTIVE".equals(product.getStatus())) {
+            throw new IllegalStateException("Product " + productId + " is not purchasable (status="
+                    + product.getStatus() + ")");
+        }
+        Double price = product.getPrice();
+        if (price == null || !Double.isFinite(price) || price < 0) {
+            throw new IllegalStateException("Product " + productId + " has no valid price");
+        }
+        double total = quantity * price;
+        if (!Double.isFinite(total)) {
+            throw new IllegalArgumentException("order total is out of range");
+        }
 
         return Map.of(
                 "productId",       productId,
                 "quantity",        quantity,
                 "unitPrice",       price,
-                "total",           quantity * price,
+                "total",           total,
                 "paymentMethodId", paymentMethodId
         );
+    }
+
+    /** Required non-blank string field; wrong JSON types are rejected, not cast. */
+    private String requireString(Map<String, Object> request, String field) {
+        Object value = request.get(field);
+        if (!(value instanceof String s) || s.isBlank()) {
+            throw new IllegalArgumentException(field + " is required and must be a non-blank string");
+        }
+        return s;
+    }
+
+    /**
+     * Quantity defaults to 1 only when the field is absent. A present value
+     * must be a positive whole number that fits in an int — fractional,
+     * zero, negative, non-numeric, null, and overflowing values are rejected
+     * instead of being truncated or wrapped.
+     */
+    private int parseQuantity(Map<String, Object> request) {
+        if (!request.containsKey("quantity")) {
+            return 1;
+        }
+        Object value = request.get("quantity");
+        if (!(value instanceof Number n)) {
+            throw new IllegalArgumentException("quantity must be a positive whole number");
+        }
+        double d = n.doubleValue();
+        if (!Double.isFinite(d) || d != Math.rint(d) || d < 1 || d > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("quantity must be a positive whole number");
+        }
+        return (int) d;
     }
 
     /**
      * Full checkout pipeline — orchestrates inventory, payment, and order creation.
      *
+     * <p>The whole pipeline runs in one transaction (this method is called
+     * from the controller through the Spring proxy, so {@code @Transactional}
+     * applies; the nested repository transactions join it). If payment or
+     * order persistence fails, the stock reservation rolls back with it —
+     * no lost stock and no orphan payment row. Payment is simulated/DB-only
+     * here, so holding the transaction across its short sleep is acceptable
+     * for this demo; a real external gateway call should not run inside a
+     * database transaction.
+     *
      * @param request the order placement request
      * @return the confirmed order with payment and reservation details
      */
+    @Transactional
     public Map<String, Object> checkout(Map<String, Object> request) {
         // Step 1 — validate
         Map<String, Object> validated = validateOrder(request);

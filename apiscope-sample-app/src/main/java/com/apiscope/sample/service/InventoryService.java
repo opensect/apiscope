@@ -27,6 +27,9 @@ public class InventoryService {
      * @throws IllegalStateException if insufficient stock is available
      */
     public Map<String, Object> checkAvailability(String productId, int quantity) {
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("quantity must be a positive whole number");
+        }
         Map<String, Object> stock = inventoryRepository.findStockByProductId(productId);
         int available = (int) stock.get("available");
 
@@ -53,6 +56,9 @@ public class InventoryService {
      * @return reservation confirmation
      */
     public Map<String, Object> reserveInventory(String productId, int quantity) {
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("quantity must be a positive whole number");
+        }
         return inventoryRepository.reserveStock(productId, quantity);
     }
 }

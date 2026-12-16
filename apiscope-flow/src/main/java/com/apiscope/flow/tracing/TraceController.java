@@ -1,0 +1,107 @@
+package com.apiscope.flow.tracing;
+
+import com.apiscope.flow.guard.LoopbackAccessGuard;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Distributed trace views:
+ * <pre>
+ * GET /apiscope/api/flow/traces/{traceId}  merged local + peer spans (loopback-guarded)
+ * GET /apiscope/api/flow/spans/{traceId}   local spans only, for peer collection
+ * </pre>
+ * The peer endpoint accepts a valid {@code X-ApiScope-Peer-Token} (required
+ * when {@code apiscope.tracing.peer-token} is set, constant-time compared)
+ * or a loopback caller when no token is configured. Registered as a bean
+ * by the tracing auto-configuration only — no stereotype annotation, so
+ * component scanning never picks it up when tracing is disabled.
+ */
+@RequestMapping("/apiscope/api/flow")
+public class TraceController {
+
+    private final TracingService tracingService;
+    private final PeerCollector peerCollector;
+    private final TracingProperties properties;
+    private final LoopbackAccessGuard loopbackGuard;
+
+    public TraceController(TracingService tracingService, PeerCollector peerCollector,
+                           TracingProperties properties, LoopbackAccessGuard loopbackGuard) {
+        this.tracingService = tracingService;
+        this.peerCollector = peerCollector;
+        this.properties = properties;
+        this.loopbackGuard = loopbackGuard;
+    }
+
+    @GetMapping("/traces/{traceId}")
+    public ResponseEntity<?> trace(@PathVariable String traceId,
+                                   HttpServletRequest httpRequest) {
+        if (!loopbackGuard.isCallerAllowed(httpRequest)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("error", loopbackGuard.rejectionMessage()));
+        }
+        if (!TraceParent.isValidTraceId(traceId)) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", "traceId must be 32 lowercase hex characters."));
+        }
+        List<Span> local = tracingService.spanStore().byTraceId(traceId);
+        PeerCollector.MergedTrace merged = peerCollector.collect(traceId, local);
+        if (merged.spans().isEmpty() && !merged.partial()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "No spans found for that trace. It may have "
+                            + "aged out of the in-memory span store."));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("traceId", traceId);
+        body.put("spans", merged.spans());
+        body.put("services", merged.services());
+        body.put("partial", merged.partial());
+        body.put("missingPeers", merged.missingPeers());
+        return ResponseEntity.ok(body);
+    }
+
+    @GetMapping("/spans/{traceId}")
+    public ResponseEntity<?> spans(@PathVariable String traceId,
+                                   @RequestHeader(value = PeerCollector.PEER_TOKEN_HEADER,
+                                           required = false) String peerToken,
+                                   HttpServletRequest httpRequest) {
+        if (!isPeerCallerAllowed(peerToken, httpRequest)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("error", "Peer span access requires a loopback caller "
+                            + "or a valid " + PeerCollector.PEER_TOKEN_HEADER + " header."));
+        }
+        if (!TraceParent.isValidTraceId(traceId)) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", "traceId must be 32 lowercase hex characters."));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("serviceName", tracingService.serviceName());
+        body.put("spans", tracingService.spanStore().byTraceId(traceId));
+        return ResponseEntity.ok(body);
+    }
+
+    /**
+     * Valid token alone suffices (peer services are not loopback);
+     * loopback alone suffices only when no token is configured.
+     */
+    private boolean isPeerCallerAllowed(String providedToken, HttpServletRequest httpRequest) {
+        String configured = properties.peerToken();
+        boolean tokenConfigured = configured != null && !configured.isBlank();
+        if (tokenConfigured && providedToken != null
+                && MessageDigest.isEqual(configured.getBytes(StandardCharsets.UTF_8),
+                        providedToken.getBytes(StandardCharsets.UTF_8))) {
+            return true;
+        }
+        return !tokenConfigured && loopbackGuard.isCallerAllowed(httpRequest);
+    }
+}

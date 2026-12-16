@@ -1,23 +1,28 @@
 import { Bot } from 'lucide-react'
 
+/** Shown while waiting for the first streamed token. */
 export default function TypingIndicator() {
   return (
-    <div className="flex gap-3 items-end">
-      <div className="shrink-0 flex items-center justify-center w-8 h-8 rounded-full bg-[#1e2030] border border-white/10">
-        <Bot size={13} className="text-violet-400" />
+    <div className="flex items-end gap-3" role="status" aria-label="The AI is thinking">
+      <div
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line-strong bg-ink-750"
+        aria-hidden="true"
+      >
+        <Bot size={16} className="text-violet-300" />
       </div>
-      <div className="bg-[#1a1d2e] border border-white/8 rounded-2xl rounded-tl-sm px-4 py-3">
-        <div className="flex items-center gap-1.5">
-          {[0, 200, 400].map((delay) => (
-            <span
-              key={delay}
-              className="typing-dot block w-1.5 h-1.5 rounded-full bg-violet-500 opacity-60"
-              style={{ animationDelay: `${delay}ms` }}
-            />
-          ))}
+      <div className="rounded-2xl rounded-tl-sm border border-line bg-ink-800 px-4 py-3.5">
+        <div className="flex items-center gap-1.5" aria-hidden="true">
+          {['[animation-delay:0ms]', '[animation-delay:200ms]', '[animation-delay:400ms]'].map(
+            (delayClass) => (
+              <span
+                key={delayClass}
+                className={`typing-dot block h-2 w-2 rounded-full bg-violet-400 ${delayClass}`}
+              />
+            ),
+          )}
         </div>
       </div>
-      <span className="text-[10px] text-slate-700 mb-1 ml-1">Thinking…</span>
+      <span className="mb-1 text-sm text-slate-300">Thinking…</span>
     </div>
   )
 }

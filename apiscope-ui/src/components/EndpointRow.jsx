@@ -1,169 +1,145 @@
-import { useState } from 'react'
-import { ChevronDown, ChevronUp, Play, Bot, Tag, Cpu, ArrowRight, Package, CornerDownRight } from 'lucide-react'
-import MethodBadge    from './MethodBadge'
-import TryItPanel     from './TryItPanel'
-import MetricsBadges  from './MetricsBadges'
-import { methodColor }           from '../constants/methodColors'
+import { useEffect, useId, useRef, useState } from 'react'
+import { Bot, ChevronDown, ChevronUp, Play } from 'lucide-react'
+import MethodBadge from './MethodBadge'
+import EndpointBadges from './EndpointBadges'
+import EndpointMeta from './EndpointMeta'
+import TryItPanel from './TryItPanel'
+import MetricsBadges from './MetricsBadges'
 import { buildEndpointAiPrompt } from '../constants/messages'
 
-export default function EndpointRow({ endpoint, onAskAI, token }) {
+/**
+ * One endpoint: method + path + metadata badges + metrics in the summary
+ * row; expanding shows where it lives in code, its inputs/outputs, and the
+ * Try It / Ask AI actions. `highlighted` (arriving from a chat source
+ * chip) expands the row, rings it, and scrolls it into view.
+ */
+export default function EndpointRow({ endpoint, onAskAI, token, highlighted = false }) {
   const [expanded, setExpanded] = useState(false)
-  const [tryIt,    setTryIt]    = useState(false)
-  const c = methodColor(endpoint.httpMethod)
+  const [tryItOpen, setTryItOpen] = useState(false)
+  const detailId = useId()
+  const rootRef = useRef(null)
+
+  useEffect(() => {
+    if (highlighted) {
+      setExpanded(true)
+      rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [highlighted])
 
   return (
-    <div className={`rounded-xl overflow-hidden border transition-all duration-200 ${
-      expanded
-        ? 'border-violet-500/30 bg-[#1a1d2e] shadow-sm shadow-violet-900/10'
-        : 'border-white/6 bg-[#13151f] hover:border-white/12 hover:bg-[#1a1d2e]/60'
-    }`}>
-      {/* Summary row */}
+    <div
+      ref={rootRef}
+      className={`overflow-hidden rounded-xl border transition-colors ${
+        highlighted
+          ? 'border-violet-400 bg-ink-800 ring-2 ring-violet-500/50'
+          : expanded
+            ? 'border-violet-500/40 bg-ink-800'
+            : 'border-line bg-ink-850 hover:border-line-strong hover:bg-ink-800/70'
+      }`}
+    >
       <button
-        onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center gap-3 px-4 py-3 text-left transition-colors"
+        type="button"
+        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={expanded}
+        aria-controls={detailId}
+        className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 text-left"
       >
         <MethodBadge method={endpoint.httpMethod} />
-        <code className="text-slate-300 text-xs font-mono flex-1 truncate tracking-wide">{endpoint.path}</code>
+        <code className="min-w-0 flex-1 font-mono text-sm break-all text-slate-100">
+          {endpoint.path}
+        </code>
+        <EndpointBadges endpoint={endpoint} showService />
         <MetricsBadges path={endpoint.path} method={endpoint.httpMethod} />
         {endpoint.description && (
-          <span className="text-slate-600 text-xs truncate max-w-xs hidden lg:block">{endpoint.description}</span>
+          <span className="hidden max-w-xs truncate text-sm text-slate-400 xl:block">
+            {endpoint.description}
+          </span>
         )}
-        <div className={`shrink-0 flex items-center justify-center w-6 h-6 rounded-lg transition-colors ${
-          expanded ? 'bg-violet-600/20 text-violet-400' : 'text-slate-600 hover:text-slate-400'
-        }`}>
-          {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-        </div>
+        <span
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+            expanded ? 'bg-violet-600/25 text-violet-200' : 'text-slate-400'
+          }`}
+          aria-hidden="true"
+        >
+          {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </span>
       </button>
 
-      {/* Expanded detail */}
       {expanded && (
-        <div className="px-4 pb-4 border-t border-white/5">
-          {/* Metadata */}
-          <div className="mt-3 grid grid-cols-2 gap-3">
-            <div className="flex items-start gap-2">
-              <div className="flex items-center justify-center w-5 h-5 rounded bg-white/5 shrink-0 mt-0.5">
-                <Cpu size={10} className="text-slate-500" />
-              </div>
-              <div>
-                <p className="text-[10px] text-slate-600 uppercase tracking-wider font-semibold">Controller</p>
-                <p className="text-slate-300 text-xs font-mono mt-0.5">{endpoint.controllerName}</p>
-              </div>
+        <div id={detailId} className="border-t border-line px-4 pb-4">
+          <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <dt className="text-xs font-semibold tracking-widest text-slate-400 uppercase">
+                Controller
+              </dt>
+              <dd className="mt-0.5 font-mono text-sm break-all text-slate-200">
+                {endpoint.controllerName || 'Unknown'}
+              </dd>
             </div>
-            <div className="flex items-start gap-2">
-              <div className="flex items-center justify-center w-5 h-5 rounded bg-white/5 shrink-0 mt-0.5">
-                <Tag size={10} className="text-slate-500" />
-              </div>
-              <div>
-                <p className="text-[10px] text-slate-600 uppercase tracking-wider font-semibold">Method</p>
-                <p className="text-slate-300 text-xs font-mono mt-0.5">{endpoint.methodName}()</p>
-              </div>
+            <div>
+              <dt className="text-xs font-semibold tracking-widest text-slate-400 uppercase">
+                Handler method
+              </dt>
+              <dd className="mt-0.5 font-mono text-sm break-all text-slate-200">
+                {endpoint.methodName ? `${endpoint.methodName}()` : 'Unknown'}
+              </dd>
             </div>
-          </div>
+            {endpoint.serviceName && (
+              <div>
+                <dt className="text-xs font-semibold tracking-widest text-slate-400 uppercase">
+                  Service
+                </dt>
+                <dd className="mt-0.5 font-mono text-sm break-all text-slate-200">
+                  {endpoint.serviceName}
+                </dd>
+              </div>
+            )}
+          </dl>
 
           {endpoint.description && (
-            <p className="mt-3 text-slate-400 text-xs leading-relaxed bg-white/3 rounded-lg px-3 py-2 border border-white/5">
+            <p className="mt-3 rounded-lg border border-line bg-ink-900 px-3 py-2.5 text-sm leading-relaxed text-slate-200">
               {endpoint.description}
             </p>
           )}
-
-          {/* Inputs & Outputs */}
-          {(
-            (endpoint.pathParams?.length > 0) ||
-            (endpoint.requiredQueryParams?.length > 0) ||
-            (endpoint.optionalQueryParams?.length > 0) ||
-            endpoint.requestBodyType ||
-            endpoint.responseType
-          ) && (
-            <div className="mt-3 rounded-xl border border-white/8 overflow-hidden">
-              {/* Header */}
-              <div className="flex items-center gap-2 px-3 py-2 bg-[#0f1117] border-b border-white/6">
-                <Package size={11} className="text-violet-400" />
-                <span className="text-[10px] font-semibold uppercase tracking-widest text-slate-500">Inputs &amp; Outputs</span>
-              </div>
-
-              <div className="divide-y divide-white/5">
-                {/* Path Params */}
-                {endpoint.pathParams?.length > 0 && (
-                  <div className="flex items-start gap-3 px-3 py-2.5 bg-[#13151f]">
-                    <span className="text-[10px] text-slate-600 uppercase tracking-wider font-semibold w-24 shrink-0 pt-0.5">Path Params</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {endpoint.pathParams.map((p) => (
-                        <span key={p} className="px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/20 text-amber-300 text-[11px] font-mono">{`{${p}}`}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Required Query Params */}
-                {endpoint.requiredQueryParams?.length > 0 && (
-                  <div className="flex items-start gap-3 px-3 py-2.5 bg-[#13151f]">
-                    <span className="text-[10px] text-slate-600 uppercase tracking-wider font-semibold w-24 shrink-0 pt-0.5">Required</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {endpoint.requiredQueryParams.map((p) => (
-                        <span key={p} className="px-2 py-0.5 rounded-md bg-sky-500/10 border border-sky-500/20 text-sky-300 text-[11px] font-mono">?{p}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Optional Query Params */}
-                {endpoint.optionalQueryParams?.length > 0 && (
-                  <div className="flex items-start gap-3 px-3 py-2.5 bg-[#13151f]">
-                    <span className="text-[10px] text-slate-600 uppercase tracking-wider font-semibold w-24 shrink-0 pt-0.5">Optional</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {endpoint.optionalQueryParams.map((p) => (
-                        <span key={p} className="px-2 py-0.5 rounded-md bg-slate-500/10 border border-slate-500/20 text-slate-400 text-[11px] font-mono">?{p}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Request Body */}
-                {endpoint.requestBodyType && (
-                  <div className="flex items-center gap-3 px-3 py-2.5 bg-[#13151f]">
-                    <span className="text-[10px] text-slate-600 uppercase tracking-wider font-semibold w-24 shrink-0">Request Body</span>
-                    <div className="flex items-center gap-1.5">
-                      <CornerDownRight size={10} className="text-slate-600" />
-                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[11px] font-mono">{endpoint.requestBodyType}</span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Response Type */}
-                {endpoint.responseType && (
-                  <div className="flex items-center gap-3 px-3 py-2.5 bg-[#13151f]">
-                    <span className="text-[10px] text-slate-600 uppercase tracking-wider font-semibold w-24 shrink-0">Response</span>
-                    <div className="flex items-center gap-1.5">
-                      <ArrowRight size={10} className="text-slate-600" />
-                      <span className="px-2 py-0.5 rounded-md bg-violet-500/10 border border-violet-500/20 text-violet-300 text-[11px] font-mono">{endpoint.responseType}</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
+          {endpoint.deprecated && (
+            <p className="mt-3 text-sm font-medium text-amber-200">
+              This endpoint is deprecated — prefer its replacement if one exists.
+            </p>
+          )}
+          {endpoint.authRequired && (
+            <p className="mt-3 text-sm font-medium text-sky-200">
+              Authentication is required — set a bearer token above before
+              trying it.
+            </p>
           )}
 
-          {/* Action buttons */}
-          <div className="mt-4 flex items-center gap-2">
+          <EndpointMeta endpoint={endpoint} />
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
             <button
-              onClick={() => setTryIt((v) => !v)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg font-semibold transition-all duration-150 ${
-                tryIt
-                  ? 'bg-violet-600 text-white shadow-sm shadow-violet-900/40'
-                  : 'border border-violet-500/40 text-violet-400 hover:bg-violet-500/10 hover:border-violet-400'
+              type="button"
+              onClick={() => setTryItOpen((value) => !value)}
+              aria-expanded={tryItOpen}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors ${
+                tryItOpen
+                  ? 'bg-violet-600 text-white hover:bg-violet-500'
+                  : 'border border-violet-500/50 bg-violet-600/10 text-violet-200 hover:bg-violet-600/25'
               }`}
             >
-              <Play size={11} /> {tryIt ? 'Close' : 'Try it out'}
+              <Play size={14} aria-hidden="true" />
+              {tryItOpen ? 'Close Try It' : 'Try it out'}
             </button>
             <button
+              type="button"
               onClick={() => onAskAI(buildEndpointAiPrompt(endpoint.httpMethod, endpoint.path))}
-              className="flex items-center gap-1.5 px-3 py-1.5 border border-white/10 text-slate-400 hover:text-white hover:border-violet-500/40 hover:bg-violet-500/5 text-xs rounded-lg font-semibold transition-all duration-150"
+              className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-ink-800 px-3.5 py-2 text-sm font-semibold text-slate-200 transition-colors hover:border-violet-500/50 hover:text-white"
             >
-              <Bot size={11} /> Ask AI
+              <Bot size={14} aria-hidden="true" />
+              Ask AI about this endpoint
             </button>
           </div>
 
-          {tryIt && <TryItPanel endpoint={endpoint} token={token} />}
+          {tryItOpen && <TryItPanel endpoint={endpoint} token={token} />}
         </div>
       )}
     </div>

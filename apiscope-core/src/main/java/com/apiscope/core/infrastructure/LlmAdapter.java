@@ -2,6 +2,7 @@ package com.apiscope.core.infrastructure;
 
 import com.apiscope.core.port.LlmPort;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -14,6 +15,15 @@ public class LlmAdapter implements LlmPort {
 
     public LlmAdapter(ChatClient.Builder chatClientBuilder) {
         this.chatClient = chatClientBuilder.build();
+    }
+
+    /**
+     * Adapter over a chat model APIScope constructed for an explicitly
+     * selected provider ({@code apiscope.llm.provider}). The model is not
+     * registered as a {@code ChatModel} bean, so host wiring is untouched.
+     */
+    public LlmAdapter(ChatModel chatModel) {
+        this.chatClient = ChatClient.builder(chatModel).build();
     }
 
     @Override

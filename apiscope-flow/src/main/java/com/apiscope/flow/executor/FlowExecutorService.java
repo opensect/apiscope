@@ -4,15 +4,25 @@ import com.apiscope.flow.aspect.FlowAspect;
 import com.apiscope.flow.model.FlowDoneEvent;
 import com.apiscope.flow.model.FlowRequest;
 import com.apiscope.flow.spi.TraceEventSink;
+import com.apiscope.flow.tracing.TraceContext;
+import com.apiscope.flow.tracing.TraceParent;
+import com.apiscope.flow.tracing.TracingService;
 import com.apiscope.flow.url.FlowUrlBuilder;
+import org.springframework.beans.factory.ObjectProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.ResponseEntity;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
 
 /**
  * Executes a traced API request on a virtual thread so the main request thread
@@ -20,15 +30,25 @@ import java.util.Set;
  *
  * <p>Flow:
  * <ol>
- *   <li>Resolves path parameters in the URL template.</li>
  *   <li>Fires the HTTP call via {@link RestClient} with the {@code X-Flow-Trace-Id} header
- *       so that {@code FlowAspect} can correlate intercepted method calls to this trace.</li>
+ *       so that {@code FlowAspect} can correlate intercepted method calls to this trace.
+ *       The target {@link URI} is built (and validated) by {@link FlowUrlBuilder};
+ *       the controller builds it synchronously so invalid requests get HTTP 400
+ *       instead of an async error after a 202.</li>
  *   <li>On completion pushes a {@link FlowDoneEvent} via {@link com.apiscope.flow.spi.TraceEventSink}.</li>
- *   <li>On network failure pushes an error event instead.</li>
+ *   <li>On failure pushes an error event instead — including for {@link Error}s,
+ *       so the SSE client never hangs waiting for a terminal event.</li>
  * </ol>
  *
  * <p>Error responses (4xx/5xx) are NOT thrown as exceptions — we always want the
  * full response body and status code in the final event.
+ *
+ * <p>Resource bounds: at most {@link #MAX_CONCURRENT_EXECUTIONS} executions run
+ * at once (further requests fail fast with an error event rather than queueing
+ * unbounded virtual threads), connect/read timeouts are configured on the
+ * {@code RestClient} bean (below the 60 s SSE timeout), and the captured
+ * response body is streamed with a {@link #MAX_RESPONSE_BYTES} cap instead of
+ * being loaded whole into memory.
  */
 @Service
 public class FlowExecutorService {
@@ -37,76 +57,203 @@ public class FlowExecutorService {
 
     private static final Set<String> BODY_METHODS = Set.of("POST", "PUT", "PATCH");
 
+    /** Maximum simultaneous traced executions; excess requests fail fast. */
+    private static final int MAX_CONCURRENT_EXECUTIONS = 8;
+
+    /** Maximum captured response-body size (256 KB); longer bodies are truncated. */
+    private static final int MAX_RESPONSE_BYTES = 256 * 1024;
+
     private final TraceEventSink sink;
     private final FlowUrlBuilder urlBuilder;
     private final RestClient     restClient;
-    private final com.apiscope.flow.aspect.FlowAspect flowAspect;
+    private final FlowAspect     flowAspect;
+    private final ObjectProvider<TracingService> tracingServiceProvider;
+    private final Semaphore      executionPermits = new Semaphore(MAX_CONCURRENT_EXECUTIONS);
 
     public FlowExecutorService(TraceEventSink sink, FlowUrlBuilder urlBuilder, RestClient restClient,
-                               com.apiscope.flow.aspect.FlowAspect flowAspect) {
+                               FlowAspect flowAspect,
+                               ObjectProvider<TracingService> tracingServiceProvider) {
         this.sink        = sink;
         this.urlBuilder  = urlBuilder;
         this.restClient  = restClient;
         this.flowAspect  = flowAspect;
+        this.tracingServiceProvider = tracingServiceProvider;
     }
 
     /**
-     * Starts execution on a virtual thread. Returns immediately.
+     * Starts execution on a virtual thread against a pre-validated target URI.
+     * Returns immediately.
      *
-     * @param traceId UUID that ties SSE events together; already registered via {@link com.apiscope.flow.spi.TraceEmitterProvider#register}.
-     * @param request The API request to execute.
+     * @param traceId   UUID that ties SSE events together; already registered via
+     *                  {@link com.apiscope.flow.spi.TraceEmitterProvider#register}.
+     * @param request   The API request to execute.
+     * @param targetUri Validated target URI from {@link FlowUrlBuilder#build}.
+     */
+    public void executeAsync(String traceId, FlowRequest request, URI targetUri) {
+        Thread.ofVirtual()
+              .name("flow-tracer-" + traceId)
+              .start(() -> execute(traceId, request, targetUri));
+    }
+
+    /**
+     * Starts execution on a virtual thread, building (and validating) the
+     * target URI asynchronously. Prefer
+     * {@link #executeAsync(String, FlowRequest, URI)} so validation failures
+     * surface synchronously to the caller.
      */
     public void executeAsync(String traceId, FlowRequest request) {
         Thread.ofVirtual()
               .name("flow-tracer-" + traceId)
-              .start(() -> execute(traceId, request));
+              .start(() -> execute(traceId, request, null));
     }
 
     // ── Private ───────────────────────────────────────────────────────────────
 
-    private void execute(String traceId, FlowRequest request) {
+    private void execute(String traceId, FlowRequest request, URI prebuiltUri) {
         long start = System.currentTimeMillis();
+        boolean permitAcquired = false;
 
         try {
-            String url = urlBuilder.build(request);
-            log.debug("Flow [{}] → {} {}", traceId, request.httpMethod(), url);
+            if (!executionPermits.tryAcquire()) {
+                pushErrorQuietly(traceId,
+                        "Too many concurrent flow executions (max " + MAX_CONCURRENT_EXECUTIONS
+                                + "); try again shortly");
+                return;
+            }
+            permitAcquired = true;
 
+            if (request == null || request.httpMethod() == null || request.httpMethod().isBlank()) {
+                throw new IllegalArgumentException("httpMethod is required");
+            }
+            String method = request.httpMethod().trim().toUpperCase(Locale.ROOT);
+            URI targetUri = prebuiltUri != null ? prebuiltUri : urlBuilder.build(request);
+            log.debug("Flow [{}] → {} {}", traceId, method, targetUri);
+
+            // Propagate W3C trace context so downstream services join
+            // this trace; the client span is recorded after the call.
+            TracingService tracing = tracingServiceProvider.getIfAvailable();
+            TraceContext clientContext = null;
             RestClient.RequestBodySpec spec = restClient
-                    .method(HttpMethod.valueOf(request.httpMethod().toUpperCase()))
-                    .uri(url)
+                    .method(HttpMethod.valueOf(method))
+                    .uri(targetUri)
                     .header(FlowAspect.TRACE_HEADER, traceId)
                     .header("Content-Type", "application/json");
+            if (tracing != null && TraceParent.isValidTraceId(traceId)) {
+                clientContext = new TraceContext(traceId, TraceParent.newSpanId(), null,
+                        tracing.isSampled(traceId), null);
+                spec = spec.header(TraceParent.HEADER, clientContext.traceparent());
+            }
 
             if (request.authorizationHeader() != null && !request.authorizationHeader().isBlank()) {
                 spec = spec.header("Authorization", request.authorizationHeader());
             }
 
-            if (BODY_METHODS.contains(request.httpMethod().toUpperCase())) {
+            if (BODY_METHODS.contains(method)) {
                 String rawBody = (request.body() != null && !request.body().isBlank())
                         ? request.body() : "{}";
                 spec = spec.body(rawBody);
             }
 
-            ResponseEntity<String> response = spec
-                    .retrieve()
-                    .onStatus(status -> true, (req, res) -> {})
-                    .toEntity(String.class);
+            // exchange() (unlike retrieve()) never throws for 4xx/5xx and lets
+            // us stream the body with a hard size cap.
+            CapturedResponse response = spec.exchange((httpRequest, httpResponse) -> {
+                int status = httpResponse.getStatusCode().value();
+                Charset charset = charsetOf(httpResponse.getHeaders().getContentType());
+                try (InputStream body = httpResponse.getBody()) {
+                    byte[] bytes = body.readNBytes(MAX_RESPONSE_BYTES + 1);
+                    boolean truncated = bytes.length > MAX_RESPONSE_BYTES;
+                    int length = truncated ? MAX_RESPONSE_BYTES : bytes.length;
+                    String text = new String(bytes, 0, length, charset);
+                    if (truncated) {
+                        text += "\n… [response truncated at " + (MAX_RESPONSE_BYTES / 1024) + " KB]";
+                    }
+                    return new CapturedResponse(status, text);
+                }
+            });
 
-            long totalMs  = System.currentTimeMillis() - start;
+            if (tracing != null && clientContext != null) {
+                tracing.recordClientSpan(clientContext, method, targetUri.getHost(),
+                        response.status(), null, start, System.currentTimeMillis());
+            }
+            long totalMs   = System.currentTimeMillis() - start;
             int  stepCount = flowAspect.getAndClearStepCount(traceId);
 
-            sink.pushDone(traceId, new FlowDoneEvent(
+            pushDoneQuietly(traceId, new FlowDoneEvent(
                     traceId,
-                    response.getStatusCode().value(),
-                    response.getBody() != null ? response.getBody() : "",
+                    response.status(),
+                    response.body(),
                     totalMs,
-                    response.getStatusCode().is2xxSuccessful(),
+                    response.status() >= 200 && response.status() < 300,
                     stepCount
             ));
 
-        } catch (Exception ex) {
-            log.warn("Flow [{}] executor error: {}", traceId, ex.getMessage());
-            sink.pushError(traceId, ex.getClass().getSimpleName() + ": " + ex.getMessage());
+        } catch (Throwable ex) {
+            // Catch Throwable, not just Exception: an Error must still produce
+            // a terminal SSE event and cleanup, or the client hangs and the
+            // registry/step-counter entries leak.
+            log.warn("Flow [{}] executor error: {}", traceId, ex.toString());
+            pushErrorQuietly(traceId, errorMessageOf(ex));
+            if (ex instanceof VirtualMachineError fatal) {
+                throw fatal;
+            }
+            if (ex instanceof ThreadDeath death) {
+                throw death;
+            }
+        } finally {
+            if (permitAcquired) {
+                executionPermits.release();
+            }
+            // Always clear the step counter — success, failure or Error — so
+            // failed traces cannot leak entries. Idempotent after the success
+            // path already read-and-cleared it.
+            clearStepCountQuietly(traceId);
         }
     }
+
+    private Charset charsetOf(MediaType contentType) {
+        if (contentType != null && contentType.getCharset() != null) {
+            return contentType.getCharset();
+        }
+        return StandardCharsets.UTF_8;
+    }
+
+    /**
+     * UI-facing error text. Validation messages (about the user's own
+     * input) pass through; transport/internal failures are summarized
+     * without raw exception messages, which can contain URLs and paths.
+     */
+    private String errorMessageOf(Throwable ex) {
+        if (ex instanceof IllegalArgumentException && ex.getMessage() != null) {
+            String message = ex.getMessage();
+            return message.length() <= 500 ? message : message.substring(0, 500) + "…";
+        }
+        return "Flow execution failed (" + ex.getClass().getSimpleName()
+                + "). Check that your app is running and see the server logs for details.";
+    }
+
+    private void pushDoneQuietly(String traceId, FlowDoneEvent event) {
+        try {
+            sink.pushDone(traceId, event);
+        } catch (Throwable t) {
+            log.warn("Flow [{}] failed to push done event: {}", traceId, t.toString());
+        }
+    }
+
+    private void pushErrorQuietly(String traceId, String message) {
+        try {
+            sink.pushError(traceId, message);
+        } catch (Throwable t) {
+            log.warn("Flow [{}] failed to push error event: {}", traceId, t.toString());
+        }
+    }
+
+    private void clearStepCountQuietly(String traceId) {
+        try {
+            flowAspect.getAndClearStepCount(traceId);
+        } catch (Throwable t) {
+            log.debug("Flow [{}] failed to clear step counter: {}", traceId, t.toString());
+        }
+    }
+
+    private record CapturedResponse(int status, String body) {}
 }

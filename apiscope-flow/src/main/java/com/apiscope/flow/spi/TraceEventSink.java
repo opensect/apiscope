@@ -20,4 +20,16 @@ public interface TraceEventSink {
 
     /** Publish a fatal-error event and close the stream. */
     void pushError(String traceId, String message);
+
+    /**
+     * Whether {@code traceId} names a trace this sink issued and that has not
+     * finished yet. {@code FlowAspect} uses this to ignore arbitrary
+     * {@code X-Flow-Trace-Id} request headers instead of tracing them.
+     *
+     * <p>Default {@code true} preserves the previous behaviour for custom sink
+     * implementations that do not track trace registrations.
+     */
+    default boolean isTraceActive(String traceId) {
+        return true;
+    }
 }

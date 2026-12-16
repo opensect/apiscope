@@ -31,6 +31,15 @@ public class SalesOrder {
 
     private LocalDate createdDate;
 
+    /**
+     * Optimistic-locking version. Schema is Hibernate-generated (create-drop),
+     * and seed rows in data.sql set this to 0, so no migration is needed.
+     * The atomic cancel query in SalesOrderDao increments it explicitly.
+     */
+    @Version
+    @Column(nullable = false, columnDefinition = "bigint default 0")
+    private Long version;
+
     // ── Getters & Setters ────────────────────────────────────────────────────
 
     public Long getId()                          { return id; }
@@ -59,4 +68,7 @@ public class SalesOrder {
 
     public LocalDate getCreatedDate()                   { return createdDate; }
     public void setCreatedDate(LocalDate createdDate)   { this.createdDate = createdDate; }
+
+    public Long getVersion()                            { return version; }
+    public void setVersion(Long version)                { this.version = version; }
 }

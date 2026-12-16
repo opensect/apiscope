@@ -1,92 +1,161 @@
-import { useState, useMemo } from 'react'
+import { useId, useMemo, useState } from 'react'
 import {
-  Workflow, Play, RotateCcw, AlertCircle,
-  CheckCircle2, XCircle, Loader2, Copy, Check,
-  ChevronDown, Layers, Search, KeyRound,
+  AlertCircle, CheckCircle2, ChevronDown, Layers, ListOrdered, Loader2,
+  MousePointerClick, Network, Play, RefreshCw, RotateCcw, ScanSearch,
+  Search, SearchX, Square, Workflow, X, XCircle,
 } from 'lucide-react'
-import FlowStepCard    from './FlowStepCard'
-import MethodBadge     from './MethodBadge'
-import { useEndpoints }   from '../hooks/useEndpoints'
-import { useFlowTracer }  from '../hooks/useFlowTracer'
-import { BODY_METHODS }   from '../api/tryItApi'
+import FlowStepCard from './FlowStepCard'
+import MethodBadge from './MethodBadge'
+import EndpointBadges from './EndpointBadges'
+import PageHeader from './PageHeader'
+import BearerTokenRow from './BearerTokenRow'
+import DistributedTrace from './trace/DistributedTrace'
+import CopyButton from './CopyButton'
+import { Notice, PrimaryButton, SecondaryButton, SkeletonRows, StatePanel } from './Notice'
+import { useEndpoints } from '../hooks/useEndpoints'
+import { useFlowTracer } from '../hooks/useFlowTracer'
+import { useTokens } from '../hooks/useTokens'
+import { BODY_METHODS } from '../api/tryItApi'
+import { describeRequestError, httpStatusLabel } from '../utils/errors'
+import { endpointKey } from '../utils/endpointKey'
 
-/** Copy-to-clipboard button for the final response panel. */
-function CopyBtn({ text }) {
-  const [copied, setCopied] = useState(false)
-  const copy = () => {
-    navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+const inputClass =
+  'rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60 disabled:cursor-not-allowed disabled:opacity-60'
+const labelClass = 'text-xs font-semibold tracking-widest text-slate-300 uppercase'
+
+function HowItWorks() {
+  const steps = [
+    {
+      icon: MousePointerClick,
+      title: '1. Pick an endpoint',
+      text: 'Choose one of the endpoints scanned from your app above.',
+    },
+    {
+      icon: ListOrdered,
+      title: '2. Fill in the request',
+      text: 'Add path/query parameter values and a JSON body if the endpoint needs one.',
+    },
+    {
+      icon: Workflow,
+      title: '3. Send & Trace',
+      text: 'Watch each controller, service and repository method fire live, with its inputs, outputs, SQL and timing.',
+    },
+  ]
   return (
-    <button onClick={copy} className="flex items-center gap-1 text-[10px] text-slate-500 hover:text-white px-2 py-0.5 rounded hover:bg-white/10 transition-colors">
-      {copied ? <Check size={10} className="text-emerald-400" /> : <Copy size={10} />}
-      {copied ? 'Copied' : 'Copy'}
-    </button>
+    <section
+      aria-label="How Flow Tracer works"
+      className="rounded-xl border border-line bg-ink-850 p-5"
+    >
+      <h2 className="text-base font-semibold text-white">How Flow Tracer works</h2>
+      <div className="mt-4 grid gap-4 sm:grid-cols-3">
+        {steps.map(({ icon: Icon, title, text }) => (
+          <div key={title} className="rounded-xl border border-line bg-ink-900 p-4">
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-violet-500/30 bg-violet-600/15">
+              <Icon size={17} className="text-violet-300" aria-hidden="true" />
+            </span>
+            <h3 className="mt-3 text-sm font-semibold text-white">{title}</h3>
+            <p className="mt-1 text-sm leading-relaxed text-slate-300">{text}</p>
+          </div>
+        ))}
+      </div>
+      <p className="mt-4 text-sm leading-relaxed text-amber-200">
+        Tracing sends a real request to your app, so POST, PUT, PATCH and DELETE
+        traces can create, change or delete data — exactly like a normal API call.
+      </p>
+    </section>
   )
 }
 
+/**
+ * Flow Tracer: pick an endpoint, send a real request, and watch the call
+ * chain stream in. Endpoint-list loading/error/empty, execute errors
+ * (400/403/404/network), unknown traces, lost connections and timeouts are
+ * all explained in plain English with a retry.
+ */
 export default function FlowTracer() {
-  const { endpoints, loading: epLoading } = useEndpoints()
-  const { steps, status, finalResponse, errorMessage, send, reset } = useFlowTracer()
+  const {
+    endpoints, loading: endpointsLoading, refreshing: endpointsRefreshing,
+    error: endpointsError, reload: reloadEndpoints,
+  } = useEndpoints()
+  const { steps, status, finalResponse, error, lastTraceId, send, retry, reset } =
+    useFlowTracer()
+  const [mode, setMode] = useState('live') // 'live' | 'distributed'
+  const [distributedTrace, setDistributedTrace] = useState({ traceId: null, nonce: 0 })
 
-  // Selected endpoint
-  const [selectedPath,   setSelectedPath]   = useState('')
+  const [selectedPath, setSelectedPath] = useState('')
   const [selectedMethod, setSelectedMethod] = useState('')
-  const [pathParams,     setPathParams]      = useState({})
-  const [queryParams,    setQueryParams]     = useState({})
-  const [body,           setBody]            = useState('')
+  const [selectedKey, setSelectedKey] = useState('')
+  const [pathParams, setPathParams] = useState({})
+  const [queryParams, setQueryParams] = useState({})
+  const [body, setBody] = useState('')
   const [endpointSearch, setEndpointSearch] = useState('')
-  const [token,          setToken]           = useState(() => localStorage.getItem('apiscope_bearer_token') ?? '')
-  const [showToken,      setShowToken]       = useState(false)
+  const [stepSearch, setStepSearch] = useState('')
+  const { bearerToken: token, setBearerToken: setToken } = useTokens()
 
-  const handleTokenChange = (val) => {
-    setToken(val)
-    if (val) localStorage.setItem('apiscope_bearer_token', val)
-    else     localStorage.removeItem('apiscope_bearer_token')
-  }
+  const searchId = useId()
+  const selectId = useId()
+  const bodyId = useId()
+  const stepSearchId = useId()
+  const uid = useId()
 
-  // Derive the selected endpoint object
+  const handleTokenChange = setToken
+
   const selectedEndpoint = useMemo(
-    () => endpoints.find((e) => e.path === selectedPath && e.httpMethod === selectedMethod),
-    [endpoints, selectedPath, selectedMethod],
+    () => endpoints.find((e) => endpointKey(e) === selectedKey),
+    [endpoints, selectedKey],
   )
-
-  // Extract path-param names from the selected path
-  const paramNames = useMemo(
-    () => [...(selectedPath.matchAll(/\{(\w+)\}/g))].map((m) => m[1]),
+  const pathParamNames = useMemo(
+    () => [...selectedPath.matchAll(/\{(\w+)\}/g)].map((match) => match[1]),
     [selectedPath],
   )
-
-  // Filter endpoints by search query
   const filteredEndpoints = useMemo(() => {
-    const q = endpointSearch.toLowerCase().trim()
-    if (!q) return endpoints
-    return endpoints.filter((e) =>
-      e.path.toLowerCase().includes(q) ||
-      e.httpMethod.toLowerCase().includes(q) ||
-      e.controllerName?.toLowerCase().includes(q) ||
-      e.description?.toLowerCase().includes(q)
+    const query = endpointSearch.trim().toLowerCase()
+    if (!query) return endpoints
+    return endpoints.filter(
+      (endpoint) =>
+        endpoint.path.toLowerCase().includes(query) ||
+        endpoint.httpMethod.toLowerCase().includes(query) ||
+        endpoint.controllerName?.toLowerCase().includes(query) ||
+        endpoint.serviceName?.toLowerCase().includes(query) ||
+        endpoint.description?.toLowerCase().includes(query),
     )
   }, [endpoints, endpointSearch])
+  const groupedEndpoints = useMemo(() => {
+    const groups = {}
+    for (const endpoint of filteredEndpoints) {
+      const key = endpoint.controllerName || 'Other controllers'
+      if (!groups[key]) groups[key] = []
+      groups[key].push(endpoint)
+    }
+    return groups
+  }, [filteredEndpoints])
+
+  const visibleSteps = useMemo(() => {
+    const sorted = [...steps].sort((a, b) => a.stepIndex - b.stepIndex)
+    const query = stepSearch.trim().toLowerCase()
+    if (!query) return sorted
+    return sorted.filter(
+      (step) =>
+        step.className?.toLowerCase().includes(query) ||
+        step.methodName?.toLowerCase().includes(query) ||
+        step.layer?.toLowerCase().includes(query),
+    )
+  }, [steps, stepSearch])
 
   const needsBody = BODY_METHODS.has(selectedMethod)
+  const isRunning = status === 'running'
+  const endpointsLoadError = endpointsError
+    ? describeRequestError(endpointsError, 'load the endpoint list')
+    : null
 
-  // Group filtered endpoints by controller name for the <optgroup> select
-  const groupedEndpoints = useMemo(() =>
-    filteredEndpoints.reduce((acc, ep) => {
-      const key = ep.controllerName || 'Other'
-      if (!acc[key]) acc[key] = []
-      acc[key].push(ep)
-      return acc
-    }, {})
-  , [filteredEndpoints])
-
-  const handleSelect = (e) => {
-    const [method, ...pathParts] = e.target.value.split('|')
-    const path = pathParts.join('|')
-    setSelectedMethod(method)
-    setSelectedPath(path)
+  const handleSelect = (event) => {
+    // Value is the full endpoint identity: duplicate method+path pairs from
+    // different controllers must stay selectable distinctly.
+    const endpoint = endpoints.find((e) => endpointKey(e) === event.target.value)
+    if (!endpoint) return
+    setSelectedKey(event.target.value)
+    setSelectedMethod(endpoint.httpMethod)
+    setSelectedPath(endpoint.path)
     setPathParams({})
     setQueryParams({})
     setBody('')
@@ -94,305 +163,545 @@ export default function FlowTracer() {
 
   const handleSend = () => {
     if (!selectedPath || !selectedMethod) return
-    send({
-      httpMethod:  selectedMethod,
-      path:        selectedPath,
-      pathParams,
-      queryParams,
-      body:        needsBody ? body : null,
-    })
+    setStepSearch('')
+    send(
+      {
+        httpMethod: selectedMethod,
+        path: selectedPath,
+        pathParams,
+        queryParams,
+        body: needsBody ? body : null,
+      },
+      token,
+    )
   }
 
-  const isRunning = status === 'running'
+  const viewDistributedTrace = () => {
+    setDistributedTrace((prev) => ({ traceId: lastTraceId, nonce: prev.nonce + 1 }))
+    setMode('distributed')
+  }
 
-  // Search within execution flow steps
-  const [stepSearch, setStepSearch] = useState('')
-  const visibleSteps = useMemo(() => {
-    const sorted = [...steps].sort((a, b) => a.stepIndex - b.stepIndex)
-    const q = stepSearch.toLowerCase().trim()
-    if (!q) return sorted
-    return sorted.filter((s) =>
-      s.className?.toLowerCase().includes(q) ||
-      s.methodName?.toLowerCase().includes(q) ||
-      s.layer?.toLowerCase().includes(q)
-    )
-  }, [steps, stepSearch])
+  const handleReset = () => {
+    reset()
+    setStepSearch('')
+  }
 
-  // Status badge for final response
-  const statusBadge = finalResponse
-    ? finalResponse.ok
-      ? { cls: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30', icon: <CheckCircle2 size={12} /> }
-      : { cls: 'text-red-400 bg-red-500/10 border-red-500/30',             icon: <XCircle size={12} /> }
-    : null
+  const paramField = (param, values, setValues, prefix) => (
+    <div key={`${prefix}-${param}`} className="flex items-center gap-2">
+      <label
+        htmlFor={`${uid}-${prefix}-${param}`}
+        className="font-mono text-sm text-slate-300"
+      >
+        {prefix === 'path' ? `{${param}}` : `?${param}`}
+      </label>
+      <input
+        id={`${uid}-${prefix}-${param}`}
+        value={values[param] || ''}
+        onChange={(event) =>
+          setValues((prev) => ({ ...prev, [param]: event.target.value }))
+        }
+        placeholder={param}
+        disabled={isRunning}
+        className={`${inputClass} w-36`}
+      />
+    </div>
+  )
 
   return (
-    <div className="flex flex-col h-full overflow-hidden bg-[#0f1117]">
-      {/* Page header */}
-      <div className="shrink-0 flex items-center gap-3 px-6 py-4 border-b border-white/5 bg-[#13151f]/60 backdrop-blur-sm z-10">
-        <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-violet-600/20 border border-violet-500/20">
-          <Workflow size={15} className="text-violet-400" />
-        </div>
-        <div className="flex-1">
-          <h2 className="text-sm font-semibold text-white">Flow Tracer</h2>
-          <p className="text-[11px] text-slate-500">Real-time execution diagram — watch every method fire</p>
-        </div>
-        {(status === 'done' || status === 'error') && (
-          <button
-            onClick={() => { reset(); setStepSearch('') }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-white border border-white/10 hover:border-white/20 transition-all"
+    <div className="flex min-h-0 flex-1 flex-col bg-ink-900">
+      <PageHeader
+        icon={Workflow}
+        title="Flow Tracer"
+        description="Send a real request and watch every method it calls, live — or load a distributed trace across services"
+        actions={
+          (status === 'done' || status === 'error') && (
+            <SecondaryButton onClick={handleReset}>
+              <RotateCcw size={14} aria-hidden="true" /> Reset trace
+            </SecondaryButton>
+          )
+        }
+      />
+
+      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 pb-10">
+          <div
+            role="group"
+            aria-label="Flow Tracer view"
+            className="flex flex-wrap gap-2"
           >
-            <RotateCcw size={11} /> Reset
-          </button>
-        )}
-      </div>
-
-      <div className="flex flex-col flex-1 min-h-0 overflow-y-auto scrollbar-thin px-6 pt-6 pb-16 gap-6 max-w-5xl mx-auto w-full">
-
-        <div className="rounded-xl border border-white/8 bg-[#13151f] overflow-hidden">
-          <div className="flex items-center gap-2 px-4 py-3 border-b border-white/6 bg-[#0f1117]">
-            <Layers size={12} className="text-violet-400" />
-            <span className="text-[11px] font-semibold uppercase tracking-widest text-slate-400">Request</span>
-          </div>
-
-          <div className="p-4 flex flex-col gap-4">
-            {/* Bearer token */}
-            <div className="flex items-center gap-2">
+            {[
+              { id: 'live', label: 'Live trace', icon: Workflow },
+              { id: 'distributed', label: 'Distributed trace', icon: Network },
+            ].map(({ id, label, icon: Icon }) => (
               <button
-                onClick={() => setShowToken((v) => !v)}
-                title={token ? 'Bearer token set' : 'Set Bearer token for secured endpoints'}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-all duration-150 ${
-                  token
-                    ? 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10'
-                    : 'border-white/10 text-slate-500 hover:text-white hover:border-white/20'
+                key={id}
+                type="button"
+                onClick={() => setMode(id)}
+                aria-pressed={mode === id}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors ${
+                  mode === id
+                    ? 'bg-violet-600 text-white'
+                    : 'border border-line-strong bg-ink-800 text-slate-200 hover:border-violet-500/50 hover:text-white'
                 }`}
               >
-                <KeyRound size={11} />
-                {token ? 'Token set' : 'Bearer token'}
+                <Icon size={15} aria-hidden="true" />
+                {label}
               </button>
-              {showToken && (
-                <div className="flex items-center gap-2 flex-1">
+            ))}
+          </div>
+
+          {/* Live trace stays mounted (hidden) so switching views keeps
+              the request, steps and result exactly as they were. */}
+          <div className={mode === 'live' ? 'flex flex-col gap-6' : 'hidden'}>
+          <section
+            aria-label="Trace request"
+            className="overflow-hidden rounded-xl border border-line bg-ink-850"
+          >
+            <p className="flex items-center gap-2 border-b border-line bg-ink-900 px-4 py-3 text-xs font-semibold tracking-widest text-slate-300 uppercase">
+              <Layers size={14} className="text-violet-300" aria-hidden="true" />
+              Request to trace
+            </p>
+
+            <div className="flex flex-col gap-4 p-4">
+              <BearerTokenRow token={token} onTokenChange={handleTokenChange} />
+
+              {endpointsLoading ? (
+                <div>
+                  <p className="mb-3 flex items-center gap-2 text-sm text-slate-300" role="status">
+                    <Loader2 size={15} className="animate-spin text-violet-300" aria-hidden="true" />
+                    Loading endpoints scanned from your app…
+                  </p>
+                  <SkeletonRows rows={3} label="Loading endpoints" />
+                </div>
+              ) : endpointsError && endpoints.length === 0 ? (
+                <Notice
+                  tone="error"
+                  icon={AlertCircle}
+                  title={endpointsLoadError.title}
+                  actions={
+                    <SecondaryButton onClick={reloadEndpoints} disabled={endpointsRefreshing}>
+                      <RefreshCw
+                        size={14}
+                        className={endpointsRefreshing ? 'animate-spin' : ''}
+                        aria-hidden="true"
+                      />
+                      Retry loading endpoints
+                    </SecondaryButton>
+                  }
+                >
+                  <p>
+                    {endpointsLoadError.message} Without the endpoint list there is
+                    nothing to trace. The status strip at the top shows whether the
+                    backend is reachable at all.
+                  </p>
+                </Notice>
+              ) : endpoints.length === 0 ? (
+                <StatePanel
+                  tone="warning"
+                  icon={ScanSearch}
+                  title="No endpoints were scanned"
+                  actions={
+                    <SecondaryButton onClick={reloadEndpoints} disabled={endpointsRefreshing}>
+                      <RefreshCw
+                        size={14}
+                        className={endpointsRefreshing ? 'animate-spin' : ''}
+                        aria-hidden="true"
+                      />
+                      Check again
+                    </SecondaryButton>
+                  }
+                >
+                  <p>
+                    The scanner found no REST endpoints in this app, so there is
+                    nothing to trace. Check that this is a Spring Boot app with{' '}
+                    <code className="rounded bg-ink-950 px-1.5 py-0.5 font-mono text-xs text-amber-200">
+                      @RestController
+                    </code>{' '}
+                    classes being component-scanned, restart it, then check again.
+                  </p>
+                </StatePanel>
+              ) : (
+                <>
+                  {endpointsError && (
+                    <Notice
+                      tone="error"
+                      icon={AlertCircle}
+                      title={`${endpointsLoadError.title} — showing the previously loaded list`}
+                      actions={
+                        <SecondaryButton onClick={reloadEndpoints} disabled={endpointsRefreshing}>
+                          <RefreshCw
+                            size={14}
+                            className={endpointsRefreshing ? 'animate-spin' : ''}
+                            aria-hidden="true"
+                          />
+                          Retry
+                        </SecondaryButton>
+                      }
+                    >
+                      <p>{endpointsLoadError.message}</p>
+                    </Notice>
+                  )}
+
+                  <div>
+                    <label htmlFor={selectId} className={labelClass}>
+                      Endpoint
+                    </label>
+                    <div className="mt-2 flex items-center gap-2 rounded-xl border border-line-strong bg-ink-800 px-3 py-2 focus-within:border-violet-500/60">
+                      <Search size={15} className="shrink-0 text-slate-400" aria-hidden="true" />
+                      <label htmlFor={searchId} className="sr-only">
+                        Filter the endpoint list
+                      </label>
+                      <input
+                        id={searchId}
+                        value={endpointSearch}
+                        onChange={(event) => setEndpointSearch(event.target.value)}
+                        placeholder="Filter endpoints by path, method, controller…"
+                        disabled={isRunning}
+                        className="min-w-0 flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 disabled:opacity-60"
+                      />
+                      {endpointSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setEndpointSearch('')}
+                          aria-label="Clear endpoint filter"
+                          className="shrink-0 rounded-md p-0.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+                        >
+                          <X size={15} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="relative mt-2">
+                      <select
+                        id={selectId}
+                        value={selectedKey}
+                        onChange={handleSelect}
+                        disabled={isRunning}
+                        className="w-full appearance-none rounded-xl border border-line-strong bg-ink-800 px-3 py-2.5 pr-9 font-mono text-sm text-slate-100 focus:border-violet-500/60 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <option value="" disabled>
+                          {filteredEndpoints.length === 0
+                            ? 'No endpoints match the filter'
+                            : 'Select an endpoint to trace…'}
+                        </option>
+                        {Object.entries(groupedEndpoints).map(([controller, eps]) => (
+                          <optgroup key={controller} label={controller}>
+                            {eps.map((endpoint) => (
+                              <option
+                                key={endpointKey(endpoint)}
+                                value={endpointKey(endpoint)}
+                              >
+                                [{endpoint.httpMethod}] {endpoint.path}
+                                {endpoint.deprecated ? ' (deprecated)' : ''}
+                                {endpoint.authRequired ? ' (auth required)' : ''}
+                                {endpoint.serviceName ? ` — ${endpoint.serviceName}` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        size={16}
+                        className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-slate-400"
+                        aria-hidden="true"
+                      />
+                    </div>
+
+                    {endpointSearch && (
+                      <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        {filteredEndpoints.length} result
+                        {filteredEndpoints.length === 1 ? '' : 's'} for “{endpointSearch}”
+                        {filteredEndpoints.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setEndpointSearch('')}
+                            className="font-semibold text-violet-300 underline underline-offset-2 hover:text-violet-200"
+                          >
+                            Clear filter
+                          </button>
+                        )}
+                      </p>
+                    )}
+
+                    {selectedEndpoint && (
+                      <p className="mt-2.5 flex flex-wrap items-center gap-2 text-sm text-slate-300">
+                        <MethodBadge method={selectedEndpoint.httpMethod} />
+                        <code className="font-mono break-all text-slate-100">
+                          {selectedEndpoint.path}
+                        </code>
+                        <EndpointBadges endpoint={selectedEndpoint} showService />
+                        {selectedEndpoint.description && (
+                          <span className="text-slate-400">— {selectedEndpoint.description}</span>
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  {pathParamNames.length > 0 && (
+                    <fieldset>
+                      <legend className={labelClass}>Path parameters</legend>
+                      <div className="mt-2 flex flex-wrap gap-3">
+                        {pathParamNames.map((param) =>
+                          paramField(param, pathParams, setPathParams, 'path'),
+                        )}
+                      </div>
+                    </fieldset>
+                  )}
+
+                  {(selectedEndpoint?.requiredQueryParams?.length ?? 0) > 0 && (
+                    <fieldset>
+                      <legend className={labelClass}>
+                        Query parameters
+                        <span className="ml-2 tracking-normal text-red-300 normal-case">
+                          * required
+                        </span>
+                      </legend>
+                      <div className="mt-2 flex flex-wrap gap-3">
+                        {selectedEndpoint.requiredQueryParams.map((param) =>
+                          paramField(param, queryParams, setQueryParams, 'query'),
+                        )}
+                      </div>
+                    </fieldset>
+                  )}
+
+                  {(selectedEndpoint?.optionalQueryParams?.length ?? 0) > 0 && (
+                    <fieldset>
+                      <legend className={labelClass}>Optional query parameters</legend>
+                      <div className="mt-2 flex flex-wrap gap-3">
+                        {selectedEndpoint.optionalQueryParams.map((param) =>
+                          paramField(param, queryParams, setQueryParams, 'query'),
+                        )}
+                      </div>
+                    </fieldset>
+                  )}
+
+                  {needsBody && (
+                    <div>
+                      <label htmlFor={bodyId} className={labelClass}>
+                        Request body (JSON)
+                        {selectedEndpoint?.requestBodyType && (
+                          <span className="ml-2 font-mono tracking-normal text-slate-300 normal-case">
+                            {selectedEndpoint.requestBodyType}
+                          </span>
+                        )}
+                      </label>
+                      <textarea
+                        id={bodyId}
+                        value={body}
+                        onChange={(event) => setBody(event.target.value)}
+                        rows={5}
+                        spellCheck={false}
+                        disabled={isRunning}
+                        placeholder={'{\n  \n}'}
+                        className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-ink-950 px-3 py-2.5 font-mono text-sm text-emerald-200 placeholder:text-slate-400 focus:border-violet-500/60 disabled:opacity-60"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <PrimaryButton onClick={handleSend} disabled={!selectedPath || isRunning}>
+                      {isRunning ? (
+                        <>
+                          <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                          Tracing…
+                        </>
+                      ) : (
+                        <>
+                          <Play size={15} aria-hidden="true" />
+                          Send &amp; Trace
+                        </>
+                      )}
+                    </PrimaryButton>
+                    {isRunning && (
+                      <SecondaryButton onClick={handleReset}>
+                        <Square size={14} aria-hidden="true" /> Cancel trace
+                      </SecondaryButton>
+                    )}
+                    {!selectedPath && !isRunning && (
+                      <p className="text-sm text-slate-400">
+                        Select an endpoint above to enable Send &amp; Trace.
+                      </p>
+                    )}
+                    {isRunning && (
+                      <p className="text-sm text-slate-300" role="status">
+                        Request sent — waiting for execution steps…
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+
+          {status === 'idle' && steps.length === 0 && <HowItWorks />}
+
+          {(steps.length > 0 || isRunning) && (
+            <section aria-label="Execution flow">
+              <div className="mb-3 flex flex-wrap items-center gap-3">
+                <span
+                  className="h-5 w-1 shrink-0 rounded-full bg-gradient-to-b from-violet-400 to-purple-700"
+                  aria-hidden="true"
+                />
+                <h2 className="text-sm font-semibold tracking-wide text-white uppercase">
+                  Execution flow
+                </h2>
+                <span className="font-mono text-xs text-slate-400">
+                  {steps.length} step{steps.length === 1 ? '' : 's'}
+                  {isRunning ? ' so far' : ''}
+                </span>
+                {isRunning && (
+                  <Loader2 size={15} className="animate-spin text-violet-300" aria-hidden="true" />
+                )}
+              </div>
+
+              {steps.length > 1 && (
+                <div className="mb-4 flex items-center gap-2 rounded-xl border border-line-strong bg-ink-850 px-3 py-2 focus-within:border-violet-500/60">
+                  <Search size={15} className="shrink-0 text-slate-400" aria-hidden="true" />
+                  <label htmlFor={stepSearchId} className="sr-only">
+                    Search trace steps by class, method or layer
+                  </label>
                   <input
-                    type="password"
-                    value={token}
-                    onChange={(e) => handleTokenChange(e.target.value)}
-                    placeholder="Paste JWT / Bearer token — stored in localStorage"
-                    className="flex-1 bg-[#1a1d2e] border border-white/8 rounded-lg px-3 py-1.5 text-xs text-emerald-300 font-mono focus:outline-none focus:border-emerald-500/50 transition-colors"
+                    id={stepSearchId}
+                    value={stepSearch}
+                    onChange={(event) => setStepSearch(event.target.value)}
+                    placeholder="Search steps by class, method, or layer…"
+                    className="min-w-0 flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-400"
                   />
-                  {token && (
-                    <button onClick={() => handleTokenChange('')} className="text-slate-600 hover:text-red-400 text-xs transition-colors" title="Clear token">✕</button>
+                  {stepSearch && (
+                    <>
+                      <span className="shrink-0 text-xs text-slate-400">
+                        {visibleSteps.length}/{steps.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setStepSearch('')}
+                        aria-label="Clear step search"
+                        className="shrink-0 rounded-md p-0.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </button>
+                    </>
                   )}
                 </div>
               )}
-            </div>
 
-            {/* Endpoint selector */}
-            <div>
-              <p className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mb-1.5">Endpoint</p>
+              <div className="flex flex-col items-stretch">
+                {visibleSteps.map((step, index) => (
+                  <FlowStepCard
+                    key={`${step.traceId ?? 'step'}-${step.stepIndex}`}
+                    step={step}
+                    isLast={index === visibleSteps.length - 1 && !isRunning}
+                  />
+                ))}
 
-              {/* Search */}
-              <div className="flex items-center gap-2 bg-[#1a1d2e] border border-white/10 rounded-xl px-3 py-2 mb-2 focus-within:border-violet-500/50 transition-colors">
-                <Search size={12} className="text-slate-600 shrink-0" />
-                <input
-                  value={endpointSearch}
-                  onChange={(e) => setEndpointSearch(e.target.value)}
-                  placeholder="Filter endpoints…"
-                  disabled={epLoading || isRunning}
-                  className="bg-transparent text-slate-200 text-xs flex-1 outline-none placeholder-slate-600 disabled:opacity-50"
-                />
-                {endpointSearch && (
-                  <button onClick={() => setEndpointSearch('')} className="text-slate-600 hover:text-white text-xs leading-none">×</button>
+                {isRunning && steps.length === 0 && (
+                  <p className="flex items-center gap-2 py-4 text-sm text-slate-300" role="status">
+                    <Loader2 size={15} className="animate-spin text-violet-300" aria-hidden="true" />
+                    Waiting for the first method call…
+                  </p>
+                )}
+
+                {stepSearch && visibleSteps.length === 0 && steps.length > 0 && (
+                  <StatePanel
+                    icon={SearchX}
+                    title={`No steps match “${stepSearch}”`}
+                    actions={
+                      <SecondaryButton onClick={() => setStepSearch('')}>
+                        <X size={14} aria-hidden="true" /> Clear step search
+                      </SecondaryButton>
+                    }
+                  >
+                    <p>Try a class name, method name, or a layer such as SERVICE.</p>
+                  </StatePanel>
+                )}
+
+                {isRunning && steps.length > 0 && (
+                  <div className="flex flex-col items-center py-2" aria-hidden="true">
+                    <span className="h-5 w-px border-l-2 border-dashed border-violet-500/40" />
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-violet-400" />
+                  </div>
                 )}
               </div>
+            </section>
+          )}
 
-              <div className="relative">
-                <select
-                  value={selectedPath ? `${selectedMethod}|${selectedPath}` : ''}
-                  onChange={handleSelect}
-                  disabled={epLoading || isRunning}
-                  className="w-full appearance-none bg-[#1a1d2e] border border-white/10 rounded-xl px-3 py-2.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-violet-500/60 transition-colors pr-8 disabled:opacity-50"
-                >
-                  <option value="" disabled>
-                    {epLoading ? 'Loading endpoints…' : filteredEndpoints.length === 0 ? 'No matches' : 'Select an endpoint…'}
-                  </option>
-                  {Object.entries(groupedEndpoints).map(([controller, eps]) => (
-                    <optgroup key={controller} label={controller}>
-                      {eps.map((ep) => (
-                        <option key={`${ep.httpMethod}|${ep.path}`} value={`${ep.httpMethod}|${ep.path}`}>
-                          [{ep.httpMethod}] {ep.path}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-                <ChevronDown size={13} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
-              </div>
-
-              {endpointSearch && (
-                <p className="text-[10px] text-slate-600 mt-1.5">
-                  {filteredEndpoints.length} result{filteredEndpoints.length !== 1 ? 's' : ''} for &ldquo;{endpointSearch}&rdquo;
+          {status === 'error' && error && (
+            <Notice
+              tone="error"
+              icon={AlertCircle}
+              title={error.title}
+              actions={
+                <>
+                  <PrimaryButton onClick={retry}>
+                    <RefreshCw size={14} aria-hidden="true" /> Run the trace again
+                  </PrimaryButton>
+                  <SecondaryButton onClick={handleReset}>Dismiss</SecondaryButton>
+                </>
+              }
+            >
+              <p>{error.message}</p>
+              {steps.length > 0 && (
+                <p className="mt-1">
+                  The {steps.length} step{steps.length === 1 ? '' : 's'} above did
+                  complete before the failure.
                 </p>
               )}
+            </Notice>
+          )}
 
-              {/* Show method badge + description */}
-              {selectedEndpoint && (
-                <div className="mt-2 flex items-center gap-2">
-                  <MethodBadge method={selectedEndpoint.httpMethod} />
-                  <span className="text-[11px] text-slate-500 truncate">{selectedEndpoint.description}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Path parameters */}
-            {paramNames.length > 0 && (
-              <div>
-                <p className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mb-1.5">Path Parameters</p>
-                <div className="flex flex-wrap gap-3">
-                  {paramNames.map((p) => (
-                    <div key={p} className="flex items-center gap-2">
-                      <label className="text-slate-400 text-xs font-mono">{`{${p}}`}</label>
-                      <input
-                        value={pathParams[p] || ''}
-                        onChange={(e) => setPathParams((prev) => ({ ...prev, [p]: e.target.value }))}
-                        placeholder={p}
-                        disabled={isRunning}
-                        className="bg-[#1a1d2e] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-violet-500/60 w-32 transition-colors disabled:opacity-50"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Query parameters */}
-            {(selectedEndpoint?.requiredQueryParams?.length ?? 0) > 0 && (
-              <div>
-                <p className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mb-1.5">Query Parameters</p>
-                <div className="flex flex-wrap gap-3">
-                  {selectedEndpoint.requiredQueryParams.map((p) => (
-                    <div key={p} className="flex items-center gap-2">
-                      <label className="text-slate-400 text-xs font-mono">?{p}</label>
-                      <input
-                        value={queryParams[p] || ''}
-                        onChange={(e) => setQueryParams((prev) => ({ ...prev, [p]: e.target.value }))}
-                        placeholder={p}
-                        disabled={isRunning}
-                        className="bg-[#1a1d2e] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-sky-500/60 w-36 transition-colors disabled:opacity-50"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Request body */}
-            {needsBody && (
-              <div>
-                <p className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mb-1.5">Request Body (JSON)</p>
-                <textarea
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  rows={4}
-                  disabled={isRunning}
-                  placeholder={'{\n  \n}'}
-                  className="w-full bg-[#080a10] border border-white/8 rounded-lg px-3 py-2.5 text-xs text-emerald-300 font-mono focus:outline-none focus:border-violet-500/50 resize-y transition-colors disabled:opacity-50"
-                />
-              </div>
-            )}
-
-            {/* Send button */}
-            <button
-              onClick={handleSend}
-              disabled={!selectedPath || isRunning}
-              className="self-start flex items-center gap-2 px-4 py-2 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs rounded-xl font-semibold transition-all shadow-sm shadow-violet-900/40"
+          {finalResponse && (
+            <section
+              aria-label="Final response"
+              className="overflow-hidden rounded-xl border border-line bg-ink-850"
             >
-              {isRunning
-                ? <><Loader2 size={12} className="animate-spin" /> Tracing…</>
-                : <><Play size={12} /> Send &amp; Trace</>
-              }
-            </button>
-          </div>
-        </div>
-
-        {(steps.length > 0 || isRunning) && (
-          <div className="flex flex-col">
-            <div className="flex items-center gap-2 mb-3">
-              <div className="w-1 h-4 rounded-full bg-gradient-to-b from-violet-500 to-purple-700" />
-              <h3 className="text-xs font-semibold text-white uppercase tracking-wide">Execution Flow</h3>
-              <span className="text-[10px] text-slate-600 font-mono">{steps.length} step{steps.length !== 1 ? 's' : ''}</span>
-              {isRunning && <Loader2 size={11} className="text-violet-400 animate-spin ml-1" />}
-            </div>
-
-            {/* Step search */}
-            {steps.length > 1 && (
-              <div className="flex items-center gap-2 bg-[#13151f] border border-white/8 rounded-xl px-3 py-2 mb-4 focus-within:border-violet-500/40 transition-colors">
-                <Search size={12} className="text-slate-600 shrink-0" />
-                <input
-                  value={stepSearch}
-                  onChange={(e) => setStepSearch(e.target.value)}
-                  placeholder="Search steps by class, method, or layer…"
-                  className="bg-transparent text-slate-200 text-xs flex-1 outline-none placeholder-slate-600"
-                />
-                {stepSearch && (
-                  <button onClick={() => setStepSearch('')} className="text-slate-600 hover:text-white text-xs leading-none">×</button>
-                )}
-                {stepSearch && (
-                  <span className="text-[10px] text-slate-600 shrink-0">
-                    {visibleSteps.length}/{steps.length}
+              <div className="flex flex-wrap items-center gap-3 border-b border-line bg-ink-900 px-4 py-3">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm font-bold ${
+                    finalResponse.ok
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                      : 'border-red-500/40 bg-red-500/10 text-red-200'
+                  }`}
+                >
+                  {finalResponse.ok ? (
+                    <CheckCircle2 size={15} aria-hidden="true" />
+                  ) : (
+                    <XCircle size={15} aria-hidden="true" />
+                  )}
+                  HTTP {httpStatusLabel(finalResponse.httpStatus)}
+                </span>
+                <span className="font-mono text-xs text-slate-400">
+                  {finalResponse.totalMs}ms total · {finalResponse.stepCount} method
+                  {finalResponse.stepCount === 1 ? '' : 's'} traced
+                </span>
+                {!finalResponse.ok && (
+                  <span className="text-sm text-slate-300">
+                    The endpoint answered with an error status — body below.
                   </span>
                 )}
+                <span className="ml-auto inline-flex flex-wrap items-center gap-2">
+                  {lastTraceId && (
+                    <SecondaryButton onClick={viewDistributedTrace}>
+                      <Network size={14} aria-hidden="true" />
+                      View distributed trace
+                    </SecondaryButton>
+                  )}
+                  <CopyButton text={finalResponse.responseBody ?? ''} label="Copy response" />
+                </span>
               </div>
-            )}
-
-            <div className="flex flex-col items-stretch">
-              {visibleSteps.map((step, i, arr) => (
-                <FlowStepCard key={`${step.traceId}-${step.stepIndex}`} step={step} isLast={i === arr.length - 1 && !isRunning} />
-              ))}
-
-              {stepSearch && visibleSteps.length === 0 && (
-                <div className="flex flex-col items-center py-8 text-center">
-                  <Search size={20} className="text-slate-700 mb-2" />
-                  <p className="text-slate-500 text-xs">No steps match &ldquo;{stepSearch}&rdquo;</p>
-                </div>
-              )}
-
-              {/* Live pulse while running after last card */}
-              {isRunning && (
-                <div className="flex flex-col items-center py-2">
-                  <div className="w-px h-5 border-l-2 border-dashed border-violet-500/30" />
-                  <div className="w-2 h-2 rounded-full bg-violet-500 animate-pulse" />
-                </div>
-              )}
-            </div>
+              <pre className="scrollbar-thin max-h-[60vh] overflow-auto bg-ink-950 px-4 py-3 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-slate-200">
+                {finalResponse.responseBody || '(empty response body)'}
+              </pre>
+            </section>
+          )}
           </div>
-        )}
 
-        {status === 'error' && (
-          <div className="rounded-xl border border-red-500/30 bg-[#1a0d0d] p-4 flex items-start gap-3">
-            <AlertCircle size={16} className="text-red-400 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-sm font-semibold text-red-300">Execution failed</p>
-              <p className="text-xs text-red-400/80 mt-1">{errorMessage}</p>
-            </div>
-          </div>
-        )}
-
-        {finalResponse && (
-          <div className="rounded-xl border border-white/8 bg-[#13151f] overflow-hidden">
-            <div className="flex items-center gap-3 px-4 py-3 border-b border-white/6 bg-[#0f1117]">
-              <span className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${statusBadge.cls}`}>
-                {statusBadge.icon}
-                HTTP {finalResponse.httpStatus}
-              </span>
-              <span className="text-[10px] text-slate-600 font-mono">{finalResponse.totalMs}ms total · {finalResponse.stepCount} method{finalResponse.stepCount !== 1 ? 's' : ''} traced</span>
-              <div className="ml-auto">
-                <CopyBtn text={finalResponse.responseBody} />
-              </div>
-            </div>
-            <pre className="bg-[#080a10] px-4 py-3 text-[11px] font-mono text-slate-300 overflow-x-auto whitespace-pre-wrap max-h-[60vh] overflow-y-auto leading-relaxed">
-              {finalResponse.responseBody || '(empty body)'}
-            </pre>
-          </div>
-        )}
+          {mode === 'distributed' && (
+            <DistributedTrace
+              initialTraceId={distributedTrace.traceId}
+              nonce={distributedTrace.nonce}
+            />
+          )}
+        </div>
       </div>
     </div>
   )

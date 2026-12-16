@@ -2,6 +2,7 @@ package com.apiscope.core.chat;
 
 import com.apiscope.core.model.ChatRequest;
 import com.apiscope.core.model.ChatResponse;
+import com.apiscope.core.model.ChatStreamEvent;
 import reactor.core.publisher.Flux;
 
 /**
@@ -16,4 +17,13 @@ public interface ChatPort {
 
     /** Streams the LLM answer token-by-token (reactive). */
     Flux<String> streamAnswer(ChatRequest request);
+
+    /**
+     * Streams answer events: a {@code sources} event first, then tokens.
+     * The default wraps {@link #streamAnswer} so existing custom
+     * implementations keep working (without sources).
+     */
+    default Flux<ChatStreamEvent> streamEvents(ChatRequest request) {
+        return streamAnswer(request).map(ChatStreamEvent::token);
+    }
 }

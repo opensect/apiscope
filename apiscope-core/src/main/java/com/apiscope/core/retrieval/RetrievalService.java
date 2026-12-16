@@ -1,0 +1,236 @@
+package com.apiscope.core.retrieval;
+
+import com.apiscope.core.config.ApiScopeProperties;
+import com.apiscope.core.port.VectorStorePort;
+import com.apiscope.core.scanner.ApiEndpointMetadata;
+import com.apiscope.core.scanner.EndpointRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Hybrid retrieval for chat: BM25 keyword scoring over scanned metadata +
+ * vector similarity, fused with reciprocal rank fusion, then a transparent
+ * rule-based rerank (metadata signals, exact param/field names, document
+ * completeness). Candidates below {@code apiscope.retrieval.min-score} are
+ * dropped, duplicates of the same method+path collapse to one, and the
+ * best {@code apiscope.top-k} endpoints become LLM context + sources.
+ *
+ * <p>Works with no vector store at all (keyword-only) and with no scanned
+ * endpoints (vector-only), and never throws into the chat path.</p>
+ */
+@Service
+public class RetrievalService {
+
+    private static final Logger log = LoggerFactory.getLogger(RetrievalService.class);
+    private static final Pattern DOC_IDENTITY =
+            Pattern.compile("Endpoint\\s*:\\s*\\[(\\w+)]\\s*(\\S+)");
+    private static final double UNKNOWN_VECTOR_RELEVANCE = 0.6;
+
+    private final EndpointRepository endpointRepository;
+    private final ObjectProvider<VectorStorePort> vectorStoreProvider;
+    private final ApiScopeProperties properties;
+    private final KeywordScorer keywordScorer;
+    private final QuerySignalExtractor signalExtractor;
+
+    @Autowired
+    public RetrievalService(EndpointRepository endpointRepository,
+                            ObjectProvider<VectorStorePort> vectorStoreProvider,
+                            ApiScopeProperties properties,
+                            KeywordScorer keywordScorer,
+                            QuerySignalExtractor signalExtractor) {
+        this.endpointRepository = endpointRepository;
+        this.vectorStoreProvider = vectorStoreProvider;
+        this.properties = properties;
+        this.keywordScorer = keywordScorer;
+        this.signalExtractor = signalExtractor;
+    }
+
+    /** Convenience for tests/manual wiring with default components. */
+    public RetrievalService(EndpointRepository endpointRepository,
+                            ObjectProvider<VectorStorePort> vectorStoreProvider,
+                            ApiScopeProperties properties) {
+        this(endpointRepository, vectorStoreProvider, properties,
+                new KeywordScorer(), new QuerySignalExtractor());
+    }
+
+    /** Best endpoints for the (already expanded) query, best first. */
+    public List<RetrievedEndpoint> retrieve(String query) {
+        int pool = properties.retrieval().candidatePoolSize();
+        List<ApiEndpointMetadata> endpoints = endpointRepository.getScannedEndpoints();
+        Map<String, Candidate> candidates = new LinkedHashMap<>();
+
+        Map<ApiEndpointMetadata, Double> keywordScores =
+                keywordScorer.score(query, endpoints);
+        List<String> keywordRanking = new ArrayList<>();
+        keywordScores.entrySet().stream().limit(pool).forEach(entry -> {
+            ApiEndpointMetadata endpoint = entry.getKey();
+            String key = key(endpoint.httpMethod(), endpoint.path());
+            keywordRanking.add(key);
+            Candidate candidate = candidates.computeIfAbsent(key,
+                    k -> new Candidate(endpoint, endpoint.toLlmReadableText()));
+            // Saturating normalization: a weak absolute BM25 score stays
+            // weak instead of becoming 1.0 just for being the best match.
+            candidate.keywordRelevance = entry.getValue() / (entry.getValue() + 3.0);
+        });
+
+        List<String> vectorRanking = vectorCandidates(query, pool, endpoints, candidates);
+
+        Map<String, Double> fused = RankFusion.fuse(
+                List.of(keywordRanking, vectorRanking));
+        QuerySignalExtractor.Signals signals = signalExtractor.extract(query, endpoints);
+
+        List<RetrievedEndpoint> ranked = new ArrayList<>();
+        candidates.forEach((key, candidate) -> {
+            double score = rerank(query, candidate, fused.getOrDefault(key, 0.0), signals);
+            if (score >= properties.retrieval().minScore()) {
+                ranked.add(new RetrievedEndpoint(candidate.method(), candidate.path(),
+                        candidate.text, score));
+            }
+        });
+        ranked.sort((a, b) -> Double.compare(b.score(), a.score()));
+        List<RetrievedEndpoint> result = dedupe(ranked).stream()
+                .limit(properties.topK())
+                .toList();
+        log.debug("[APIScope] Retrieval: {} candidates, {} kept for query ({} chars)",
+                candidates.size(), result.size(), query == null ? 0 : query.length());
+        return result;
+    }
+
+    /** Vector half: maps documents back to scanned endpoints by metadata. */
+    private List<String> vectorCandidates(String query, int pool,
+                                          List<ApiEndpointMetadata> endpoints,
+                                          Map<String, Candidate> candidates) {
+        List<String> ranking = new ArrayList<>();
+        VectorStorePort vectorStore = vectorStoreProvider.getIfAvailable();
+        if (vectorStore == null) return ranking;
+        List<VectorStorePort.RetrievedDocument> documents;
+        try {
+            documents = vectorStore.findRelevantDocuments(query, pool);
+        } catch (RuntimeException ex) {
+            log.warn("[APIScope] Vector search failed, keyword-only retrieval: {}",
+                    ex.getClass().getSimpleName());
+            return ranking;
+        }
+        Map<String, ApiEndpointMetadata> byKey = new LinkedHashMap<>();
+        endpoints.forEach(e -> byKey.put(key(e.httpMethod(), e.path()), e));
+        for (VectorStorePort.RetrievedDocument document : documents) {
+            String[] identity = identityOf(document);
+            if (identity == null) continue;
+            String key = key(identity[0], identity[1]);
+            if (!ranking.contains(key)) ranking.add(key);
+            Candidate candidate = candidates.computeIfAbsent(key,
+                    k -> new Candidate(byKey.get(key), document.text()));
+            candidate.vectorRelevance = document.score() != null
+                    ? clamp(document.score()) : UNKNOWN_VECTOR_RELEVANCE;
+            if (candidate.endpoint == null) {
+                candidate.methodOverride = identity[0];
+                candidate.pathOverride = identity[1];
+            }
+        }
+        return ranking;
+    }
+
+    /** Method/path from document metadata, falling back to the document text. */
+    private String[] identityOf(VectorStorePort.RetrievedDocument document) {
+        Object method = document.metadata().get("httpMethod");
+        Object path = document.metadata().get("path");
+        if (method != null && path != null) {
+            return new String[]{method.toString(), path.toString()};
+        }
+        Matcher matcher = DOC_IDENTITY.matcher(document.text() == null ? "" : document.text());
+        return matcher.find() ? new String[]{matcher.group(1), matcher.group(2)} : null;
+    }
+
+    /**
+     * Final score: fused rank + strongest relevance signal, plus metadata
+     * boosts (exact path fragment, method/controller match, exact
+     * param/field name in the question, complete documentation).
+     */
+    private double rerank(String query, Candidate candidate, double fusedScore,
+                          QuerySignalExtractor.Signals signals) {
+        double relevance = Math.max(candidate.keywordRelevance, candidate.vectorRelevance);
+        // Multiplicative: a top rank with near-zero relevance (weak
+        // similarity, weak keyword match) must fall below min-score.
+        double score = fusedScore * relevance;
+        ApiEndpointMetadata endpoint = candidate.endpoint;
+        if (signals.pathFragment() != null && candidate.path() != null
+                && candidate.path().startsWith(signals.pathFragment())) {
+            score += 0.35;
+        }
+        if (signals.method() != null) {
+            score += signals.method().equalsIgnoreCase(candidate.method()) ? 0.15 : -0.10;
+        }
+        if (endpoint != null) {
+            if (signals.controllerNames().contains(endpoint.controllerName())) score += 0.15;
+            if (exactNameHit(query, endpoint)) score += 0.20;
+            if (!endpoint.requestBodyFields().isEmpty()
+                    || endpoint.requestBodyType() == null) {
+                score += 0.03; // documentation completeness
+            }
+        }
+        return clamp(score);
+    }
+
+    /** A param/field name appearing verbatim in the question. */
+    private boolean exactNameHit(String query, ApiEndpointMetadata endpoint) {
+        String lower = query.toLowerCase(Locale.ROOT);
+        List<String> names = new ArrayList<>();
+        names.addAll(endpoint.pathParams());
+        names.addAll(endpoint.requiredQueryParams());
+        names.addAll(endpoint.optionalQueryParams());
+        endpoint.requestBodyFields().forEach(field -> names.add(field.name()));
+        return names.stream()
+                .filter(name -> name.length() >= 3)
+                .anyMatch(name -> lower.contains(name.toLowerCase(Locale.ROOT)));
+    }
+
+    /** One slot per method+path, keeping the best-scoring duplicate. */
+    private List<RetrievedEndpoint> dedupe(List<RetrievedEndpoint> ranked) {
+        Map<String, RetrievedEndpoint> best = new LinkedHashMap<>();
+        for (RetrievedEndpoint endpoint : ranked) {
+            best.putIfAbsent(key(endpoint.method(), endpoint.path()), endpoint);
+        }
+        return List.copyOf(best.values());
+    }
+
+    private String key(String method, String path) {
+        return (method == null ? "" : method.toUpperCase(Locale.ROOT)) + " " + path;
+    }
+
+    private double clamp(double value) {
+        return Math.max(0.0, Math.min(1.0, value));
+    }
+
+    private static final class Candidate {
+        private final ApiEndpointMetadata endpoint;
+        private final String text;
+        private double keywordRelevance;
+        private double vectorRelevance;
+        private String methodOverride;
+        private String pathOverride;
+
+        private Candidate(ApiEndpointMetadata endpoint, String text) {
+            this.endpoint = endpoint;
+            this.text = text;
+        }
+
+        private String method() {
+            return endpoint != null ? endpoint.httpMethod() : methodOverride;
+        }
+
+        private String path() {
+            return endpoint != null ? endpoint.path() : pathOverride;
+        }
+    }
+}

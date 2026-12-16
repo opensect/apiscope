@@ -29,6 +29,15 @@ public class Product {
     /** ACTIVE | DRAFT | DEACTIVATED */
     private String status;
 
+    /**
+     * Optimistic-locking version. Schema is Hibernate-generated (create-drop),
+     * and seed rows in data.sql set this to 0, so no migration is needed.
+     * Bulk update queries in ProductCatalogDao increment it explicitly.
+     */
+    @Version
+    @Column(nullable = false, columnDefinition = "bigint default 0")
+    private Long version;
+
     // ── Getters & Setters ────────────────────────────────────────────────────
 
     public Long getId()                       { return id; }
@@ -57,4 +66,7 @@ public class Product {
 
     public String getStatus()                { return status; }
     public void setStatus(String status)     { this.status = status; }
+
+    public Long getVersion()                 { return version; }
+    public void setVersion(Long version)     { this.version = version; }
 }

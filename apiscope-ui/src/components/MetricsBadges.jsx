@@ -1,56 +1,68 @@
-import { Zap, CheckCircle, BarChart3 } from 'lucide-react'
+import { BarChart3, CheckCircle2, Zap } from 'lucide-react'
 import { useEndpointMetrics } from '../hooks/useEndpointMetrics'
 
+/**
+ * Live metrics for one endpoint (avg response time + success rate).
+ * Loading shows a skeleton; every failure — actuator absent (404), no
+ * traffic yet, network error — resolves to the text "Metrics not
+ * available" instead of spinning forever.
+ */
 export default function MetricsBadges({ path, method }) {
-  const { avgResponseMs, successRate, available, ready } = useEndpointMetrics(path, method)
+  const { avgResponseMs, successRate, totalRequests, available, ready } =
+    useEndpointMetrics(path, method)
 
-  // Still loading first result
   if (!ready) {
     return (
-      <div className="flex items-center gap-1.5 shrink-0">
-        <span className="w-14 h-4 rounded-md bg-white/5 animate-pulse" />
-        <span className="w-14 h-4 rounded-md bg-white/5 animate-pulse" />
-      </div>
+      <span className="inline-flex shrink-0 items-center gap-1.5" role="status" aria-label="Loading metrics">
+        <span className="h-5 w-16 animate-pulse rounded-md bg-white/10" aria-hidden="true" />
+        <span className="h-5 w-16 animate-pulse rounded-md bg-white/10" aria-hidden="true" />
+      </span>
     )
   }
 
-  // Actuator not present or endpoint has never been called — show hint
-  if (!available) {
+  if (!available || avgResponseMs == null || successRate == null) {
     return (
-      <div className="flex items-center gap-1 shrink-0" title="No metrics yet — hit this endpoint to see live stats (requires spring-boot-starter-actuator)">
-        <BarChart3 size={11} className="text-slate-600" />
-        <span className="text-[10px] text-slate-600 font-mono">No metrics</span>
-      </div>
+      <span
+        className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-slate-400"
+        title="No metrics for this endpoint yet. Metrics need spring-boot-starter-actuator and at least one request to the endpoint — try “Warm Up Metrics” above."
+      >
+        <BarChart3 size={13} aria-hidden="true" />
+        Metrics not available
+      </span>
     )
   }
 
-  const responseColor =
-    avgResponseMs < 30  ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' :
-    avgResponseMs < 100 ? 'text-amber-400   bg-amber-500/10   border-amber-500/20'   :
-                          'text-red-400     bg-red-500/10     border-red-500/20'
-
-  const rateColor =
-    successRate >= 99   ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' :
-    successRate >= 95   ? 'text-amber-400   bg-amber-500/10   border-amber-500/20'   :
-                          'text-red-400     bg-red-500/10     border-red-500/20'
+  const responseTone =
+    avgResponseMs < 30
+      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+      : avgResponseMs < 100
+        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+        : 'border-red-500/40 bg-red-500/10 text-red-200'
+  const rateTone =
+    successRate >= 99
+      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+      : successRate >= 95
+        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+        : 'border-red-500/40 bg-red-500/10 text-red-200'
+  const requestsNote =
+    totalRequests == null ? '' : ` across ${totalRequests} request${totalRequests === 1 ? '' : 's'}`
 
   return (
-    <div className="flex items-center gap-1.5 shrink-0">
+    <span className="inline-flex shrink-0 flex-wrap items-center gap-1.5">
       <span
-        title={`Avg response time (Micrometer • last ${Math.round(avgResponseMs)}ms)`}
-        className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-semibold font-mono transition-colors ${responseColor}`}
+        title={`Average response time${requestsNote} (Micrometer)`}
+        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${responseTone}`}
       >
-        <Zap size={9} />
-        {avgResponseMs}ms
+        <Zap size={12} aria-hidden="true" />
+        {Math.round(avgResponseMs)}ms avg
       </span>
-
       <span
-        title={`Success rate from Micrometer http.server.requests`}
-        className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-semibold font-mono transition-colors ${rateColor}`}
+        title={`Success rate${requestsNote} (Micrometer http.server.requests)`}
+        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${rateTone}`}
       >
-        <CheckCircle size={9} />
-        {successRate}%
+        <CheckCircle2 size={12} aria-hidden="true" />
+        {successRate}% success
       </span>
-    </div>
+    </span>
   )
 }

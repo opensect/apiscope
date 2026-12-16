@@ -1,14 +1,17 @@
 /**
- * Tailwind CSS colour tokens for each HTTP method badge.
- * Centralised here so every component uses the same palette.
+ * Tailwind colour tokens for HTTP method badges — one palette everywhere.
+ * The 700 shades keep white badge text readable (contrast) on dark surfaces.
  */
 export const METHOD_COLORS = {
-  GET:    { bg: 'bg-emerald-600', text: 'text-white', border: 'border-emerald-500', light: 'bg-emerald-900/20 border-emerald-700/40' },
-  POST:   { bg: 'bg-blue-600',   text: 'text-white', border: 'border-blue-500',   light: 'bg-blue-900/20 border-blue-700/40' },
-  PUT:    { bg: 'bg-amber-600',  text: 'text-white', border: 'border-amber-500',  light: 'bg-amber-900/20 border-amber-700/40' },
-  PATCH:  { bg: 'bg-orange-600', text: 'text-white', border: 'border-orange-500', light: 'bg-orange-900/20 border-orange-700/40' },
-  DELETE: { bg: 'bg-red-600',    text: 'text-white', border: 'border-red-500',    light: 'bg-red-900/20 border-red-700/40' },
+  GET: { bg: 'bg-emerald-700', text: 'text-white' },
+  POST: { bg: 'bg-blue-700', text: 'text-white' },
+  PUT: { bg: 'bg-amber-700', text: 'text-white' },
+  PATCH: { bg: 'bg-orange-700', text: 'text-white' },
+  DELETE: { bg: 'bg-red-700', text: 'text-white' },
+  HEAD: { bg: 'bg-slate-600', text: 'text-white' },
+  OPTIONS: { bg: 'bg-slate-600', text: 'text-white' },
 }
 
-/** Returns the colour token for {@code method}, defaulting to GET colours. */
-export const methodColor = (m) => METHOD_COLORS[m?.toUpperCase()] ?? METHOD_COLORS.GET
+/** Colour token for a method, defaulting to a neutral slate. */
+export const methodColor = (method) =>
+  METHOD_COLORS[method?.toUpperCase()] ?? { bg: 'bg-slate-600', text: 'text-white' }

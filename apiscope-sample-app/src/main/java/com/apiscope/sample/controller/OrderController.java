@@ -50,30 +50,77 @@ public class OrderController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
 
+        if (page < 0 || size < 1) {
+            return badRequest("page must be >= 0 and size must be >= 1");
+        }
         List<SalesOrder> orders = salesOrderDao.findByCustomerId(customerId);
-        List<Map<String, Object>> filtered = orders.stream()
-                .filter(o -> status == null || o.getStatus().equalsIgnoreCase(status))
+        // Count all matches before paging, so total is not just the page size.
+        List<SalesOrder> matching = orders.stream()
+                .filter(o -> status == null
+                        || (o.getStatus() != null && o.getStatus().equalsIgnoreCase(status)))
+                .collect(Collectors.toList());
+        List<Map<String, Object>> filtered = matching.stream()
                 .skip((long) page * size)
                 .limit(size)
                 .map(this::toMap)
                 .collect(Collectors.toList());
 
-        return ResponseEntity.ok(Map.of("customerId", customerId, "orders", filtered, "total", filtered.size()));
+        return ResponseEntity.ok(Map.of("customerId", customerId, "orders", filtered, "total", matching.size()));
     }
 
+    /**
+     * Cancel an order. Only CONFIRMED (not yet shipped) orders can be
+     * cancelled; the state check is part of the atomic UPDATE, so concurrent
+     * or repeated cancels cannot initiate a second refund. Repeating a
+     * cancel on an already-cancelled order is idempotent (200,
+     * refundInitiated=false); SHIPPED/DELIVERED orders return 409.
+     */
     @PostMapping("/{orderId}/cancel")
     public ResponseEntity<Map<String, Object>> cancelOrder(
             @PathVariable String orderId,
-            @RequestBody Map<String, Object> request) {
-        return salesOrderDao.findByOrderRef(orderId).map(o -> {
-            o.setStatus("CANCELLED");
-            salesOrderDao.save(o);
-            Map<String, Object> body = new java.util.HashMap<>();
-            body.put("orderId", orderId);
-            body.put("status", "CANCELLED");
-            body.put("refundInitiated", true);
-            return ResponseEntity.<Map<String, Object>>ok(body);
-        }).orElse(ResponseEntity.notFound().build());
+            @RequestBody(required = false) Map<String, Object> request) {
+        java.util.Optional<SalesOrder> existing = salesOrderDao.findByOrderRef(orderId);
+        if (existing.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        String status = existing.get().getStatus();
+        if ("CANCELLED".equals(status)) {
+            return ResponseEntity.ok(cancelBody(orderId, "CANCELLED", false));
+        }
+        if (!"CONFIRMED".equals(status)) {
+            return cancelConflict(orderId, status);
+        }
+        int updated = salesOrderDao.cancelOrder(orderId);
+        if (updated == 0) {
+            // Lost a race with another cancel/update — report the current state.
+            String current = salesOrderDao.findByOrderRef(orderId)
+                    .map(SalesOrder::getStatus).orElse(null);
+            if ("CANCELLED".equals(current)) {
+                return ResponseEntity.ok(cancelBody(orderId, "CANCELLED", false));
+            }
+            return cancelConflict(orderId, current);
+        }
+        return ResponseEntity.ok(cancelBody(orderId, "CANCELLED", true));
+    }
+
+    private Map<String, Object> cancelBody(String orderId, String status, boolean refundInitiated) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("orderId", orderId);
+        body.put("status", status);
+        body.put("refundInitiated", refundInitiated);
+        return body;
+    }
+
+    private ResponseEntity<Map<String, Object>> cancelConflict(String orderId, String status) {
+        Map<String, Object> body = cancelBody(orderId, status, false);
+        body.put("error", "Only CONFIRMED orders can be cancelled; order is " + status);
+        return ResponseEntity.status(409).body(body);
+    }
+
+    private ResponseEntity<Map<String, Object>> badRequest(String message) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("error", message);
+        return ResponseEntity.badRequest().body(body);
     }
 
     @PutMapping("/{orderId}/shipping-address")

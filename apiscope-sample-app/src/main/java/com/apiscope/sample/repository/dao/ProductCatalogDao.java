@@ -5,7 +5,9 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
@@ -38,26 +40,82 @@ public interface ProductCatalogDao extends JpaRepository<Product, Long> {
     List<Product> findByWarehouseId(String warehouseId);
 
     /**
-     * Atomically decrement stock only when sufficient quantity is available.
-     * Returns the number of rows updated (1 = success, 0 = insufficient stock).
+     * Atomically decrement stock only for an ACTIVE (purchasable) product with
+     * sufficient quantity, and only for a positive quantity. Increments the
+     * optimistic-locking version so a stale entity save cannot overwrite the
+     * reservation. Returns rows updated (1 = success, 0 = not purchasable,
+     * insufficient stock, or non-positive quantity).
      */
-    @Modifying
-    @Query("UPDATE Product p SET p.stockQuantity = p.stockQuantity - :qty " +
-           "WHERE p.sku = :sku AND p.stockQuantity >= :qty")
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE Product p SET p.stockQuantity = p.stockQuantity - :qty, p.version = p.version + 1 " +
+           "WHERE p.sku = :sku AND p.status = 'ACTIVE' AND :qty > 0 AND p.stockQuantity >= :qty")
     int decrementStock(@Param("sku") String sku, @Param("qty") int qty);
 
     /**
-     * Native query: products ranked by total units sold across all non-cancelled orders.
+     * Atomically adjust stock by {@code delta} (may be negative), clamped at
+     * zero. Returns rows updated (0 = unknown SKU).
+     */
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE Product p SET p.stockQuantity = " +
+           "CASE WHEN COALESCE(p.stockQuantity, 0) + :delta < 0 THEN 0 " +
+           "ELSE COALESCE(p.stockQuantity, 0) + :delta END, p.version = p.version + 1 " +
+           "WHERE p.sku = :sku")
+    int adjustStockBySku(@Param("sku") String sku, @Param("delta") int delta);
+
+    /**
+     * Atomically update the editable product fields; a {@code null} parameter
+     * leaves that field unchanged. Returns rows updated (0 = unknown id).
+     */
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE Product p SET p.name = COALESCE(:name, p.name), " +
+           "p.price = COALESCE(:price, p.price), " +
+           "p.category = COALESCE(:category, p.category), p.version = p.version + 1 " +
+           "WHERE p.id = :id")
+    int updateProductFields(@Param("id") Long id, @Param("name") String name,
+                            @Param("price") Double price, @Param("category") String category);
+
+    /** Atomically set the stock quantity. Returns rows updated (0 = unknown id). */
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE Product p SET p.stockQuantity = :qty, p.version = p.version + 1 WHERE p.id = :id")
+    int updateStockQuantity(@Param("id") Long id, @Param("qty") int qty);
+
+    /** Atomically set the price. Returns rows updated (0 = unknown id). */
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE Product p SET p.price = :price, p.version = p.version + 1 WHERE p.id = :id")
+    int updatePrice(@Param("id") Long id, @Param("price") double price);
+
+    /** Atomically set the lifecycle status. Returns rows updated (0 = unknown id). */
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE Product p SET p.status = :status, p.version = p.version + 1 WHERE p.id = :id")
+    int updateStatus(@Param("id") Long id, @Param("status") String status);
+
+    /**
+     * Native query: ACTIVE products ranked by total units sold in non-cancelled
+     * orders created between {@code from} and {@code to} (inclusive).
+     * The category filter (empty string = all categories, case-insensitive)
+     * and the date range are applied in SQL before {@code LIMIT}, so the
+     * result really is the top sellers within the requested category/period.
      * Returns rows of [sku, name, category, total_sold].
      */
     @Query(value = """
             SELECT p.sku, p.name, p.category, COALESCE(SUM(o.quantity), 0) AS total_sold
             FROM product p
             LEFT JOIN sales_order o ON p.id = o.product_id AND o.status != 'CANCELLED'
+                AND o.created_date BETWEEN :from AND :to
             WHERE p.status = 'ACTIVE'
+              AND (:category = '' OR LOWER(p.category) = LOWER(:category))
             GROUP BY p.id, p.sku, p.name, p.category
             ORDER BY total_sold DESC
             LIMIT :limit
             """, nativeQuery = true)
-    List<Object[]> findTopSellingProducts(@Param("limit") int limit);
+    List<Object[]> findTopSellingProducts(@Param("category") String category,
+                                          @Param("from") LocalDate from,
+                                          @Param("to") LocalDate to,
+                                          @Param("limit") int limit);
 }

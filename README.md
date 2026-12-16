@@ -12,6 +12,7 @@
 - [Accessing the Agent](#accessing-the-agent)
 - [API Endpoints](#api-endpoints)
 - [What's New](#whats-new)
+- [LLM Providers](#llm-providers)
 - [Configuration Reference](#configuration-reference)
 - [Known Issues & Fixes](#known-issues--fixes)
 
@@ -33,12 +34,12 @@
 ## Project Structure
 
 ```
-agentic-docs/
-├── agentic-docs-core/                 # Core RAG scanning & chat logic
-├── agentic-docs-spring-boot-starter/  # Auto-configuration & bundled UI
-├── agentic-docs-sample-app/           # Runnable demo application
-├── agentic-docs-ui/                   # React frontend source (Vite)
-└── docs/                              # Architecture & engineering docs
+APIScope/
+├── apiscope-core/                 # Core RAG scanning, chat logic & status endpoint
+├── apiscope-flow/                 # Flow Tracer (execution tracing)
+├── apiscope-spring-boot-starter/  # Auto-configuration, LLM providers & bundled UI
+├── apiscope-sample-app/           # Runnable demo application
+└── apiscope-ui/                   # React frontend source (Vite)
 ```
 
 ---
@@ -49,7 +50,7 @@ agentic-docs/
 
 ```bash
 git clone https://github.com/tharun423/APIScope.git
-cd Agentic-Docs
+cd APIScope
 ```
 
 ### 2. Build the Project
@@ -81,7 +82,7 @@ ollama serve
 
 **Step 4:** Run the sample app:
 ```bash
-cd agentic-docs-sample-app
+cd apiscope-sample-app
 mvn spring-boot:run
 ```
 
@@ -106,7 +107,7 @@ The starter ships with a **pre-built UI** embedded in the JAR — no Node.js nee
 For UI development only:
 
 ```bash
-cd agentic-docs-ui
+cd apiscope-ui
 npm install
 npm run dev
 ```
@@ -124,9 +125,9 @@ npm run build
 
 | URL | Description |
 |-----|-------------|
-| `http://localhost:8080/` | Redirects to the Agentic Docs UI |
-| `http://localhost:8080/agentic-docs` | APIScope UI — AI Chat + API Explorer + Flow Tracer |
-| `http://localhost:8080/agentic-docs/` | Same as above (trailing slash) |
+| `http://localhost:8080/` | Redirects to the APIScope UI |
+| `http://localhost:8080/apiscope` | APIScope UI — AI Chat + API Explorer + Flow Tracer |
+| `http://localhost:8080/apiscope/` | Same as above (trailing slash) |
 | `http://localhost:8080/swagger-ui.html` | Swagger UI for the sample app |
 | `http://localhost:8080/v3/api-docs` | Raw OpenAPI JSON spec |
 
@@ -134,13 +135,54 @@ npm run build
 
 ## API Endpoints
 
-### Agentic Docs REST API
+### APIScope REST API
 
 | Method | URL | Description |
 |--------|-----|-------------|
-| `GET` | `/agentic-docs/api/endpoints` | Returns JSON list of all scanned REST endpoints (includes `pathParams`, `queryParams`, `requestBodyType`, `responseType`) |
-| `POST` | `/agentic-docs/api/chat` | RAG chat — body: `{"question": "..."}`, response: `{"answer": "..."}` |
-| `GET` | `/agentic-docs/api/chat` | Returns a helpful message (endpoint only accepts POST) |
+| `GET` | `/apiscope/api/endpoints` | Returns JSON list of all scanned REST endpoints (includes `pathParams`, `queryParams`, `requestBodyType`, `responseType`) |
+| `GET` | `/apiscope/api/status` | Backend/index/LLM-provider health — index state (`ready`/`indexing`/`failed`/`empty`/`unavailable`), last error, chat & embedding provider/model/key-configured flags |
+| `POST` | `/apiscope/api/chat` | RAG chat — body: `{"question": "...", "history": [{"role": "user", "content": "..."}]}` (history optional), response: `{"answer": "...", "sources": [{"method": "GET", "path": "/api/users"}]}` |
+| `POST` | `/apiscope/api/chat/stream` | Streaming RAG chat (SSE: `sources` JSON array first, then `token`, `done`, `error` events) |
+| `POST` | `/apiscope/api/admin/reindex` | Force a full re-embedding of all endpoints (rate-limited; requires `X-ApiScope-Admin-Token` header when `apiscope.admin-token` is set) |
+| `POST` | `/apiscope/api/testing/execute` | API Testing: run one real request against your own app (loopback-only, see below) |
+| `POST` | `/apiscope/api/testing/mock-data` | API Testing: generate mock input values for an endpoint (LLM only, no fallback; never sends anything) |
+
+### API Testing
+
+The **API Testing** tab lets you pick a scanned endpoint, fill its path/query
+params, headers and JSON body, and send a real request to your own app.
+`POST /apiscope/api/testing/execute` runs it server-side through the same
+guarded path as the Flow Tracer: the target is always this application
+itself (scheme/host/port are pinned, so it cannot be used as an open proxy),
+only loopback callers may use it unless `apiscope.flow.allow-remote-access=true`
+is set, request headers pass an allowlist (`Authorization`, `Content-Type`,
+`Accept`, custom `X-*`; `Cookie`, `Host`, forwarding and admin-token headers
+are stripped), redirects are not followed, and timeouts plus a response-size
+cap apply. A target 4xx/5xx still returns HTTP 200 with the target's code in
+`status`; an unreachable/timed-out target returns 502 with `kind`
+(`connection`/`timeout`). It does **not** require `apiscope.flow.enabled`.
+
+**Generate mock data** (`POST /apiscope/api/testing/mock-data`, body
+`{"httpMethod":"GET","path":"/api/users/{id}"}`) fills the form for you: the
+configured LLM (Ollama/OpenAI/Groq/Gemini or your host model) reads the
+endpoint's params and request-body fields and invents realistic,
+context-aware fake values (consistent names/emails, amounts, dates and IDs;
+nested bodies generated in full). The reply is strictly validated (only
+known fields, type-checked, complete, secret-looking fields always become
+placeholders like `test-password-123`). Success answers
+`{source: "llm", provider, message, values}`.
+
+The LLM is the **only** generator — there is no fallback. Failures fill
+nothing and answer `{error, kind}` in plain English: `503`
+`llm-not-configured` when no LLM is configured or its API key is missing
+(the message names what is missing and how to configure it), `502`
+`llm-error` when the LLM call fails, and `502` `llm-invalid` when the
+reply is not complete, valid mock data. Unknown endpoints stay `404` and
+rate limiting stays `429`. Generating mock data never sends the request;
+you review and edit, then click Send. **Regenerate** asks the LLM again
+for fresh values (no caching).
+Scanned endpoints now also carry `requestBodyFields` (field name + type,
+nested for DTOs) in `GET /apiscope/api/endpoints`.
 
 ### Sample App Endpoints (PaymentsController)
 
@@ -178,24 +220,237 @@ The same fields are also injected into the LLM context, so the AI gives more acc
 
 ---
 
+## LLM Providers
+
+APIScope can build its own chat and embedding models for a selected provider,
+or (default) use whatever `ChatClient.Builder` / `EmbeddingModel` beans your
+app already provides.
+
+Set `apiscope.llm.provider` to select a provider explicitly:
+
+| Provider | `apiscope.llm.provider` | API key env var | Default chat model | Default embedding model | Notes |
+|----------|------------------------|-----------------|--------------------|------------------------|-------|
+| Ollama (local) | `ollama` | — (no key) | `llama3.2` | `nomic-embed-text` | Free, offline; requires `ollama serve` + pulled models. Add `spring-ai-starter-model-ollama` to your app. |
+| OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | `text-embedding-3-small` | Add `spring-ai-openai` to your app. |
+| Groq | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` | — | **Groq has no embeddings API** — chat pairs with Ollama embeddings by default (see below). Add `spring-ai-openai` to your app. |
+| Google Gemini | `gemini` | `GEMINI_API_KEY` | `gemini-4-hydrogen` | `gemini-embedding-001` | AI Studio key via Google's OpenAI-compatible endpoint. Add `spring-ai-openai` to your app. |
+| Host-provided (default) | *(unset)* | — | your app's model | your app's model | Original behaviour: APIScope uses your Spring AI beans as-is. |
+
+> **Why the extra dependency?** The provider client libraries
+> (`spring-ai-openai`, `spring-ai-ollama`) are *optional* dependencies of the
+> starter, so Ollama-only or host-model users are not forced to carry cloud
+> SDKs. The trade-off is one extra dependency line when you select a cloud
+> provider. If the library is missing, APIScope logs a warning naming the
+> dependency and reports that side as not configured — your app still starts
+> and the API Explorer still works.
+
+### Examples
+
+Groq chat + Ollama embeddings (default pairing, since Groq has no embeddings):
+
+```properties
+apiscope.llm.provider=groq
+# export GROQ_API_KEY=...   (or apiscope.llm.api-key=...)
+# embedding-provider defaults to ollama for groq; keep ollama serve running
+```
+
+Gemini for both chat and embeddings:
+
+```properties
+apiscope.llm.provider=gemini
+# export GEMINI_API_KEY=...
+```
+
+Mix and match — embedding provider is independent of chat provider:
+
+```properties
+apiscope.llm.provider=groq
+apiscope.llm.embedding-provider=gemini
+# export GROQ_API_KEY=... and GEMINI_API_KEY=...
+```
+
+### Behaviour notes
+
+- **Missing/invalid key or provider** never crashes your app: that side is
+  simply not configured, a warning names the env var to set, and
+  `GET /apiscope/api/status` shows `configured: false` with the selected
+  provider/model and `apiKeyRequired`/`apiKeyConfigured` flags. Keys are
+  never logged or returned by any endpoint.
+- When a provider is explicitly selected, APIScope does **not** silently
+  fall back to host models, and its models are not registered as
+  `ChatModel`/`EmbeddingModel` beans, so your own Spring AI wiring is never
+  hijacked or made ambiguous. A host-defined `LlmPort` or `VectorStore`
+  bean still wins.
+- Changing the embedding provider/model changes the vector space: delete
+  the persisted vector store file (and its `.meta` sidecar) or trigger
+  `POST /apiscope/api/admin/reindex` after switching.
+
+---
+
 ## Configuration Reference
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `spring.profiles.active` | `ollama` | LLM provider (Ollama only) |
-| `agentic.docs.enabled` | `true` | Enable/disable the RAG agent |
-| `spring.ai.ollama.base-url` | `http://localhost:11434` | Ollama server URL |
-| `spring.ai.ollama.chat.options.model` | `llama3.2` | Ollama chat model |
-| `spring.ai.ollama.embedding.options.model` | `nomic-embed-text` | Ollama embedding model |
+| `apiscope.enabled` | `true` | Enable/disable APIScope |
+| `apiscope.top-k` | `5` | Documents retrieved per chat question (1–50) |
+| `apiscope.vector-store-path` | `./apiscope-vector-store.json` | Persisted vector store file (plus `.meta` sidecar) |
+| `apiscope.admin-token` | *(unset)* | When set, `POST /apiscope/api/admin/reindex` requires a matching `X-ApiScope-Admin-Token` header |
+| `apiscope.rate-limit.enabled` | `true` | Per-IP rate limiting on chat/reindex endpoints |
+| `apiscope.rate-limit.requests-per-minute` | `20` | Rate limit budget per IP |
+| `apiscope.rate-limit.trusted-proxies` | *(empty)* | Exact proxy IPs whose `X-Forwarded-For` may be trusted; empty = never trust it |
+| `apiscope.cors.allowed-origins` | *(empty = same-origin only)* | Explicit CORS allowlist for `/apiscope/api/**`; set e.g. `http://localhost:5173` only when running the UI dev server separately. Never a wildcard, never with credentials |
+| `apiscope.llm.provider` | *(unset = host beans)* | Chat provider: `ollama`, `openai`, `groq` or `gemini` |
+| `apiscope.llm.embedding-provider` | chat provider (Groq → `ollama`) | Embedding provider: `ollama`, `openai` or `gemini` (Groq has no embeddings) |
+| `apiscope.llm.api-key` | env var per provider | Chat API key (`GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY`) |
+| `apiscope.llm.embedding-api-key` | embedding env var, then `api-key` if same provider | Embedding API key |
+| `apiscope.llm.chat-model` | per provider (see table) | Chat model override |
+| `apiscope.llm.embedding-model` | per provider (see table) | Embedding model override |
+| `apiscope.llm.base-url` | per provider | Chat endpoint base URL override |
+| `apiscope.llm.embedding-base-url` | `base-url` if same provider, else per provider | Embedding endpoint base URL override |
+| `apiscope.flow.enabled` | `false` | Enable the Flow Tracer |
+| `apiscope.tracing.enabled` | `false` | Enable distributed tracing (W3C trace context, spans, peer collection) |
+| `apiscope.tracing.service-name` | `spring.application.name` | Service name shown on spans |
+| `apiscope.tracing.peers` | *(empty)* | Peer APIScope base URLs, optionally labelled (`billing=http://billing:8080`), comma-separated |
+| `apiscope.tracing.peer-token` | *(unset)* | Shared token required for peer span fetch (`X-ApiScope-Peer-Token`) |
+| `apiscope.tracing.sampling-ratio` | `1.0` | Fraction of locally started traces sampled (deterministic per trace ID) |
+| `apiscope.tracing.max-spans` | `10000` | In-memory span retention cap (oldest evicted) |
+| `apiscope.tracing.peer-timeout-seconds` | `2` | Per-peer span fetch timeout |
+| `apiscope.flow.allow-remote-access` | `false` | Allow non-loopback callers for Flow Tracer + API Testing execute. Only enable behind your own authentication |
+| `apiscope.retrieval.candidate-pool-size` | `20` | Hybrid-search candidates gathered before reranking |
+| `apiscope.retrieval.min-score` | `0.15` | Minimum reranked score (0–1); below it chat answers "not found in the scanned APIs" |
+| `apiscope.testing.connect-timeout-seconds` | `5` | API Testing execute connect timeout |
+| `apiscope.testing.read-timeout-seconds` | `30` | API Testing execute read timeout |
+| `apiscope.testing.max-request-body-chars` | `100000` | API Testing execute request-body cap |
+| `apiscope.testing.max-response-kb` | `256` | API Testing execute response-body cap |
+| `apiscope.flow.connect-timeout-seconds` | `5` | Flow Tracer connect timeout |
+| `apiscope.flow.read-timeout-seconds` | `45` | Flow Tracer read timeout |
+| `spring.ai.ollama.base-url` | `http://localhost:11434` | Ollama server URL (host-provided Ollama only; ignored when `apiscope.llm.provider` is set) |
+| `spring.ai.ollama.chat.options.model` | `llama3.2` | Ollama chat model (host-provided Ollama only) |
+| `spring.ai.ollama.embedding.options.model` | `nomic-embed-text` | Ollama embedding model (host-provided Ollama only) |
+
+## Compatibility
+
+- **Spring Boot 3.x on Java 17+** (jakarta namespace) with Spring MVC
+  (servlet) is the supported target. The sample app and starter are built
+  and tested against Boot 3.4 / Spring AI 1.0.
+- **Boot 2.x (javax) is not supported** — APIScope uses jakarta APIs.
+- **WebFlux is not supported**: APIScope activates only in servlet web
+  applications, so annotation controllers and `RouterFunction` endpoints
+  in a WebFlux app are not scanned and the UI/API do not start. The host
+  app itself is unaffected.
+- Controller styles covered: `@RestController`, `@Controller` +
+  `@ResponseBody` (class or method), composed/meta-annotations, mappings
+  inherited from base classes/interfaces, multiple paths/methods,
+  class-level prefixes, regex path variables, header/cookie/query/path
+  params, `@RequestBody`/`@ModelAttribute`/`@RequestPart`/multipart,
+  generic wrappers (`ResponseEntity<T>`, `Page<T>`, `ApiResponse<T>`,
+  `Optional<T>`), records/enums/nested DTOs with validation constraints
+  and `@JsonProperty` names, `consumes`/`produces`, `@Deprecated`, and
+  security annotations (`@PreAuthorize`/`@Secured`/`@RolesAllowed` →
+  `authRequired`, read reflectively with no Spring Security dependency).
+  OpenAPI `@Operation` descriptions are used when present.
+- `endpoint.path` includes `server.servlet.context-path` when set.
+  Actuator, Spring error and APIScope's own endpoints are excluded.
+  With no controllers (or a non-web app) APIScope reports a clear
+  no-endpoints/`empty` status instead of failing.
+
+## Distributed tracing
+
+With `apiscope.tracing.enabled=true` in each service, the Flow Tracer
+extends across services (Payment → User → Billing → Database):
+
+- **W3C Trace Context**: inbound `traceparent`/`tracestate` are continued
+  (invalid headers start a new trace, never an error); outbound
+  RestTemplate/WebClient/Feign calls during a traced request propagate
+  `traceparent` automatically when those libraries are present. Flow
+  Tracer executions use W3C trace IDs, so the live SSE view and the
+  distributed view share one ID.
+- **Spans**: server (inbound), client (outbound), db (captured SQL,
+  literals sanitized to `?`), and internal method spans (when the Flow
+  Tracer aspect is enabled). Attributes follow OpenTelemetry semantic
+  conventions (`http.request.method`, `http.route`,
+  `http.response.status_code`, `db.system`, `db.statement`, `error.type`);
+  auth headers/secrets/SQL literals are never recorded. Service name is
+  `apiscope.tracing.service-name` or `spring.application.name`.
+- **Collection**: `GET /apiscope/api/flow/traces/{traceId}` merges local
+  spans with peers listed in `apiscope.tracing.peers` (each peer serves
+  `GET /apiscope/api/flow/spans/{traceId}`), deduplicated by spanId and
+  sorted by start. A down/slow peer yields `partial: true` with
+  `missingPeers` named — you still see what was collected. Both endpoints
+  are loopback-guarded; set `apiscope.tracing.peer-token` so peers must
+  present `X-ApiScope-Peer-Token` (constant-time compared).
+- **Limits, honestly**: this is OpenTelemetry-*compatible* context
+  propagation plus APIScope-native collection for development — not an
+  OpenTelemetry Collector/backend replacement. Spans live in a bounded
+  in-memory store (`apiscope.tracing.max-spans`, oldest evicted, lost on
+  restart), sampling is head-based (`apiscope.tracing.sampling-ratio`),
+  and there is no OTLP export yet (deferred: it needs an optional OTel SDK
+  bridge; the span model already follows OTel conventions so one can be
+  added without changing the wire shape). Status reports
+  `tracing: {enabled, serviceName, peerCount}` (never peer URLs/token).
+
+## How chat retrieval works
+
+Chat uses **hybrid retrieval**: BM25 keyword scoring over endpoint metadata
+(path segments, method, controller/package, parameter and body-field names,
+description) plus vector similarity, fused with reciprocal rank fusion
+(ranks are comparable even though BM25 and embedding scores are not), then
+reranked with metadata signals from your question (method/path/controller
+mentions, exact parameter names). Exact path/parameter hits outrank vague
+semantic matches. The best `apiscope.top-k` endpoints become the LLM
+context and are returned as `sources` (and as the first SSE `sources`
+event when streaming). Below `apiscope.retrieval.min-score`, chat answers
+that nothing relevant was found in the scanned APIs instead of guessing;
+anything the LLM adds beyond the retrieved docs must be labelled
+`Assumption:`. Optional `history` in the chat request expands follow-up
+questions with endpoints cited in recent turns. Duplicate method+path
+endpoints all appear in the Explorer; indexing collapses near-identical
+documents and retrieval spends one context slot per method+path.
+
+## Security
+
+APIScope is a developer tool embedded in your app — treat `/apiscope/**`
+like an admin surface:
+
+- **Loopback by default** for anything that makes the server call itself
+  (Flow Tracer, API Testing execute). The target is always your own app
+  (SSRF-safe URL building; cloud-metadata and private-range targets cannot
+  be reached, redirects are not followed, headers pass an allowlist).
+  `apiscope.flow.allow-remote-access=true` lifts the loopback rule — only
+  behind your own authentication. Behind a same-host reverse proxy every
+  caller looks like loopback, so the proxy must enforce access control.
+- **Security headers** on APIScope UI/API responses only (host responses
+  untouched): tight self-only CSP, `nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on the API.
+- **CORS is same-origin by default**; cross-origin needs an explicit
+  `apiscope.cors.allowed-origins` allowlist.
+- **Rate limiting** covers chat, mock-data generation, reindex, Flow
+  execute and API Testing execute (only the read-only
+  endpoints/metrics/status polls are excluded). `X-Forwarded-For` is
+  trusted only from `apiscope.rate-limit.trusted-proxies`.
+- **API keys** come from config/environment only and are never logged or
+  returned — status reports only `apiKeyConfigured` booleans.
+- **Admin reindex** is unauthenticated unless you set
+  `apiscope.admin-token`; a startup warning and `adminTokenRequired` in
+  `GET /apiscope/api/status` make that visible. Setting a token is
+  strongly recommended anywhere beyond your own machine.
+- Input size limits and clean `400` errors on every APIScope endpoint;
+  error responses never contain stack traces or internal paths.
+
+> **Deprecated alias:** `agentic.docs.*` properties (the pre-rename prefix,
+> e.g. `agentic.docs.enabled`) are still honoured as aliases for the
+> matching `apiscope.*` properties, with a startup deprecation warning.
+> `apiscope.*` wins when both are set. Please migrate — the alias may be
+> removed in a future major version.
 
 ---
 
 
 | 2 | `NoSuchMethodError` on `setObservationConvention` | Removed hardcoded `spring-ai-core:1.0.0-M6` — all versions now governed by `spring-ai-bom:1.0.0` |
 | 3 | `spring-ai-core:1.0.0` not found on Maven Central | Replaced with `spring-ai-model` + `spring-ai-vector-store` + `spring-ai-client-chat` (GA split artifacts) |
-| 4 | HTTP 405 on `/agentic-docs/api/chat` | Added `WebMvcConfigurer` with CORS + `@Qualifier` on `RequestMappingHandlerMapping` + `GET /chat` fallback handler |
-| 5 | HTTP 404 on `/agentic-docs` (no trailing slash) | Added `forward:/agentic-docs/index.html` view controllers for `/`, `/agentic-docs`, `/agentic-docs/` |
-| 6 | Endpoints not appearing in API Explorer | Fixed overly broad package filter (`com.agentic.docs` → specific internal packages only) |
+| 4 | HTTP 405 on `/apiscope/api/chat` | Added `WebMvcConfigurer` with CORS + `@Qualifier` on `RequestMappingHandlerMapping` + `GET /chat` fallback handler |
+| 5 | HTTP 404 on `/apiscope` (no trailing slash) | Added `forward:/apiscope/index.html` view controllers for `/`, `/apiscope`, `/apiscope/` |
+| 6 | Endpoints not appearing in API Explorer | Fixed overly broad package filter (old package → specific internal packages only) |
 | 7 | Ingestor ran before scanner (empty endpoint list) | Fixed `@Order`: scanner `@Order(1)`, ingestor `@Order(2)` |
 | 8 | App crash on startup due to SSL/TLS error | Wrapped `vectorStore.add()` in try-catch — API Explorer always works even if AI chat cannot connect |
 
@@ -245,8 +500,8 @@ A new developer needs to implement a **Conditional Subscription Cancellation**.
 
 ---
 
-### The Solution (Agentic Docs Workflow)
-The developer opens `http://localhost:8080/agentic-docs` powered by the **APIScope** Spring Boot starter.
+### The Solution (APIScope Workflow)
+The developer opens `http://localhost:8080/apiscope` powered by the **APIScope** Spring Boot starter.
 
 #### 1. Contextual Inquiry
 The developer types into the embedded chat:

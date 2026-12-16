@@ -2,6 +2,7 @@ package com.apiscope.core.metrics;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.metrics.MetricsEndpoint;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.http.ResponseEntity;
@@ -15,7 +16,7 @@ import java.util.Map;
 
 /**
  * Proxies Micrometer's {@code http.server.requests} metric for a specific endpoint
- * to the Agentic Docs UI. Avoids exposing actuator publicly or hitting CORS issues.
+ * to the APIScope UI. Avoids exposing actuator publicly or hitting CORS issues.
  *
  * Only registered when {@code MetricsEndpoint} is on the classpath
  * (i.e. {@code spring-boot-starter-actuator} is a dependency of the host app).
@@ -37,16 +38,21 @@ public class EndpointMetricsController {
 
     private static final Logger log = LoggerFactory.getLogger(EndpointMetricsController.class);
 
-    private final MetricsEndpoint metricsEndpoint;
+    private final ObjectProvider<MetricsEndpoint> metricsEndpointProvider;
 
-    public EndpointMetricsController(MetricsEndpoint metricsEndpoint) {
-        this.metricsEndpoint = metricsEndpoint;
+    public EndpointMetricsController(ObjectProvider<MetricsEndpoint> metricsEndpointProvider) {
+        this.metricsEndpointProvider = metricsEndpointProvider;
     }
 
     @GetMapping
     public ResponseEntity<Map<String, Object>> getMetrics(
             @RequestParam("uri") String uri,
             @RequestParam("method") String method) {
+        // The actuator class may be on the classpath while the metrics
+        // endpoint bean is disabled or no registry exists — report
+        // unavailable instead of failing host-app startup.
+        MetricsEndpoint metricsEndpoint = metricsEndpointProvider.getIfAvailable();
+        if (metricsEndpoint == null) return ResponseEntity.ok(unavailable());
         try {
             // Total count for this uri+method across all status codes
             MetricsEndpoint.MetricDescriptor all = metricsEndpoint.metric(
@@ -61,15 +67,15 @@ public class EndpointMetricsController {
 
             double totalDuration = sampleValue(all, "TOTAL_TIME"); // seconds
 
-            // Success count: 2xx responses
+            // Success count: Micrometer tags every 2xx response with
+            // outcome:SUCCESS, which covers all success codes (not just
+            // 200/201/202/204).
             double successCount = 0;
-            for (String status : List.of("200", "201", "202", "204")) {
-                MetricsEndpoint.MetricDescriptor r = metricsEndpoint.metric(
-                        "http.server.requests",
-                        List.of("uri:" + uri, "method:" + method, "status:" + status)
-                );
-                if (r != null) successCount += sampleValue(r, "COUNT");
-            }
+            MetricsEndpoint.MetricDescriptor success = metricsEndpoint.metric(
+                    "http.server.requests",
+                    List.of("uri:" + uri, "method:" + method, "outcome:SUCCESS")
+            );
+            if (success != null) successCount = sampleValue(success, "COUNT");
 
             double avgResponseMs = (totalDuration / totalCount) * 1000;
             double successRate   = (successCount / totalCount) * 100;

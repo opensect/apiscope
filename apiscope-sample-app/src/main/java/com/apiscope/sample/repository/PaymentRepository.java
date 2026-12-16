@@ -45,14 +45,18 @@ public class PaymentRepository {
     }
 
     /**
-     * Persist a new payment record in PENDING state.
+     * Persist a new payment record in AUTHORISED state, with the actual
+     * payment method and auth code, matching the checkout response.
      * Executes: {@code INSERT INTO payment (...) VALUES (...)}
      *
-     * @param orderId the order this payment belongs to
-     * @param amount  the amount to charge in USD
+     * @param orderId         the order this payment belongs to
+     * @param amount          the amount to charge in USD
+     * @param paymentMethodId the payment method that was authorised
+     * @param authCode        the authorisation code returned to the caller
      * @return created payment record
      */
-    public Map<String, Object> createPaymentRecord(String orderId, double amount) {
+    public Map<String, Object> createPaymentRecord(String orderId, double amount,
+                                                   String paymentMethodId, String authCode) {
         String paymentRef = "PAY-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
 
         Payment payment = new Payment();
@@ -60,18 +64,21 @@ public class PaymentRepository {
         payment.setOrderRef(orderId);
         payment.setAmount(amount);
         payment.setCurrency("USD");
-        payment.setStatus("PENDING");
-        payment.setPaymentMethodId("pm_flow_tracer");
+        payment.setStatus("AUTHORISED");
+        payment.setPaymentMethodId(paymentMethodId);
+        payment.setAuthCode(authCode);
         payment.setCreatedAt(LocalDateTime.now());
         paymentRecordDao.save(payment);
 
         return Map.of(
-                "paymentId",  paymentRef,
-                "orderId",    orderId,
-                "amount",     amount,
-                "currency",   "USD",
-                "status",     "PENDING",
-                "createdAt",  payment.getCreatedAt().toString()
+                "paymentId",       paymentRef,
+                "orderId",         orderId,
+                "amount",          amount,
+                "currency",        "USD",
+                "status",          "AUTHORISED",
+                "paymentMethodId", paymentMethodId,
+                "authCode",        authCode,
+                "createdAt",       payment.getCreatedAt().toString()
         );
     }
 

@@ -52,7 +52,13 @@ public class InventoryController {
             return m;
         }).collect(Collectors.toList());
 
-        return ResponseEntity.ok(Map.of("sku", sku, "totalStock", totalStock, "items", items));
+        // HashMap, not Map.of: sku is optional and Map.of throws NPE on a null value,
+        // which crashed all-stock and by-warehouse requests.
+        Map<String, Object> body = new HashMap<>();
+        body.put("sku",        sku);
+        body.put("totalStock", totalStock);
+        body.put("items",      items);
+        return ResponseEntity.ok(body);
     }
 
     @PostMapping("/transfers")
@@ -96,18 +102,47 @@ public class InventoryController {
 
     @PostMapping("/adjustments")
     public ResponseEntity<Map<String, Object>> adjustStock(@RequestBody Map<String, Object> request) {
-        String sku = (String) request.getOrDefault("sku", "");
-        int delta = request.get("delta") instanceof Number n ? n.intValue() : 0;
-        productCatalogDao.findBySku(sku).ifPresent(p -> {
-            p.setStockQuantity(Math.max(0, p.getStockQuantity() + delta));
-            productCatalogDao.save(p);
-        });
-        return ResponseEntity.ok(Map.of(
-                "adjustmentId", UUID.randomUUID().toString(),
-                "sku",    sku,
-                "delta",  delta,
-                "reason", request.getOrDefault("reason", "AUDIT")
-        ));
+        if (request == null || !(request.get("sku") instanceof String sku) || sku.isBlank()) {
+            return badRequest("sku is required and must be a non-blank string");
+        }
+        Object deltaValue = request.get("delta");
+        if (!(deltaValue instanceof Number n) || !Double.isFinite(n.doubleValue())
+                || n.doubleValue() != Math.rint(n.doubleValue())
+                || n.doubleValue() < Integer.MIN_VALUE || n.doubleValue() > Integer.MAX_VALUE) {
+            return badRequest("delta is required and must be a whole number");
+        }
+        int delta = (int) n.doubleValue();
+        Object reasonValue = request.get("reason");
+        if (reasonValue != null && !(reasonValue instanceof String)) {
+            return badRequest("reason must be a string");
+        }
+        String reason = reasonValue instanceof String r && !r.isBlank() ? r : "AUDIT";
+
+        // Atomic update (clamped at zero in SQL): no read-modify-write race,
+        // and 0 rows updated means the SKU does not exist — report 404
+        // instead of claiming an adjustment happened.
+        int updated = productCatalogDao.adjustStockBySku(sku, delta);
+        if (updated == 0) {
+            Map<String, Object> body = new HashMap<>();
+            body.put("error", "Product not found: " + sku);
+            body.put("sku", sku);
+            return ResponseEntity.status(404).body(body);
+        }
+        Integer newStock = productCatalogDao.findBySku(sku)
+                .map(Product::getStockQuantity).orElse(null);
+        Map<String, Object> body = new HashMap<>();
+        body.put("adjustmentId",    UUID.randomUUID().toString());
+        body.put("sku",             sku);
+        body.put("delta",           delta);
+        body.put("reason",          reason);
+        body.put("newStockQuantity", newStock);
+        return ResponseEntity.ok(body);
+    }
+
+    private ResponseEntity<Map<String, Object>> badRequest(String message) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("error", message);
+        return ResponseEntity.badRequest().body(body);
     }
 
     /** Returns real low-stock alerts: products whose stock is below the threshold. */

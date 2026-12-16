@@ -12,6 +12,10 @@
     </parent>
 
     <artifactId>apiscope-flow</artifactId>
+
+    <properties>
+        <feign.version>13.5</feign.version>
+    </properties>
     <packaging>jar</packaging>
     <name>APIScope Flow</name>
 
@@ -51,6 +55,23 @@
         <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jsr310</artifactId>
+        </dependency>
+        <!--
+          Optional client libraries for distributed-tracing propagation.
+          Compile-time only: interceptors register via @ConditionalOnClass
+          when the host app actually uses WebClient / Feign, and consumers
+          are not forced to carry them.
+        -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-webflux</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>io.github.openfeign</groupId>
+            <artifactId>feign-core</artifactId>
+            <version>${feign.version}</version>
+            <optional>true</optional>
         </dependency>
     </dependencies>
 

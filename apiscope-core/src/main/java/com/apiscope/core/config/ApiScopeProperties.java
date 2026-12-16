@@ -1,0 +1,248 @@
+package com.apiscope.core.config;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+import org.springframework.validation.annotation.Validated;
+
+import java.util.List;
+
+/**
+ * Configuration properties for APIScope (prefix: {@code apiscope}).
+ * Validated at startup — invalid values cause a clear failure instead of a silent runtime bug.
+ *
+ * <pre>
+ * apiscope.enabled=true
+ * apiscope.top-k=5                          # 1-50
+ * apiscope.system-prompt=...{context}...    # optional; must contain {context}
+ * apiscope.vector-store-path=./apiscope-vector-store.json
+ * apiscope.rate-limit.enabled=true
+ * apiscope.rate-limit.requests-per-minute=20
+ * apiscope.rate-limit.trusted-proxies=10.0.0.1,10.0.0.2  # optional; empty = never trust X-Forwarded-For
+ * apiscope.cors.allowed-origins=            # empty = same-origin only (default);
+ *                                           # list origins explicitly for a dev UI,
+ *                                           # e.g. http://localhost:5173
+ * apiscope.admin-token=...                  # optional; when set, POST /admin/reindex requires
+ *                                           # a matching X-ApiScope-Admin-Token header
+ * apiscope.llm.provider=groq                # optional; ollama|openai|groq|gemini.
+ *                                           # Unset = use the host app's own ChatClient.Builder
+ *                                           # + EmbeddingModel beans (original behaviour)
+ * apiscope.llm.embedding-provider=ollama    # optional; defaults to the chat provider, except
+ *                                           # groq (no embeddings API) which defaults to ollama
+ * apiscope.llm.api-key=...                  # optional; or GROQ_API_KEY / GEMINI_API_KEY /
+ *                                           # OPENAI_API_KEY environment variable
+ * apiscope.llm.embedding-api-key=...        # optional; defaults to the embedding provider's
+ *                                           # env var, then api-key if same provider
+ * apiscope.llm.chat-model=...               # optional; provider default otherwise
+ * apiscope.llm.embedding-model=...          # optional; provider default otherwise
+ * apiscope.llm.base-url=...                 # optional; provider default otherwise
+ * apiscope.llm.embedding-base-url=...       # optional; defaults to base-url if same provider
+ * apiscope.retrieval.candidate-pool-size=20 # hybrid-search candidates before reranking
+ * apiscope.retrieval.min-score=0.15         # below this, chat says "not found"
+ * apiscope.tracing.enabled=false            # distributed tracing (flow module)
+ * apiscope.tracing.service-name=            # default: spring.application.name
+ * apiscope.tracing.peers=                   # peer base URLs, optionally label=url
+ * apiscope.tracing.peer-token=              # optional shared token for peer span fetch
+ * apiscope.tracing.sampling-ratio=1.0       # fraction of new traces sampled
+ * apiscope.tracing.max-spans=10000          # in-memory span retention cap
+ * apiscope.tracing.peer-timeout-seconds=2   # per-peer span fetch timeout
+ * </pre>
+ */
+@ConfigurationProperties(prefix = "apiscope")
+@Validated
+public record ApiScopeProperties(
+        @DefaultValue("true")                              boolean   enabled,
+        @DefaultValue("5")   @Min(1) @Max(50)             int       topK,
+        String                                             systemPrompt,
+        @DefaultValue("./apiscope-vector-store.json")
+        @NotBlank                                          String    vectorStorePath,
+        @DefaultValue @Valid                               RateLimit rateLimit,
+        @DefaultValue @Valid                               Cors      cors,
+        String                                             adminToken,
+        @DefaultValue @Valid                               Llm       llm,
+        @DefaultValue @Valid                               Retrieval retrieval,
+        @DefaultValue @Valid                               Tracing   tracing
+) {
+
+    // @ConstructorBinding: with the compatibility constructors below, Boot
+    // cannot infer which constructor binds apiscope.* and would fall back
+    // to a (nonexistent) default constructor, failing context startup.
+    @ConstructorBinding
+    public ApiScopeProperties {
+        llm = llm == null ? Llm.none() : llm;
+        retrieval = retrieval == null ? Retrieval.defaults() : retrieval;
+        tracing = tracing == null ? Tracing.defaults() : tracing;
+    }
+
+    /** Compatibility constructor predating {@code apiscope.tracing.*}. */
+    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
+                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
+                                 String adminToken, Llm llm, Retrieval retrieval) {
+        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
+                llm, retrieval, Tracing.defaults());
+    }
+
+    /** Compatibility constructor predating {@code apiscope.retrieval.*}. */
+    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
+                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
+                                 String adminToken, Llm llm) {
+        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
+                llm, Retrieval.defaults());
+    }
+
+    /** Compatibility constructor for callers predating {@code apiscope.llm.*}. */
+    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
+                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
+                                 String adminToken) {
+        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
+                Llm.none());
+    }
+
+    /**
+     * LLM provider selection — maps to {@code apiscope.llm.*}.
+     *
+     * <p>All values are optional and deliberately unvalidated here: an
+     * unknown provider or a missing API key must degrade to "AI chat not
+     * configured" with a clear warning, never crash the host app at startup.
+     * Resolution (defaults, embedding pairing, environment-variable key
+     * fallback) lives in {@code com.apiscope.core.llm.LlmSettings}. API keys
+     * are never logged or returned by any endpoint.</p>
+     *
+     * <p>Blank values normalise to {@code null}; provider names are
+     * lower-cased so {@code Groq} and {@code groq} are equivalent.</p>
+     */
+    public record Llm(
+            String provider,
+            String embeddingProvider,
+            String apiKey,
+            String embeddingApiKey,
+            String chatModel,
+            String embeddingModel,
+            String baseUrl,
+            String embeddingBaseUrl
+    ) {
+        public Llm {
+            provider          = normaliseProvider(provider);
+            embeddingProvider = normaliseProvider(embeddingProvider);
+            apiKey            = blankToNull(apiKey);
+            embeddingApiKey   = blankToNull(embeddingApiKey);
+            chatModel         = blankToNull(chatModel);
+            embeddingModel    = blankToNull(embeddingModel);
+            baseUrl           = blankToNull(baseUrl);
+            embeddingBaseUrl  = blankToNull(embeddingBaseUrl);
+        }
+
+        /** No provider selected: host-provided chat/embedding beans are used. */
+        public static Llm none() {
+            return new Llm(null, null, null, null, null, null, null, null);
+        }
+
+        private static String normaliseProvider(String value) {
+            String trimmed = blankToNull(value);
+            return trimmed == null ? null : trimmed.toLowerCase(java.util.Locale.ROOT);
+        }
+
+        private static String blankToNull(String value) {
+            if (value == null) return null;
+            String trimmed = value.trim();
+            return trimmed.isEmpty() ? null : trimmed;
+        }
+    }
+
+    /**
+     * Distributed tracing settings — maps to {@code apiscope.tracing.*}.
+     * Implemented by the flow module; core binds the same properties only
+     * so the status endpoint can report them (peer URLs and the peer token
+     * are never returned). Tracing is opt-in.
+     */
+    public record Tracing(
+            @DefaultValue("false") boolean enabled,
+            String serviceName,
+            List<String> peers,
+            String peerToken,
+            @DefaultValue("1.0") double samplingRatio,
+            @DefaultValue("10000") @Min(100) @Max(1000000) int maxSpans,
+            @DefaultValue("2") @Min(1) @Max(30) int peerTimeoutSeconds
+    ) {
+        public Tracing {
+            peers = peers == null ? List.of() : List.copyOf(peers);
+            if (samplingRatio < 0.0 || samplingRatio > 1.0) {
+                throw new IllegalArgumentException(
+                        "apiscope.tracing.sampling-ratio must be between 0 and 1");
+            }
+        }
+
+        public static Tracing defaults() {
+            return new Tracing(false, null, List.of(), null, 1.0, 10000, 2);
+        }
+
+        @Override
+        public String toString() {
+            return "Tracing[enabled=" + enabled + ", serviceName=" + serviceName
+                    + ", peerCount=" + peers.size()
+                    + ", peerToken=" + (peerToken == null ? "unset" : "***")
+                    + ", samplingRatio=" + samplingRatio + ", maxSpans=" + maxSpans
+                    + ", peerTimeoutSeconds=" + peerTimeoutSeconds + "]";
+        }
+    }
+
+    /**
+     * Hybrid retrieval settings — maps to {@code apiscope.retrieval.*}.
+     * {@code candidatePoolSize} endpoints are gathered from keyword +
+     * vector search, reranked, and the best {@code apiscope.top-k} are
+     * passed to the LLM. Candidates scoring below {@code minScore}
+     * (0-1, after fusion/reranking) are dropped; when none survive, chat
+     * answers "not found in the scanned APIs" instead of guessing.
+     */
+    public record Retrieval(
+            @DefaultValue("20") @Min(1) @Max(200) int candidatePoolSize,
+            @DefaultValue("0.15") double minScore
+    ) {
+        public Retrieval {
+            if (minScore < 0.0 || minScore > 1.0) {
+                throw new IllegalArgumentException(
+                        "apiscope.retrieval.min-score must be between 0 and 1");
+            }
+        }
+
+        public static Retrieval defaults() {
+            return new Retrieval(20, 0.15);
+        }
+    }
+
+    /**
+     * CORS settings — maps to {@code apiscope.cors.*}. Empty by default:
+     * the bundled UI is same-origin, so cross-origin access is opt-in via
+     * an explicit allowlist (never a wildcard, never with credentials).
+     */
+    public record Cors(
+            List<String> allowedOrigins
+    ) {
+        public Cors {
+            allowedOrigins = allowedOrigins == null ? List.of() : List.copyOf(allowedOrigins);
+        }
+    }
+
+    /**
+     * Per-IP rate limit settings — maps to {@code apiscope.rate-limit.*}.
+     *
+     * <p>{@code trustedProxies} lists the exact remote addresses (no CIDR ranges)
+     * whose {@code X-Forwarded-For} header may be trusted when resolving the
+     * client IP. It defaults to empty, meaning the header is never trusted and
+     * the socket remote address is always used — a directly connecting client
+     * cannot spoof its way into a fresh rate-limit bucket.</p>
+     */
+    public record RateLimit(
+            @DefaultValue("true")   boolean enabled,
+            @DefaultValue("20")     @Min(1) @Max(10000) int requestsPerMinute,
+            List<String>            trustedProxies
+    ) {
+        public RateLimit {
+            trustedProxies = trustedProxies == null ? List.of() : List.copyOf(trustedProxies);
+        }
+    }
+}

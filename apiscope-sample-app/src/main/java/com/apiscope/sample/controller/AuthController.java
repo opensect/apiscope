@@ -9,6 +9,7 @@ import java.util.UUID;
 
 /**
  * Authentication &amp; Authorization API — login, token refresh, OAuth, MFA, and API keys.
+ * Demo only: every token/secret returned here is an obvious placeholder.
  */
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -17,7 +18,7 @@ public class AuthController {
     @PostMapping("/login")
     public ResponseEntity<Map<String, Object>> login(@RequestBody Map<String, Object> request) {
         return ResponseEntity.ok(Map.of(
-                "accessToken", "eyJhbGciOiJSUzI1NiJ9...",
+                "accessToken", "demo-access-token-not-a-real-jwt",
                 "refreshToken", UUID.randomUUID().toString(),
                 "expiresIn", 3600,
                 "tokenType", "Bearer"
@@ -27,7 +28,7 @@ public class AuthController {
     @PostMapping("/token/refresh")
     public ResponseEntity<Map<String, Object>> refreshToken(@RequestBody Map<String, Object> request) {
         return ResponseEntity.ok(Map.of(
-                "accessToken", "eyJhbGciOiJSUzI1NiJ9...",
+                "accessToken", "demo-access-token-not-a-real-jwt",
                 "expiresIn", 3600,
                 "tokenType", "Bearer"
         ));
@@ -53,8 +54,8 @@ public class AuthController {
         return ResponseEntity.ok(Map.of(
                 "mfaEnabled", false,
                 "pendingVerification", true,
-                "qrCodeUrl", "otpauth://totp/AgenticDocs?secret=BASE32SECRET",
-                "secret", "BASE32SECRET"
+                "qrCodeUrl", "otpauth://totp/APIScope?secret=DEMOONLYNOTAREALSECRET",
+                "secret", "DEMO-ONLY-NOT-A-REAL-SECRET"
         ));
     }
 
@@ -67,7 +68,7 @@ public class AuthController {
     public ResponseEntity<Map<String, Object>> createApiKey(@RequestBody Map<String, Object> request) {
         return ResponseEntity.status(201).body(Map.of(
                 "keyId", UUID.randomUUID().toString(),
-                "apiKey", "ak_live_" + UUID.randomUUID().toString().replace("-", ""),
+                "apiKey", "demo-api-key-" + UUID.randomUUID().toString().replace("-", ""),
                 "name", request.getOrDefault("name", "My Key"),
                 "createdAt", "2026-04-29T00:00:00Z"
         ));

@@ -1,50 +1,17 @@
 package com.apiscope.core.ingestor;
 
-import com.apiscope.core.config.AgenticDocsProperties;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
-import com.apiscope.core.scanner.ApiScanCompletedEvent;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
-class ApiDocumentIngestorTest {
-
-    @Mock
-    private VectorStore vectorStore;
-
-    @Mock
-    private ObjectProvider<VectorStore> vectorStoreProvider;
-
-    private ApiDocumentIngestor ingestor;
-
-    @BeforeEach
-    void setUp() {
-        when(vectorStoreProvider.getIfAvailable()).thenReturn(vectorStore);
-        AgenticDocsProperties props = new AgenticDocsProperties(
-                true, 5, null,
-                "./nonexistent-test-store-XXXXXX.json",
-                new AgenticDocsProperties.RateLimit(true, 20),
-                new AgenticDocsProperties.Cors(List.of("http://localhost:5173"))
-        );
-        ingestor = new ApiDocumentIngestor(vectorStoreProvider, props);
-    }
-
-    private ApiScanCompletedEvent eventWith(List<ApiEndpointMetadata> endpoints) {
-        return new ApiScanCompletedEvent(this, endpoints);
-    }
+class ApiDocumentIngestorTest extends ApiDocumentIngestorTestSupport {
 
     @Test
     @DisplayName("onScanCompleted() adds one Document per scanned endpoint")
@@ -112,4 +79,5 @@ class ApiDocumentIngestorTest {
         org.junit.jupiter.api.Assertions.assertDoesNotThrow(
                 () -> ingestor.onScanCompleted(eventWith(endpoints)));
     }
+
 }

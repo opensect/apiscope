@@ -29,7 +29,7 @@ import static org.mockito.Mockito.*;
  * </ul>
  *
  * <p>Full end-to-end scanning of real {@code @RestController} endpoints is covered by
- * the integration test ({@code AgenticDocsIntegrationTest}) in the sample-app module.</p>
+ * the integration test ({@code ApiScopeIntegrationTest}) in the sample-app module.</p>
  */
 @ExtendWith(MockitoExtension.class)
 class ApiMetadataScannerTest {

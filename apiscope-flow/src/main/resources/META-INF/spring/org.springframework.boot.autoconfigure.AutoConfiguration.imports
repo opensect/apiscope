@@ -1,1 +1,3 @@
-com.apiscope.flow.autoconfigure.AgenticDocsFlowAutoConfiguration
+com.apiscope.flow.autoconfigure.ApiScopeFlowAutoConfiguration
+com.apiscope.flow.autoconfigure.ApiTestingAutoConfiguration
+com.apiscope.flow.autoconfigure.ApiTracingAutoConfiguration

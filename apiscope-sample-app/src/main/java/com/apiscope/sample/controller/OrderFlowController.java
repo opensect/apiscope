@@ -57,8 +57,23 @@ public class OrderFlowController {
      */
     @PostMapping
     public ResponseEntity<Map<String, Object>> checkout(@RequestBody Map<String, Object> request) {
-        Map<String, Object> order = orderService.checkout(request);
-        return ResponseEntity.status(201).body(order);
+        return placeOrder(request);
+    }
+
+    /**
+     * Bad input (invalid quantity, unknown product, missing fields) is a 400;
+     * a valid request that cannot be fulfilled (insufficient stock, product
+     * not purchasable) is a 409 — not a 500.
+     */
+    private ResponseEntity<Map<String, Object>> placeOrder(Map<String, Object> request) {
+        try {
+            Map<String, Object> order = orderService.checkout(request);
+            return ResponseEntity.status(201).body(order);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(409).body(Map.of("error", e.getMessage()));
+        }
     }
 
     /**
@@ -73,7 +88,6 @@ public class OrderFlowController {
                 "unitPrice",       29.99,
                 "paymentMethodId", "pm_test_001"
         );
-        Map<String, Object> order = orderService.checkout(request);
-        return ResponseEntity.status(201).body(order);
+        return placeOrder(request);
     }
 }

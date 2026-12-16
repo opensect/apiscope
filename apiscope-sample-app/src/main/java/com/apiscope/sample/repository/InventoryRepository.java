@@ -35,10 +35,14 @@ public class InventoryRepository {
     public Map<String, Object> findStockByProductId(String productSku) {
         Product product = productCatalogDao.findBySku(productSku)
                 .orElseThrow(() -> new IllegalArgumentException("Product not found: " + productSku));
+        if (!"ACTIVE".equals(product.getStatus())) {
+            throw new IllegalStateException("Product " + productSku + " is not purchasable (status="
+                    + product.getStatus() + ")");
+        }
         return Map.of(
                 "productId",    product.getSku(),
                 "name",         product.getName(),
-                "available",    product.getStockQuantity(),
+                "available",    product.getStockQuantity() != null ? product.getStockQuantity() : 0,
                 "reserved",     0,
                 "warehouse",    product.getWarehouseId() != null ? product.getWarehouseId() : "WH-EAST-01",
                 "reorderLevel", product.getReorderLevel() != null ? product.getReorderLevel() : 10
@@ -57,8 +61,21 @@ public class InventoryRepository {
      */
     @Transactional
     public Map<String, Object> reserveStock(String productSku, int quantity) {
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("quantity must be a positive whole number");
+        }
         int updated = productCatalogDao.decrementStock(productSku, quantity);
         if (updated == 0) {
+            // The atomic update also requires status='ACTIVE'; work out which
+            // condition failed so the error says what actually happened.
+            Product product = productCatalogDao.findBySku(productSku).orElse(null);
+            if (product == null) {
+                throw new IllegalArgumentException("Product not found: " + productSku);
+            }
+            if (!"ACTIVE".equals(product.getStatus())) {
+                throw new IllegalStateException("Product " + productSku + " is not purchasable (status="
+                        + product.getStatus() + ")");
+            }
             throw new IllegalStateException(
                     "Could not reserve " + quantity + " unit(s) for " + productSku + " — insufficient stock");
         }

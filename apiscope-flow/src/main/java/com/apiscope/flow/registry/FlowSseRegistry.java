@@ -4,18 +4,19 @@ import com.apiscope.flow.model.FlowDoneEvent;
 import com.apiscope.flow.model.TraceEvent;
 import com.apiscope.flow.spi.TraceEmitterProvider;
 import com.apiscope.flow.spi.TraceEventSink;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Central registry that maps each {@code traceId} to its {@link SseEmitter} and
@@ -30,6 +31,30 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *   <li>{@link #pushDone} — called by {@code FlowExecutorService} when the HTTP call completes.</li>
  *   <li>{@link #pushError}— called by {@code FlowExecutorService} on a network / fatal error.</li>
  * </ol>
+ *
+ * <p>Concurrency / lifecycle rules:
+ * <ul>
+ *   <li>Each entry has its own lock. Attach (including replay), step pushes and
+ *       terminal pushes are mutually exclusive per trace, so events can neither
+ *       be lost nor reordered around the moment the browser connects.</li>
+ *   <li>Events are buffered only until the first attach; the buffer is drained
+ *       and cleared on replay, so a live stream does not retain every event.</li>
+ *   <li>A trace that finishes before the browser attaches is retained (with its
+ *       buffered events, including the terminal event) until attach replays it
+ *       or the retention TTL expires — a fast endpoint no longer races the
+ *       frontend's {@code EventSource} connection.</li>
+ *   <li>Only one live attach per trace: a second attach while a stream is live
+ *       is rejected with an error event and does not disturb the live stream.
+ *       Emitter cleanup callbacks only remove the entry if the emitter they
+ *       belong to is still the stored one (identity check).</li>
+ *   <li>Never-attached entries are evicted opportunistically: completed traces
+ *       after {@link #COMPLETED_RETENTION_MS}, abandoned traces after
+ *       {@link #ABANDONED_TTL_MS}. There is no scheduler dependency; sweeps run
+ *       (throttled) on register/attach/terminal-push.</li>
+ *   <li>Tracing must never break the host application: every public method
+ *       isolates {@link Throwable} from serialization / emitter sends and only
+ *       logs it.</li>
+ * </ul>
  */
 @Component
 public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
@@ -39,10 +64,21 @@ public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
     /** SSE timeout — 60 seconds is generous for any real API chain. */
     private static final long SSE_TIMEOUT_MS = 60_000L;
 
+    /** How long a completed-but-never-attached trace is kept for a late attach. */
+    private static final long COMPLETED_RETENTION_MS = 60_000L;
+
+    /** How long a never-attached, never-completed trace is kept before eviction. */
+    private static final long ABANDONED_TTL_MS = 300_000L;
+
+    /** Minimum interval between opportunistic TTL sweeps. */
+    private static final long SWEEP_INTERVAL_MS = 5_000L;
+
     private final ObjectMapper objectMapper;
 
     /** Holds per-trace state. */
     private final Map<String, TraceEntry> registry = new ConcurrentHashMap<>();
+
+    private final AtomicLong lastSweepMillis = new AtomicLong(0L);
 
     public FlowSseRegistry(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
@@ -54,106 +90,269 @@ public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
      * Reserve a slot for a new trace. Must be called before
      * {@link #pushStep}/{@link #pushDone} to avoid lost events.
      */
+    @Override
     public void register(String traceId) {
-        registry.put(traceId, new TraceEntry());
+        maybeSweepExpired();
+        // UUIDs make collisions practically impossible; putIfAbsent ensures a
+        // duplicate registration can never orphan a live entry/emitter.
+        registry.putIfAbsent(traceId, new TraceEntry());
     }
 
     /**
      * Attach an SSE emitter to an existing trace slot and replay any buffered events.
      * Returns the emitter that the controller should return to the browser.
+     *
+     * <p>If the trace already finished, the buffered events (including the
+     * terminal {@code done}/{@code error} event) are replayed, the emitter is
+     * completed and the entry removed. If a stream is already live for this
+     * trace, the new attach is rejected and the live stream is left untouched.
      */
+    @Override
     public SseEmitter attach(String traceId) {
+        maybeSweepExpired();
         TraceEntry entry = registry.get(traceId);
         if (entry == null) {
             // Unknown trace — return a completed emitter with an error event
             SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
             sendEvent(emitter, "error", Map.of("message", "Unknown traceId: " + traceId));
-            emitter.complete();
+            completeQuietly(emitter);
             return emitter;
         }
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
-        Runnable cleanup = () -> {
-            entry.emitter = null;
-            registry.remove(traceId);
-        };
-        emitter.onTimeout(cleanup);
-        emitter.onCompletion(cleanup);
+        boolean completeAfterReplay = false;
 
-        // Replay buffered events so the frontend never misses a step
-        for (BufferedEvent buffered : entry.buffer) {
-            sendEvent(emitter, buffered.eventName(), buffered.payload());
+        entry.lock.lock();
+        try {
+            // The entry may have been removed (disconnect cleanup / TTL sweep)
+            // between the map lookup and acquiring the lock.
+            if (registry.get(traceId) != entry) {
+                sendEvent(emitter, "error", Map.of("message", "Unknown traceId: " + traceId));
+                completeAfterReplay = true;
+                return emitter;
+            }
+
+            if (entry.emitter != null) {
+                // Duplicate attach: reject the newcomer, keep the live stream.
+                sendEvent(emitter, "error",
+                        Map.of("message", "Trace already attached: " + traceId));
+                completeAfterReplay = true;
+                return emitter;
+            }
+
+            // Install the emitter and drain the buffer atomically with respect
+            // to pushStep/pushDone/pushError (all take the same lock), then
+            // replay while still holding the lock so no live event can
+            // overtake a buffered one. Sends to a not-yet-returned SseEmitter
+            // are queued internally by Spring, so this does not block on the
+            // client.
+            entry.emitter = emitter;
+            registerCleanup(traceId, entry, emitter);
+
+            List<BufferedEvent> replay = new ArrayList<>(entry.buffer);
+            entry.buffer.clear();
+            for (BufferedEvent buffered : replay) {
+                sendEvent(emitter, buffered.eventName(), buffered.payload());
+            }
+
+            if (entry.terminal) {
+                // Finished before attach: terminal event was part of the
+                // replay; now complete and drop the retained entry.
+                entry.emitter = null;
+                registry.remove(traceId, entry);
+                completeAfterReplay = true;
+            }
+            return emitter;
+        } finally {
+            entry.lock.unlock();
+            if (completeAfterReplay) {
+                completeQuietly(emitter);
+            }
         }
-
-        // Set live emitter AFTER replay so pushStep/pushDone can emit going forward
-        entry.emitter = emitter;
-        return emitter;
     }
 
     /**
      * Push a {@link TraceEvent} (one intercepted method call) to the SSE stream.
      * Buffers the event if the SSE connection has not been established yet.
+     * Events arriving after the terminal event are dropped.
      */
+    @Override
     public void pushStep(String traceId, TraceEvent event) {
-        push(traceId, "step", event);
+        try {
+            TraceEntry entry = registry.get(traceId);
+            if (entry == null) return;
+            entry.lock.lock();
+            try {
+                if (entry.terminal) return;
+                if (entry.emitter != null) {
+                    sendEvent(entry.emitter, "step", event);
+                } else {
+                    entry.buffer.addLast(new BufferedEvent("step", event));
+                }
+            } finally {
+                entry.lock.unlock();
+            }
+        } catch (Throwable t) {
+            // Tracing failures must never propagate into the advised host method.
+            log.warn("Flow SSE: failed to push step for trace {}: {}", traceId, t.toString());
+        }
     }
 
     /**
      * Push the final {@link FlowDoneEvent} and complete the SSE stream.
+     * If no browser has attached yet, the event is buffered and the entry is
+     * retained for a late attach (see class Javadoc).
      */
+    @Override
     public void pushDone(String traceId, FlowDoneEvent event) {
-        push(traceId, "done", event);
-        complete(traceId);
+        pushTerminal(traceId, "done", event);
     }
 
     /**
      * Push an error event and complete the SSE stream.
+     * Retained for a late attach exactly like {@link #pushDone}.
      */
+    @Override
     public void pushError(String traceId, String message) {
-        push(traceId, "error", Map.of("message", message));
-        complete(traceId);
+        pushTerminal(traceId, "error",
+                Map.of("message", message != null ? message : "Unknown error"));
+    }
+
+    /**
+     * {@code true} only while a trace is registered and has not reached its
+     * terminal event. Lets {@code FlowAspect} ignore arbitrary
+     * {@code X-Flow-Trace-Id} headers instead of tracing (and leaking step
+     * counters for) traces this registry never issued.
+     */
+    @Override
+    public boolean isTraceActive(String traceId) {
+        if (traceId == null) return false;
+        TraceEntry entry = registry.get(traceId);
+        if (entry == null) return false;
+        entry.lock.lock();
+        try {
+            return !entry.terminal && registry.get(traceId) == entry;
+        } finally {
+            entry.lock.unlock();
+        }
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────
 
-    private void push(String traceId, String eventName, Object payload) {
-        TraceEntry entry = registry.get(traceId);
-        if (entry == null) return;
-
-        entry.buffer.add(new BufferedEvent(eventName, payload));
-
-        SseEmitter emitter = entry.emitter;
-        if (emitter != null) {
-            sendEvent(emitter, eventName, payload);
+    private void pushTerminal(String traceId, String eventName, Object payload) {
+        maybeSweepExpired();
+        SseEmitter toComplete = null;
+        try {
+            TraceEntry entry = registry.get(traceId);
+            if (entry == null) return;
+            entry.lock.lock();
+            try {
+                if (entry.terminal) return; // first terminal event wins
+                entry.terminal = true;
+                entry.terminalAtMillis = System.currentTimeMillis();
+                if (entry.emitter != null) {
+                    sendEvent(entry.emitter, eventName, payload);
+                    toComplete = entry.emitter;
+                    entry.emitter = null;
+                    registry.remove(traceId, entry);
+                } else {
+                    // Nobody attached yet: retain for late attach + replay.
+                    entry.buffer.addLast(new BufferedEvent(eventName, payload));
+                }
+            } finally {
+                entry.lock.unlock();
+            }
+        } catch (Throwable t) {
+            log.warn("Flow SSE: failed to push '{}' for trace {}: {}", eventName, traceId, t.toString());
+        } finally {
+            if (toComplete != null) {
+                completeQuietly(toComplete);
+            }
         }
     }
 
-    private void complete(String traceId) {
-        TraceEntry entry = registry.get(traceId);
-        if (entry == null) return;
-        SseEmitter emitter = entry.emitter;
-        if (emitter != null) {
-            try { emitter.complete(); } catch (Exception ignored) {}
+    /**
+     * Timeout/completion/error cleanup for one specific emitter instance.
+     * Identity-checked: a stale emitter's cleanup can never null out or remove
+     * an entry that a newer stream is using.
+     */
+    private void registerCleanup(String traceId, TraceEntry entry, SseEmitter emitter) {
+        Runnable cleanup = () -> {
+            entry.lock.lock();
+            try {
+                if (entry.emitter == emitter) {
+                    entry.emitter = null;
+                    if (!entry.terminal) {
+                        // Client went away mid-trace; later pushes become no-ops.
+                        registry.remove(traceId, entry);
+                    }
+                }
+            } finally {
+                entry.lock.unlock();
+            }
+        };
+        emitter.onTimeout(cleanup);
+        emitter.onCompletion(cleanup);
+        emitter.onError(error -> cleanup.run());
+    }
+
+    /** Throttled opportunistic eviction of never-attached entries past their TTL. */
+    private void maybeSweepExpired() {
+        long now = System.currentTimeMillis();
+        long last = lastSweepMillis.get();
+        if (now - last < SWEEP_INTERVAL_MS) return;
+        if (!lastSweepMillis.compareAndSet(last, now)) return;
+
+        for (Map.Entry<String, TraceEntry> mapEntry : registry.entrySet()) {
+            TraceEntry entry = mapEntry.getValue();
+            if (!entry.lock.tryLock()) continue; // busy entry: retry next sweep
+            try {
+                if (entry.emitter != null) continue; // live stream: its own timeout cleans up
+                boolean expiredCompleted = entry.terminal
+                        && now - entry.terminalAtMillis > COMPLETED_RETENTION_MS;
+                boolean expiredAbandoned = !entry.terminal
+                        && now - entry.createdAtMillis > ABANDONED_TTL_MS;
+                if (expiredCompleted || expiredAbandoned) {
+                    registry.remove(mapEntry.getKey(), entry);
+                }
+            } finally {
+                entry.lock.unlock();
+            }
         }
-        registry.remove(traceId);
     }
 
     private void sendEvent(SseEmitter emitter, String eventName, Object payload) {
         try {
             String json = objectMapper.writeValueAsString(payload);
             emitter.send(SseEmitter.event().name(eventName).data(json));
-        } catch (JsonProcessingException e) {
-            log.warn("Flow SSE: failed to serialize payload for event '{}': {}", eventName, e.getMessage());
-        } catch (IOException e) {
-            log.debug("Flow SSE: client disconnected for event '{}': {}", eventName, e.getMessage());
+        } catch (Throwable t) {
+            // Covers JsonProcessingException, IOException (client disconnected),
+            // IllegalStateException (send to an already-completed emitter) and
+            // even StackOverflowError from Jackson recursion. A tracing failure
+            // is logged, never thrown into host/executor/controller code.
+            log.debug("Flow SSE: failed to send event '{}': {}", eventName, t.toString());
+        }
+    }
+
+    private void completeQuietly(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (Throwable t) {
+            log.debug("Flow SSE: failed to complete emitter: {}", t.toString());
         }
     }
 
     // ── Inner types ───────────────────────────────────────────────────────────
 
     private static final class TraceEntry {
-        final List<BufferedEvent> buffer  = new CopyOnWriteArrayList<>();
-        volatile SseEmitter       emitter = null;
+        /** Guards emitter, buffer, terminal and terminalAtMillis. */
+        final ReentrantLock lock = new ReentrantLock();
+        /** Pre-attach events only; drained and cleared on attach. */
+        final ArrayDeque<BufferedEvent> buffer = new ArrayDeque<>();
+        final long createdAtMillis = System.currentTimeMillis();
+        SseEmitter emitter = null;
+        boolean terminal = false;
+        long terminalAtMillis = 0L;
     }
 
     private record BufferedEvent(String eventName, Object payload) {}
