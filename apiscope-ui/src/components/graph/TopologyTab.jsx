@@ -12,7 +12,11 @@ import TopologyNodeDetail from './TopologyNodeDetail'
 import TopologyEdgeDetail from './TopologyEdgeDetail'
 import EndpointNodeDetail from './EndpointNodeDetail'
 import TraceViewer from './TraceViewer'
-import { formatAgo, formatCount, formatMs, formatPercent, kindColor } from './graphUtils'
+import {
+  formatAgo, formatCount, formatMs, formatPercent, formatWindow, kindColor,
+} from './graphUtils'
+import { LIMITS } from '../../constants/config'
+import { endpointKey } from '../../utils/endpointKey'
 
 const LEGEND = [
   { label: 'Service', color: kindColor('service') },
@@ -22,8 +26,13 @@ const LEGEND = [
 ]
 
 function stateColor(state) {
+  // Backend states: active (traffic in window), configured (known peer,
+  // no traffic), idle (seen before, quiet now).
   const value = String(state ?? '').toLowerCase()
-  if (['reachable', 'healthy', 'up', 'ok', 'active'].includes(value)) return '#10b981'
+  if (value === 'active') return '#10b981'
+  if (value === 'configured') return '#38bdf8'
+  if (value === 'idle') return '#94a3b8'
+  if (['reachable', 'healthy', 'up', 'ok'].includes(value)) return '#10b981'
   if (['stale', 'degraded', 'pending', 'unknown'].includes(value)) return '#f59e0b'
   if (['unreachable', 'down', 'error', 'failed'].includes(value)) return '#ef4444'
   return null
@@ -34,19 +43,20 @@ function stateColor(state) {
  * heat colouring, search, expandable endpoint sub-nodes, node/edge
  * detail panels with recent traces, and honest empty/error/stale states.
  */
-export default function TopologyTab({ onOpenEndpoint }) {
+export default function TopologyTab({ active = true, onOpenEndpoint }) {
   const {
     windowMinutes,
     setWindowMinutes,
     data,
+    dataKey,
     loading,
     refreshing,
     error,
     reload,
-  } = useTopology()
+  } = useTopology(active)
   const { endpoints, error: endpointsError, reload: reloadEndpoints } = useEndpoints()
   const { status: appStatus } = useStatus()
-  const now = useNow()
+  const now = useNow(5000, active)
 
   const [search, setSearch] = useState('')
   const [heatMode, setHeatMode] = useState('off')
@@ -74,7 +84,17 @@ export default function TopologyTab({ onOpenEndpoint }) {
 
   const canvasNodes = useMemo(() => {
     if (!data) return []
-    const nodes = data.nodes.map((node) => ({
+    const nodes = data.nodes.map((rawNode) => {
+      // Backend nodes carry no `local` flag; derive it from the local
+      // service name (topology payload or status).
+      const node = {
+        ...rawNode,
+        local:
+          rawNode.local ??
+          (localService != null &&
+            (rawNode.id === localService || rawNode.label === localService)),
+      }
+      return {
       id: node.id,
       label: node.label ?? node.id,
       sublabel: `${formatCount(node.requests)} req · ${formatPercent(node.errorRate)} err · ${formatMs(node.avgMs)}`,
@@ -92,12 +112,16 @@ export default function TopologyTab({ onOpenEndpoint }) {
       stateLabel: node.state ? `State: ${node.state}` : null,
       ariaLabel: `${node.label ?? node.id}, ${node.kind ?? 'node'}, ${formatCount(node.requests)} requests, ${formatPercent(node.errorRate)} errors, average ${formatMs(node.avgMs)}`,
       data: node,
-    }))
+      }
+    })
     for (const node of data.nodes) {
       if (!expanded.has(node.id)) continue
-      for (const endpoint of endpointsForNode(node)) {
+      for (const endpoint of endpointsForNode(node).slice(
+        0,
+        LIMITS.maxExpandedEndpointNodes,
+      )) {
         nodes.push({
-          id: `endpoint:${node.id}:${endpoint.httpMethod}:${endpoint.path}`,
+          id: `endpoint:${node.id}:${endpointKey(endpoint)}`,
           label: `${endpoint.httpMethod} ${endpoint.path}`,
           sublabel: endpoint.controllerName ?? null,
           meta: `endpoint of ${node.label ?? node.id}`,
@@ -120,7 +144,7 @@ export default function TopologyTab({ onOpenEndpoint }) {
   const canvasEdges = useMemo(() => {
     if (!data) return []
     const edges = data.edges.map((edge) => ({
-      id: edge.id ?? `${edge.source}->${edge.target}`,
+      id: edge.id ?? `${edge.source}->${edge.target}:${edge.kind ?? 'http'}`,
       source: edge.source,
       target: edge.target,
       kind: edge.kind,
@@ -135,11 +159,14 @@ export default function TopologyTab({ onOpenEndpoint }) {
     }))
     for (const node of data.nodes) {
       if (!expanded.has(node.id)) continue
-      for (const endpoint of endpointsForNode(node)) {
+      for (const endpoint of endpointsForNode(node).slice(
+        0,
+        LIMITS.maxExpandedEndpointNodes,
+      )) {
         edges.push({
-          id: `endpoint-edge:${node.id}:${endpoint.httpMethod}:${endpoint.path}`,
+          id: `endpoint-edge:${node.id}:${endpointKey(endpoint)}`,
           source: node.id,
-          target: `endpoint:${node.id}:${endpoint.httpMethod}:${endpoint.path}`,
+          target: `endpoint:${node.id}:${endpointKey(endpoint)}`,
           kind: 'endpoint',
           dashed: true,
           meta: 'endpoint of this service',
@@ -179,6 +206,19 @@ export default function TopologyTab({ onOpenEndpoint }) {
   }
 
   const windowOptions = data?.windowOptionsMinutes ?? DEFAULT_WINDOW_OPTIONS
+  const dataWindowMinutes =
+    dataKey?.startsWith('topology:') ? Number(dataKey.split(':')[1]) : null
+  const showingOtherWindow =
+    data != null && dataWindowMinutes != null && dataWindowMinutes !== windowMinutes
+  const cappedExpanded = [...expanded].some(
+    (nodeId) =>
+      endpointsByService.get(nodeId)?.length > LIMITS.maxExpandedEndpointNodes ||
+      data?.nodes.some(
+        (node) =>
+          node.id === nodeId &&
+          endpointsForNode(node).length > LIMITS.maxExpandedEndpointNodes,
+      ),
+  )
   const refreshSeconds = data?.refreshSeconds
   const stale =
     data?.generatedAtEpochMs &&
@@ -224,10 +264,30 @@ export default function TopologyTab({ onOpenEndpoint }) {
 
       {loading && !data && <GraphLoading label="Loading the service topology…" />}
       {error && !data && (
-        <GraphErrorPanel error={error} what="load the service topology" onRetry={reload} />
+        <GraphErrorPanel error={error} what="load the service topology" onRetry={reload} resource="traffic" />
       )}
       {error && data && (
-        <GraphErrorNotice error={error} what="refresh the service topology" onRetry={reload} />
+        <GraphErrorNotice error={error} what="refresh the service topology" onRetry={reload} resource="traffic" />
+      )}
+      {showingOtherWindow && (
+        <Notice tone="info" title={loading || refreshing ? 'Loading the new time window…' : 'Showing the previous time window'}>
+          <p>
+            The graph below still shows the {formatWindow(dataWindowMinutes)}{' '}
+            window
+            {error
+              ? ` because the ${formatWindow(windowMinutes)} window failed to load.`
+              : ` while the ${formatWindow(windowMinutes)} window loads.`}
+          </p>
+        </Notice>
+      )}
+      {cappedExpanded && (
+        <Notice tone="warning" title="Endpoint expansion is capped">
+          <p>
+            Only the first {LIMITS.maxExpandedEndpointNodes} endpoints per
+            expanded service are drawn, so the graph stays readable. The
+            API Explorer lists every endpoint.
+          </p>
+        </Notice>
       )}
       {data && <GraphWarnings warnings={data.warnings} truncated={data.truncated} />}
       {stale && !error && (
@@ -280,6 +340,7 @@ export default function TopologyTab({ onOpenEndpoint }) {
           )}
           <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px]">
             <GraphCanvas
+              active={active}
               nodes={canvasNodes}
               edges={canvasEdges}
               selectedId={selection?.type === 'node' ? selection.id : null}

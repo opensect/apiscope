@@ -20,11 +20,11 @@ export default function TopologyEdgeDetail({
   selectedTraceId,
   onClose,
 }) {
-  const { data, loading, error, reload } = useGraphResource(
+  const { data, loading, refreshing, error, loadedAt, reload } = useGraphResource(
     (signal) => fetchEdgeTraces(edge.source, edge.target, windowMinutes, signal),
     `edge:${edge.source}>${edge.target}:${windowMinutes}`,
   )
-  const describedError = error ? describeGraphError(error, 'load traces for this connection') : null
+  const describedError = error ? describeGraphError(error, 'load traces for this connection', 'traffic') : null
 
   return (
     <DetailShell
@@ -72,6 +72,15 @@ export default function TopologyEdgeDetail({
           selectedTraceId={selectedTraceId}
           emptyText="No traces travelled this connection in the selected window."
         />
+      )}
+      {loadedAt && (
+        <p className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+          Detail as of {new Date(loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          <SecondaryButton onClick={reload} disabled={loading || refreshing}>
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
+            Refresh detail
+          </SecondaryButton>
+        </p>
       )}
     </DetailShell>
   )

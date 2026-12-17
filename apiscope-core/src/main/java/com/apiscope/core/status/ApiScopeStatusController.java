@@ -6,6 +6,7 @@ import com.apiscope.core.llm.ApiscopeEmbeddingModel;
 import com.apiscope.core.llm.LlmProviderInfo;
 import com.apiscope.core.peers.AggregatedEndpointRepository;
 import com.apiscope.core.peers.PeerAggregationStatus;
+import com.apiscope.core.peers.PeerConfig;
 import com.apiscope.core.peers.PeerConfigParser;
 import com.apiscope.core.port.LlmPort;
 import com.apiscope.core.scanner.EndpointRepository;
@@ -115,6 +116,11 @@ public class ApiScopeStatusController {
     private final Environment environment;
     private final ObjectProvider<AggregatedEndpointRepository> aggregatedProvider;
 
+    // Peer entries are static configuration; parsing them on every poll
+    // would re-log invalid-entry warnings each time. Cached by value.
+    private volatile List<String> cachedPeerEntries;
+    private volatile List<PeerConfig> cachedPeerConfigs = List.of();
+
     @Autowired
     public ApiScopeStatusController(EndpointRepository endpointRepository,
                                     ApiDocumentIngestor ingestor,
@@ -172,8 +178,7 @@ public class ApiScopeStatusController {
         boolean llmConfigured = beanPresent(llmProvider);
         boolean embeddingConfigured =
                 beanPresent(embeddingModelProvider) || vectorStoreConfigured;
-        LlmProviderInfo info = providerInfoProvider.getIfAvailable();
-        if (info == null) info = LlmProviderInfo.host();
+        LlmProviderInfo info = providerInfo();
 
         return ResponseEntity.ok(new ApiScopeStatusResponse(
                 "ok",
@@ -200,6 +205,30 @@ public class ApiScopeStatusController {
                 protectionStatus()));
     }
 
+    /** Provider info, guarded: a broken/ambiguous bean must not 500 status. */
+    private LlmProviderInfo providerInfo() {
+        try {
+            LlmProviderInfo info = providerInfoProvider == null
+                    ? null : providerInfoProvider.getIfAvailable();
+            return info == null ? LlmProviderInfo.host() : info;
+        } catch (RuntimeException ex) {
+            return LlmProviderInfo.host();
+        }
+    }
+
+    /** Parsed peer configs, cached until the configured entries change. */
+    private List<PeerConfig> peerConfigs() {
+        List<String> entries = properties.effectivePeers();
+        if (entries.equals(cachedPeerEntries)) return cachedPeerConfigs;
+        synchronized (this) {
+            if (entries.equals(cachedPeerEntries)) return cachedPeerConfigs;
+            List<PeerConfig> parsed = PeerConfigParser.parse(entries);
+            cachedPeerConfigs = parsed;
+            cachedPeerEntries = entries;
+            return parsed;
+        }
+    }
+
     private static String deriveState(boolean vectorStoreConfigured,
                                       ApiDocumentIngestor.IngestStatus ingest) {
         if (!vectorStoreConfigured) return "unavailable";
@@ -218,7 +247,7 @@ public class ApiScopeStatusController {
         if (serviceName == null || serviceName.isBlank()) serviceName = "unknown-service";
         return new ApiScopeStatusResponse.TracingStatus(
                 tracing.enabled(), serviceName,
-                PeerConfigParser.parse(properties.effectivePeers()).size());
+                peerConfigs().size());
     }
 
     private ApiScopeStatusResponse.PeersStatus peersStatus() {
@@ -237,7 +266,7 @@ public class ApiScopeStatusController {
 
     /** Configured peers as pending when no aggregated repository exists. */
     private PeerAggregationStatus pendingPeers() {
-        var configs = PeerConfigParser.parse(properties.effectivePeers());
+        var configs = peerConfigs();
         if (configs.isEmpty()) return PeerAggregationStatus.none();
         return new PeerAggregationStatus(true, 0, configs.stream()
                 .map(config -> new PeerAggregationStatus.PeerInfo(

@@ -54,8 +54,14 @@ class ProtectionStartupWarningsTest {
     }
 
     @Test
-    void optOutWithTokenConfiguredDoesNotWarn() {
-        assertThat(ProtectionStartupWarnings.messages(
-                settings("token", true, true))).isEmpty();
+    void optOutWithTokenConfiguredStillWarns() {
+        // The policy is OR: an opt-out bypasses the token check, so
+        // setting a token does not restore protection.
+        List<String> warnings = ProtectionStartupWarnings.messages(
+                settings("token", true, true));
+
+        assertThat(warnings).hasSize(2);
+        assertThat(warnings.get(0)).contains("bypasses the token check")
+                .doesNotContain("Set apiscope.admin-token, or");
     }
 }

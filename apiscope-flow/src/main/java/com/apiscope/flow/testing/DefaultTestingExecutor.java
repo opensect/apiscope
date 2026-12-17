@@ -64,8 +64,14 @@ public class DefaultTestingExecutor implements TestingExecutor,
                                   int maxRequestBodyChars, int maxResponseBytes) {
         this.restClient = restClient;
         this.urlBuilder = urlBuilder;
-        this.maxRequestBodyChars = maxRequestBodyChars;
-        this.maxResponseBytes = maxResponseBytes;
+        // Clamp operator values so a negative/overflow setting can
+        // never disable the caps or break execution.
+        this.maxRequestBodyChars = maxRequestBodyChars <= 0
+                ? MAX_REQUEST_BODY_CHARS
+                : Math.min(1_000_000, maxRequestBodyChars);
+        this.maxResponseBytes = maxResponseBytes <= 0
+                ? MAX_RESPONSE_BYTES
+                : Math.min(8 * 1024 * 1024, maxResponseBytes);
     }
 
     /** The URL builder is not a bean here, so forward server coordinates to it. */

@@ -20,6 +20,8 @@ export default function InputBar({ onSend, loading, onStop, disabledReason }) {
   }
 
   const handleKeyDown = (event) => {
+    // IME composition Enter confirms the candidate; it must not send.
+    if (event.nativeEvent?.isComposing || event.isComposing) return
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       submit()

@@ -1,46 +1,21 @@
+import { apiClient } from './client'
 import { distributedTraceUrl } from '../constants/apiUrls'
-import { extractServerMessage } from '../utils/errors'
+import { LIMITS } from '../constants/config'
 
 /**
  * Fetches one distributed trace by ID.
- * Throws an Error with .status (HTTP failures: 404 unknown trace, 403
- * loopback guard) or .kind === 'network'.
+ * Throws an Error with .status (404 unknown trace, 403 loopback-only)
+ * or .kind 'network' / 'timeout'.
  */
-export async function fetchTrace(traceId) {
-  let response
-  try {
-    response = await fetch(distributedTraceUrl(traceId), {
-      headers: { Accept: 'application/json' },
-    })
-  } catch (err) {
-    const error = new Error('The trace request could not reach the backend.')
-    error.kind = 'network'
-    error.cause = err
-    throw error
-  }
-
-  const text = await response.text()
-  let data = null
-  if (text) {
-    try {
-      data = JSON.parse(text)
-    } catch {
-      data = text
-    }
-  }
-
-  if (!response.ok) {
-    const error = new Error(
-      extractServerMessage(data) ?? `HTTP ${response.status}`,
-    )
-    error.status = response.status
-    error.serverMessage = extractServerMessage(data)
-    error.data = data
-    throw error
-  }
+export async function fetchTrace(traceId, signal) {
+  const { data, status } = await apiClient(distributedTraceUrl(traceId), {
+    signal,
+    timeoutMs: LIMITS.traceRequestTimeoutMs,
+    headers: { Accept: 'application/json' },
+  })
   if (!data || typeof data !== 'object') {
     const error = new Error('The trace endpoint returned an unexpected response.')
-    error.status = response.status
+    error.status = status
     error.data = data
     throw error
   }

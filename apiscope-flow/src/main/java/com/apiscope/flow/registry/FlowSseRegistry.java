@@ -7,7 +7,6 @@ import com.apiscope.flow.spi.TraceEventSink;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayDeque;
@@ -56,7 +55,6 @@ import java.util.concurrent.locks.ReentrantLock;
  *       logs it.</li>
  * </ul>
  */
-@Component
 public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
 
     private static final Logger log = LoggerFactory.getLogger(FlowSseRegistry.class);
@@ -72,6 +70,17 @@ public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
 
     /** Minimum interval between opportunistic TTL sweeps. */
     private static final long SWEEP_INTERVAL_MS = 5_000L;
+
+    /**
+     * Max pre-attach step events buffered per trace. Further steps are
+     * dropped (the terminal event always gets through, evicting the
+     * oldest buffered step if needed) so a method-heavy endpoint
+     * cannot grow the buffer without limit before the browser attaches.
+     */
+    static final int MAX_BUFFERED_EVENTS = 500;
+
+    /** Max traces tracked at once; oldest finished traces evict first. */
+    static final int MAX_TRACKED_TRACES = 1_000;
 
     private final ObjectMapper objectMapper;
 
@@ -93,7 +102,11 @@ public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
     @Override
     public void register(String traceId) {
         maybeSweepExpired();
-        // UUIDs make collisions practically impossible; putIfAbsent ensures a
+        if (registry.size() >= MAX_TRACKED_TRACES
+                && !registry.containsKey(traceId)) {
+            evictOldestFinished();
+        }
+        // 32-hex trace ids make collisions practically impossible; putIfAbsent ensures a
         // duplicate registration can never orphan a live entry/emitter.
         registry.putIfAbsent(traceId, new TraceEntry());
     }
@@ -186,9 +199,12 @@ public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
                 if (entry.terminal) return;
                 if (entry.emitter != null) {
                     sendEvent(entry.emitter, "step", event);
-                } else {
+                } else if (entry.buffer.size() < MAX_BUFFERED_EVENTS) {
                     entry.buffer.addLast(new BufferedEvent("step", event));
                 }
+                // else: pre-attach buffer full — drop the step rather
+                // than grow without limit; the terminal event still
+                // gets through (see pushTerminal).
             } finally {
                 entry.lock.unlock();
             }
@@ -257,6 +273,10 @@ public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
                     registry.remove(traceId, entry);
                 } else {
                     // Nobody attached yet: retain for late attach + replay.
+                    // The terminal event always fits: evict oldest steps.
+                    while (entry.buffer.size() >= MAX_BUFFERED_EVENTS) {
+                        entry.buffer.pollFirst();
+                    }
                     entry.buffer.addLast(new BufferedEvent(eventName, payload));
                 }
             } finally {
@@ -294,6 +314,16 @@ public class FlowSseRegistry implements TraceEventSink, TraceEmitterProvider {
         emitter.onTimeout(cleanup);
         emitter.onCompletion(cleanup);
         emitter.onError(error -> cleanup.run());
+    }
+
+    /** Evict finished entries (oldest first) until there is room. */
+    private void evictOldestFinished() {
+        registry.entrySet().stream()
+                .filter(entry -> entry.getValue().terminal)
+                .sorted(java.util.Comparator.comparingLong(
+                        entry -> entry.getValue().terminalAtMillis))
+                .limit(Math.max(1, registry.size() - MAX_TRACKED_TRACES + 1))
+                .forEach(entry -> registry.remove(entry.getKey(), entry.getValue()));
     }
 
     /** Throttled opportunistic eviction of never-attached entries past their TTL. */

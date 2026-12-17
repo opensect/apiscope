@@ -27,6 +27,8 @@ public interface ProductCatalogDao extends JpaRepository<Product, Long> {
     /** Lookup by SKU (e.g. "P001") — used by the Flow Tracer checkout demo. */
     Optional<Product> findBySku(String sku);
 
+    boolean existsBySku(String sku);
+
     /** All products in a given category. */
     List<Product> findByCategory(String category);
 
@@ -83,11 +85,18 @@ public interface ProductCatalogDao extends JpaRepository<Product, Long> {
     @Query("UPDATE Product p SET p.stockQuantity = :qty, p.version = p.version + 1 WHERE p.id = :id")
     int updateStockQuantity(@Param("id") Long id, @Param("qty") int qty);
 
-    /** Atomically set the price. Returns rows updated (0 = unknown id). */
+    /**
+     * Atomically set the price and (when non-null) the sale price; a null
+     * sale price leaves the stored one unchanged. Returns rows updated
+     * (0 = unknown id).
+     */
     @Modifying(clearAutomatically = true)
     @Transactional
-    @Query("UPDATE Product p SET p.price = :price, p.version = p.version + 1 WHERE p.id = :id")
-    int updatePrice(@Param("id") Long id, @Param("price") double price);
+    @Query("UPDATE Product p SET p.price = :price, " +
+           "p.salePrice = COALESCE(:salePrice, p.salePrice), " +
+           "p.version = p.version + 1 WHERE p.id = :id")
+    int updatePrice(@Param("id") Long id, @Param("price") double price,
+                    @Param("salePrice") Double salePrice);
 
     /** Atomically set the lifecycle status. Returns rows updated (0 = unknown id). */
     @Modifying(clearAutomatically = true)
@@ -96,7 +105,9 @@ public interface ProductCatalogDao extends JpaRepository<Product, Long> {
     int updateStatus(@Param("id") Long id, @Param("status") String status);
 
     /**
-     * Native query: ACTIVE products ranked by total units sold in non-cancelled
+     * Native query: ACTIVE products with at least one sale, ranked by total
+     * units sold (ties broken by SKU so the order is deterministic) in
+     * non-cancelled
      * orders created between {@code from} and {@code to} (inclusive).
      * The category filter (empty string = all categories, case-insensitive)
      * and the date range are applied in SQL before {@code LIMIT}, so the
@@ -111,7 +122,8 @@ public interface ProductCatalogDao extends JpaRepository<Product, Long> {
             WHERE p.status = 'ACTIVE'
               AND (:category = '' OR LOWER(p.category) = LOWER(:category))
             GROUP BY p.id, p.sku, p.name, p.category
-            ORDER BY total_sold DESC
+            HAVING COALESCE(SUM(o.quantity), 0) > 0
+            ORDER BY total_sold DESC, p.sku ASC
             LIMIT :limit
             """, nativeQuery = true)
     List<Object[]> findTopSellingProducts(@Param("category") String category,

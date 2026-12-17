@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle, BookOpen, ChevronDown, ChevronRight, Loader2, RefreshCw,
   ScanSearch, Search, SearchX, X, Zap,
@@ -26,7 +26,7 @@ import { endpointService, isLocalEndpoint } from '../utils/serviceName'
  * Loading, load-failure (with Retry), zero-endpoints and no-filter-matches
  * are four distinct, explained states.
  */
-export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed }) {
+export default function ApiExplorer({ active = true, onAskAI, focusEndpoint, onFocusConsumed }) {
   const { endpoints, loading, refreshing, error, reload } = useEndpoints()
   const reindex = useReindex()
   const { phase: statusPhase, status, refresh: refreshStatus } = useStatus()
@@ -41,7 +41,10 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
   // Arriving from a chat source chip: filter to that endpoint and highlight
   // it, once — the highlight stays if the user then clears the search.
   useEffect(() => {
-    if (focusEndpoint) {
+    // Wait for status so a source without a service name can be matched
+    // to the local service exactly, instead of highlighting every
+    // duplicate method+path across services.
+    if (focusEndpoint && statusPhase !== 'loading') {
       setSearch(focusEndpoint.path)
       setFilterMethod(focusEndpoint.method)
       setFilterService(focusEndpoint.serviceName || 'ALL')
@@ -49,15 +52,19 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
       setHighlighted({
         method: focusEndpoint.method,
         path: focusEndpoint.path,
-        serviceName: focusEndpoint.serviceName ?? null,
+        serviceName: focusEndpoint.serviceName ?? localServiceName ?? null,
       })
       onFocusConsumed?.()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusEndpoint])
+  }, [focusEndpoint, statusPhase])
   const { bearerToken: token, setBearerToken: setToken } = useTokens()
   // idle | confirm | running | done
-  const [warmup, setWarmup] = useState({ phase: 'idle', done: 0, total: 0, ok: 0, failed: 0 })
+  const [warmup, setWarmup] = useState({
+    phase: 'idle', done: 0, total: 0, ok: 0, responded: 0,
+    respondedStatuses: {}, failed: 0, skippedDelete: 0, cancelled: false,
+  })
+  const warmupAbortRef = useRef(null)
 
   const handleTokenChange = setToken
 
@@ -72,15 +79,28 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
     () => endpoints.filter((endpoint) => isLocalEndpoint(endpoint, localServiceName)),
     [endpoints, localServiceName],
   )
+  const eligibleWarmup = useMemo(
+    () => localEndpoints.filter((e) => e.httpMethod.toUpperCase() !== 'DELETE'),
+    [localEndpoints],
+  )
+  const skippedDeleteCount = localEndpoints.length - eligibleWarmup.length
   const runWarmup = useCallback(async () => {
-    setWarmup({ phase: 'running', done: 0, total: localEndpoints.length, ok: 0, failed: 0 })
-    const result = await warmupAllEndpoints(localEndpoints, (done, total) => {
-      setWarmup((prev) => ({ ...prev, done, total }))
-    })
+    const controller = new AbortController()
+    warmupAbortRef.current = controller
     setWarmup({
-      phase: 'done', done: localEndpoints.length, total: localEndpoints.length, ...result,
+      phase: 'running', done: 0, total: eligibleWarmup.length, ok: 0,
+      responded: 0, respondedStatuses: {}, failed: 0,
+      skippedDelete: skippedDeleteCount, cancelled: false,
     })
-  }, [localEndpoints])
+    const result = await warmupAllEndpoints(localEndpoints, {
+      token,
+      signal: controller.signal,
+      onProgress: (done, total) =>
+        setWarmup((prev) => ({ ...prev, done, total })),
+    })
+    setWarmup((prev) => ({ ...prev, phase: 'done', ...result }))
+  }, [localEndpoints, eligibleWarmup.length, skippedDeleteCount, token])
+  const cancelWarmup = useCallback(() => warmupAbortRef.current?.abort(), [])
 
   const methods = useMemo(
     () => ['ALL', ...new Set(endpoints.map((endpoint) => endpoint.httpMethod))],
@@ -177,8 +197,12 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
             <button
               type="button"
               onClick={() => setWarmup((prev) => ({ ...prev, phase: 'confirm' }))}
-              disabled={loading || localEndpoints.length === 0 || warmup.phase === 'running'}
-              title="Call every endpoint once so metrics badges show real values"
+              disabled={loading || eligibleWarmup.length === 0 || warmup.phase === 'running'}
+              title={
+                eligibleWarmup.length === 0
+                  ? 'No warmable endpoints: DELETE endpoints are never called by warm-up'
+                  : 'Call every endpoint once (except DELETE) so metrics badges show real values'
+              }
               className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-ink-800 px-3.5 py-2 text-sm font-semibold text-slate-200 transition-colors hover:border-amber-500/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
             >
               {warmup.phase === 'running' ? (
@@ -284,10 +308,16 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
 
           <WarmupNotice
             warmup={warmup}
-            endpointCount={localEndpoints.length}
+            endpointCount={eligibleWarmup.length}
+            skippedDeleteCount={skippedDeleteCount}
             onConfirm={runWarmup}
+            onCancel={cancelWarmup}
             onDismiss={() =>
-              setWarmup({ phase: 'idle', done: 0, total: 0, ok: 0, failed: 0 })
+              setWarmup({
+                phase: 'idle', done: 0, total: 0, ok: 0, responded: 0,
+                respondedStatuses: {}, failed: 0, skippedDelete: 0,
+                cancelled: false,
+              })
             }
           />
 
@@ -419,6 +449,7 @@ export default function ApiExplorer({ onAskAI, focusEndpoint, onFocusConsumed })
                         endpoint={endpoint}
                         onAskAI={onAskAI}
                         token={token}
+                        active={active}
                         localServiceName={localServiceName}
                         highlighted={
                           highlighted != null &&

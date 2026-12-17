@@ -30,18 +30,19 @@ public class RestClientBillingClient implements BillingDownstreamClient {
     }
 
     @Override
-    public InvoiceResponse createInvoice(CreateInvoiceRequest request,
-                                         ClientCallContext context) {
+    public DownstreamResult createInvoice(CreateInvoiceRequest request,
+                                          ClientCallContext context) {
         try {
-            InvoiceResponse body = restClient.post()
+            org.springframework.http.ResponseEntity<InvoiceResponse> response =
+                    restClient.post()
                     .uri("/api/v1/billing/invoices")
                     .contentType(MediaType.APPLICATION_JSON)
                     .accept(MediaType.APPLICATION_JSON)
                     .headers(headers -> applyContext(headers, context))
                     .body(request)
                     .retrieve()
-                    .body(InvoiceResponse.class);
-            return requireBody(body);
+                    .toEntity(InvoiceResponse.class);
+            return result(response);
         } catch (HttpStatusCodeException ex) {
             throw DownstreamErrors.fromStatus(technique(),
                     ex.getStatusCode().value(), ex.getResponseBodyAsString(), ex);
@@ -55,15 +56,16 @@ public class RestClientBillingClient implements BillingDownstreamClient {
     }
 
     @Override
-    public InvoiceResponse getInvoice(Long invoiceId, ClientCallContext context) {
+    public DownstreamResult getInvoice(Long invoiceId, ClientCallContext context) {
         try {
-            InvoiceResponse body = restClient.get()
+            org.springframework.http.ResponseEntity<InvoiceResponse> response =
+                    restClient.get()
                     .uri("/api/v1/billing/invoices/{id}", invoiceId)
                     .accept(MediaType.APPLICATION_JSON)
                     .headers(headers -> applyContext(headers, context))
                     .retrieve()
-                    .body(InvoiceResponse.class);
-            return requireBody(body);
+                    .toEntity(InvoiceResponse.class);
+            return result(response);
         } catch (HttpStatusCodeException ex) {
             throw DownstreamErrors.fromStatus(technique(),
                     ex.getStatusCode().value(), ex.getResponseBodyAsString(), ex);
@@ -76,12 +78,17 @@ public class RestClientBillingClient implements BillingDownstreamClient {
         }
     }
 
-    private InvoiceResponse requireBody(InvoiceResponse body) {
-        if (body == null) {
+    private DownstreamResult result(
+            org.springframework.http.ResponseEntity<InvoiceResponse> response) {
+        if (response.getBody() == null) {
             throw DownstreamErrors.unavailable(technique(),
                     "Downstream billing service returned an empty body", null);
         }
-        return body;
+        java.net.URI location = response.getHeaders().getLocation();
+        return new DownstreamResult(response.getBody(),
+                response.getStatusCode().value(),
+                location == null ? null : location.toString(),
+                response.getHeaders().getFirst("X-Request-Id"));
     }
 
     private void applyContext(HttpHeaders headers, ClientCallContext context) {

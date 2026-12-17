@@ -1,5 +1,6 @@
 package com.apiscope.core.ingestor;
 
+import com.apiscope.core.config.EmbeddingIdentity;
 import com.apiscope.core.config.VectorStoreMarker;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import org.junit.jupiter.api.DisplayName;
@@ -52,6 +53,7 @@ class IngestorStaleAndMarkerTest extends ApiDocumentIngestorTestSupport {
         List<Document> documents = EndpointDocuments.toDocuments(endpoints);
         VectorStoreMarker.write(properties().vectorStorePath(),
                 EndpointDocuments.fingerprint(documents),
+                EmbeddingIdentity.of(properties()),
                 java.util.Set.of(documents.get(0).getId()));
 
         // Fresh ingestor (simulated restart) over the same store path.
@@ -136,4 +138,40 @@ class IngestorStaleAndMarkerTest extends ApiDocumentIngestorTestSupport {
         assertThat(captor.getValue()).hasSize(1);
         assertThat(ingestor.ingestStatus().indexedDocuments()).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("old marker without embedding identity re-ingests once")
+    void oldMarkerWithoutIdentity_reingests() throws Exception {
+        List<ApiEndpointMetadata> endpoints = List.of(endpoint("/api/users", "GET"));
+        List<Document> documents = EndpointDocuments.toDocuments(endpoints);
+        // Pre-identity marker format.
+        VectorStoreMarker.write(properties().vectorStorePath(),
+                EndpointDocuments.fingerprint(documents),
+                java.util.Set.of(documents.get(0).getId()));
+
+        ApiDocumentIngestor restarted =
+                new ApiDocumentIngestor(vectorStoreProvider, properties());
+        restarted.onScanCompleted(eventWith(endpoints));
+
+        verify(vectorStore, times(1)).add(any());
+        // And the rewritten marker now carries the identity.
+        assertThat(VectorStoreMarker.read(properties().vectorStorePath())
+                .orElseThrow().embeddingIdentity()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("marker write failure removes the stale marker")
+    void markerWriteFailure_deletesStaleMarker() throws Exception {
+        // A directory where the marker file belongs makes the write fail.
+        java.nio.file.Path markerDir =
+                java.nio.file.Path.of(properties().vectorStorePath() + ".meta");
+        Files.createDirectories(markerDir);
+
+        ingestor.onScanCompleted(eventWith(
+                List.of(endpoint("/api/users", "GET"))));
+
+        assertThat(ingestor.ingestStatus().ingested()).isTrue();
+        assertThat(Files.exists(markerDir)).isFalse();
+    }
+
 }

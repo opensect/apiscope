@@ -47,8 +47,14 @@ public class BeanGraphService {
 
     private volatile Snapshot cached;
 
-    /** Cached graph plus the included bean types (for schema linking). */
-    record Snapshot(BeanGraphResponse graph, Map<String, BeanCandidate> candidates) {}
+    /**
+     * Graph plus the included bean types (for schema linking).
+     * {@code cacheable} is false for failures and transient states (for
+     * example controllers seen before the endpoint scan finished): those
+     * are recomputed on the next request instead of being cached forever.
+     */
+    record Snapshot(BeanGraphResponse graph, Map<String, BeanCandidate> candidates,
+                    boolean cacheable) {}
 
     public BeanGraphService(ApplicationContext context,
                             EndpointRepository endpointRepository,
@@ -70,12 +76,19 @@ public class BeanGraphService {
         return snapshot().candidates();
     }
 
+    /** Whether the current graph is a settled, cacheable result. */
+    boolean snapshotCacheable() {
+        return snapshot().cacheable();
+    }
+
     private Snapshot snapshot() {
         Snapshot local = cached;
         if (local != null) return local;
         synchronized (this) {
-            if (cached == null) cached = compute();
-            return cached;
+            if (cached != null) return cached;
+            Snapshot computed = compute();
+            if (computed.cacheable()) cached = computed;
+            return computed;
         }
     }
 
@@ -90,7 +103,7 @@ public class BeanGraphService {
                     + "); no beans are shown. The application itself is unaffected.");
             return new Snapshot(new BeanGraphResponse(
                     System.currentTimeMillis(), List.of(), List.of(), false,
-                    warnings), Map.of());
+                    warnings), Map.of(), false);
         }
     }
 
@@ -158,7 +171,22 @@ public class BeanGraphService {
 
         BeanGraphResponse graph = new BeanGraphResponse(
                 System.currentTimeMillis(), nodes, edges, truncated, warnings);
-        return new Snapshot(graph, Map.copyOf(byName));
+        // Before the endpoint scan finishes (or when endpoint linking
+        // failed) controller nodes have no endpoints yet: do not cache,
+        // so the next request recomputes with the scanned endpoints.
+        boolean transientState = !scanCompleted()
+                || warnings.stream().anyMatch(warning ->
+                        warning.startsWith("Endpoints could not be linked"));
+        return new Snapshot(graph, Map.copyOf(byName), !transientState);
+    }
+
+    private boolean scanCompleted() {
+        try {
+            return endpointRepository == null
+                    || endpointRepository.scanCompleted();
+        } catch (Throwable ex) {
+            return false;
+        }
     }
 
     /** Signals "type unknown without instantiating" — counted, not warned per bean. */

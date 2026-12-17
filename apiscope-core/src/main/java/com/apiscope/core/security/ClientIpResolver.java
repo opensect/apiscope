@@ -39,7 +39,45 @@ public class ClientIpResolver {
                         .filter(Objects::nonNull)
                         .map(String::strip)
                         .filter(proxy -> !proxy.isEmpty())
+                        .map(ClientIpResolver::normaliseAddress)
                         .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /**
+     * Canonical form for comparison: brackets/zone/port stripped, IPv6
+     * compressed, IPv4-mapped IPv6 ({@code ::ffff:127.0.0.1}) folded to
+     * IPv4 — so a trusted proxy listed in one form matches in another.
+     * Non-literals are returned trimmed but otherwise unchanged.
+     */
+    static String normaliseAddress(String address) {
+        if (address == null) return "";
+        String value = address.strip();
+        if (value.startsWith("[") && value.endsWith("]")) {
+            value = value.substring(1, value.length() - 1);
+        }
+        int zone = value.indexOf('%');
+        if (zone >= 0) value = value.substring(0, zone);
+        // IPv4 with port, as some proxies append: 203.0.113.7:1234
+        if (value.matches("\\d+\\.\\d+\\.\\d+\\.\\d+:\\d+")) {
+            value = value.substring(0, value.lastIndexOf(':'));
+        }
+        if (!isIpLiteral(value)) return value;
+        try {
+            byte[] bytes = InetAddress.getByName(value).getAddress();
+            if (bytes.length == 16 && isV4Mapped(bytes)) {
+                return (bytes[12] & 0xff) + "." + (bytes[13] & 0xff) + "."
+                        + (bytes[14] & 0xff) + "." + (bytes[15] & 0xff);
+            }
+            return InetAddress.getByAddress(bytes).getHostAddress()
+                    .toLowerCase(java.util.Locale.ROOT);
+        } catch (UnknownHostException | RuntimeException ex) {
+            return value;
+        }
+    }
+
+    private static boolean isV4Mapped(byte[] bytes) {
+        for (int i = 0; i < 10; i++) if (bytes[i] != 0) return false;
+        return bytes[10] == (byte) 0xff && bytes[11] == (byte) 0xff;
     }
 
     /**
@@ -50,7 +88,7 @@ public class ClientIpResolver {
         if (request == null) return Optional.empty();
         String remoteAddr = request.getRemoteAddr();
         if (remoteAddr == null || remoteAddr.isBlank()) return Optional.empty();
-        remoteAddr = remoteAddr.strip();
+        remoteAddr = normaliseAddress(remoteAddr);
         if (!trustedProxies.contains(remoteAddr)) return Optional.of(remoteAddr);
 
         String forwarded = request.getHeader("X-Forwarded-For");
@@ -59,13 +97,19 @@ public class ClientIpResolver {
         List<String> chain = new ArrayList<>();
         for (String hop : forwarded.split(",")) {
             String trimmed = hop.strip();
-            if (!trimmed.isEmpty()) chain.add(trimmed);
+            if (!trimmed.isEmpty()) chain.add(normaliseAddress(trimmed));
         }
         chain.add(remoteAddr);
 
         int index = chain.size() - 1;
         while (index > 0 && trustedProxies.contains(chain.get(index))) {
             index--;
+        }
+        if (trustedProxies.contains(chain.get(index))) {
+            // Every hop is a trusted proxy: the real client is not in the
+            // chain at all. Fail closed (unknown, never loopback) instead
+            // of mistaking the leftmost proxy for the client.
+            return Optional.empty();
         }
         return Optional.of(chain.get(index));
     }

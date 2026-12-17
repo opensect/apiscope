@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { BarChart3, CheckCircle2, Zap } from 'lucide-react'
 import { useEndpointMetrics } from '../hooks/useEndpointMetrics'
 
@@ -7,13 +8,30 @@ import { useEndpointMetrics } from '../hooks/useEndpointMetrics'
  * traffic yet, network error — resolves to the text "Metrics not
  * available" instead of spinning forever.
  */
-export default function MetricsBadges({ path, method }) {
+export default function MetricsBadges({ path, method, active = true }) {
+  // Only fetch for rows near the viewport in the active view — a long
+  // Explorer must not fire a metrics request per endpoint up front.
+  const rootRef = useRef(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const element = rootRef.current
+    if (!element || typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return undefined
+    }
+    const observer = new IntersectionObserver(
+      (entries) => setVisible(entries.some((entry) => entry.isIntersecting)),
+      { rootMargin: '240px' },
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const { avgResponseMs, successRate, totalRequests, available, ready } =
-    useEndpointMetrics(path, method)
+    useEndpointMetrics(path, method, active && visible)
 
   if (!ready) {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1.5" role="status" aria-label="Loading metrics">
+      <span ref={rootRef} className="inline-flex shrink-0 items-center gap-1.5" role="status" aria-label="Loading metrics">
         <span className="h-5 w-16 animate-pulse rounded-md bg-white/10" aria-hidden="true" />
         <span className="h-5 w-16 animate-pulse rounded-md bg-white/10" aria-hidden="true" />
       </span>
@@ -23,6 +41,7 @@ export default function MetricsBadges({ path, method }) {
   if (!available || avgResponseMs == null || successRate == null) {
     return (
       <span
+        ref={rootRef}
         className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-slate-400"
         title="No metrics for this endpoint yet. Metrics need spring-boot-starter-actuator and at least one request to the endpoint — try “Warm Up Metrics” above."
       >
@@ -48,7 +67,7 @@ export default function MetricsBadges({ path, method }) {
     totalRequests == null ? '' : ` across ${totalRequests} request${totalRequests === 1 ? '' : 's'}`
 
   return (
-    <span className="inline-flex shrink-0 flex-wrap items-center gap-1.5">
+    <span ref={rootRef} className="inline-flex shrink-0 flex-wrap items-center gap-1.5">
       <span
         title={`Average response time${requestsNote} (Micrometer)`}
         className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${responseTone}`}

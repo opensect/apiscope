@@ -1,5 +1,7 @@
 package com.apiscope.core.security;
 
+import com.apiscope.core.config.JsonEscapes;
+import com.apiscope.core.peers.PeerEndpointClient;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -8,6 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import java.io.IOException;
 import java.util.Optional;
 
 /**
@@ -19,8 +22,19 @@ import java.util.Optional;
  * The flow module additionally guards its execute endpoints itself, so they
  * stay protected even if this interceptor is absent.
  *
+ * <p>Paths are matched on the decoded lookup path Spring routes on
+ * ({@link RequestPaths}), never the raw URI, so encoded or
+ * semicolon-suffixed variants cannot slip past.</p>
+ *
+ * <p>It also verifies the peer token on {@code GET
+ * /apiscope/api/endpoints} when one is configured
+ * ({@code apiscope.peer-token}): peer services already send it, so a
+ * remote caller without a valid peer token, admin token or login is
+ * refused, while loopback callers (the local UI) are unaffected. With no
+ * peer token configured the endpoint keeps its existing behaviour.</p>
+ *
  * <p>Denials are HTTP 403 with a JSON {@code {"error": "..."}} body naming
- * the fix. The admin token value is never logged or returned.</p>
+ * the fix. Token values are never logged or returned.</p>
  */
 public class ProtectedEndpointInterceptor implements HandlerInterceptor {
 
@@ -30,6 +44,7 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
     private final ProtectionSettings settings;
     private final ClientIpResolver clientIpResolver;
     private final AdminTokenChecker adminTokenChecker;
+    private final AdminTokenChecker peerTokenChecker;
     private final AuthenticatedUserDetector authenticatedUserDetector;
 
     public ProtectedEndpointInterceptor(ProtectionSettings settings) {
@@ -42,6 +57,7 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
         this.settings = settings;
         this.clientIpResolver = new ClientIpResolver(settings.trustedProxies());
         this.adminTokenChecker = new AdminTokenChecker(settings.adminToken());
+        this.peerTokenChecker = new AdminTokenChecker(settings.peerToken());
         this.authenticatedUserDetector = authenticatedUserDetector;
     }
 
@@ -49,12 +65,24 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request,
                              HttpServletResponse response,
                              Object handler) throws Exception {
+        String path = RequestPaths.pathWithinApp(request);
         Optional<ProtectedEndpoints.Group> group =
-                ProtectedEndpoints.groupFor(request.getMethod(), pathWithinApp(request));
-        if (group.isEmpty()) return true;
+                ProtectedEndpoints.groupFor(request.getMethod(), path);
+        if (group.isPresent()) {
+            return checkProtected(request, response, group.get(), path);
+        }
+        if (isEndpointsRead(request, path) && settings.peerTokenConfigured()) {
+            return checkEndpointsRead(request, response, path);
+        }
+        return true;
+    }
 
+    private boolean checkProtected(HttpServletRequest request,
+                                   HttpServletResponse response,
+                                   ProtectedEndpoints.Group group,
+                                   String path) throws IOException {
         boolean allowed = ProtectionPolicy.isAllowed(
-                group.get(),
+                group,
                 settings,
                 clientIpResolver.isLoopbackClient(request),
                 adminTokenChecker.matches(
@@ -64,47 +92,52 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
 
         log.warn("[APIScope] Blocked protected {} {} from a remote, unauthenticated "
                         + "caller (no valid {} header).",
-                request.getMethod(), pathWithinApp(request),
+                request.getMethod(), path,
                 ProtectedEndpoints.ADMIN_TOKEN_HEADER);
-        response.setStatus(HttpStatus.FORBIDDEN.value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.getWriter().write("{\"error\":\""
-                + escapeJson(ProtectionPolicy.denialMessage(group.get())) + "\"}");
+        deny(response, ProtectionPolicy.denialMessage(group));
         return false;
     }
 
-    /** Request path without the servlet context path, so a host app deployed
-     *  under e.g. {@code /myapp} is still matched against the endpoint paths. */
-    private static String pathWithinApp(HttpServletRequest request) {
-        String uri = request.getRequestURI();
-        if (uri == null) return "";
-        String contextPath = request.getContextPath();
-        if (contextPath != null && !contextPath.isEmpty()
-                && uri.startsWith(contextPath)) {
-            return uri.substring(contextPath.length());
+    /** GET/HEAD of the endpoint list (HEAD is served by the GET handler). */
+    private boolean isEndpointsRead(HttpServletRequest request, String path) {
+        String method = request.getMethod();
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+            return false;
         }
-        return uri;
+        String normalised = path.length() > 1 && path.endsWith("/")
+                ? path.substring(0, path.length() - 1) : path;
+        return ProtectedEndpoints.ENDPOINTS_PATH.equals(normalised);
     }
 
-    private static String escapeJson(String text) {
-        StringBuilder escaped = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            switch (c) {
-                case '"' -> escaped.append("\\\"");
-                case '\\' -> escaped.append("\\\\");
-                case '\n' -> escaped.append("\\n");
-                case '\r' -> escaped.append("\\r");
-                case '\t' -> escaped.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        escaped.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        escaped.append(c);
-                    }
-                }
-            }
-        }
-        return escaped.toString();
+    private boolean checkEndpointsRead(HttpServletRequest request,
+                                       HttpServletResponse response,
+                                       String path) throws IOException {
+        boolean allowed = clientIpResolver.isLoopbackClient(request)
+                || peerTokenChecker.matches(
+                        request.getHeader(PeerEndpointClient.PEER_TOKEN_HEADER))
+                || adminTokenChecker.matches(
+                        request.getHeader(ProtectedEndpoints.ADMIN_TOKEN_HEADER))
+                || authenticatedUserDetector.isAuthenticatedUser();
+        if (allowed) return true;
+
+        log.warn("[APIScope] Blocked remote {} {} without a valid {} header "
+                        + "(a peer token is configured).",
+                request.getMethod(), path, PeerEndpointClient.PEER_TOKEN_HEADER);
+        deny(response, "This APIScope endpoint list is protected because a peer "
+                + "token is configured, so it was not returned. Call it from this "
+                + "computer (localhost), send the configured token in the "
+                + PeerEndpointClient.PEER_TOKEN_HEADER + " header (peer services "
+                + "do this automatically), send a valid "
+                + ProtectedEndpoints.ADMIN_TOKEN_HEADER + " header, or log in to "
+                + "this app first.");
+        return false;
+    }
+
+    private void deny(HttpServletResponse response, String message)
+            throws IOException {
+        response.setStatus(HttpStatus.FORBIDDEN.value());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.getWriter().write(
+                "{\"error\":\"" + JsonEscapes.escape(message) + "\"}");
     }
 }

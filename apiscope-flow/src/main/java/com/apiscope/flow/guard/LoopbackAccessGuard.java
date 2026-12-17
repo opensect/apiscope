@@ -4,60 +4,77 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.net.InetAddress;
-import java.net.UnknownHostException;
+import java.util.List;
 
 /**
- * Loopback-only caller check for the read-only trace/span endpoints
- * (flow trace stream, merged traces, peer spans). The mutating execute
- * endpoints use {@link MutatingAccessGuard} instead (loopback, admin token,
- * or login); trace reads deliberately do <em>not</em> accept the admin token
- * or a login, so their access is never broadened by the execute policy.
- * Trace reads stay loopback-only unless
- * {@code apiscope.flow.allow-remote-access=true} is set (only safe when the
- * host app provides its own authentication in front of
- * {@code /apiscope/api/**}).
+ * Loopback-only caller check for the read-only trace/span/graph endpoints
+ * (flow trace stream, merged traces, peer spans, topology graph). The
+ * mutating execute endpoints use {@link MutatingAccessGuard} instead
+ * (loopback, admin token, or login); trace reads deliberately do
+ * <em>not</em> accept the admin token or a login, so their access is
+ * never broadened by the execute policy.
  *
- * <p>The check uses the connection's remote address only —
- * {@code X-Forwarded-For} is deliberately not trusted, so behind a
- * same-host reverse proxy every caller looks like loopback and the
- * proxy/host app must enforce access control. Fails closed: an
- * unparseable/absent remote address is treated as remote.</p>
+ * <p>{@code apiscope.flow.allow-remote-access=true} does <em>not</em>
+ * open these reads: that opt-out is scoped to the execute endpoints
+ * only, exactly as documented. (The peer-span endpoint additionally
+ * accepts a valid peer token — see {@code TraceController}.)</p>
+ *
+ * <p>The client address is resolved with {@link FlowClientIpResolver},
+ * the same resolver the mutating guard uses: {@code X-Forwarded-For} is
+ * honoured only when the immediate peer is listed in
+ * {@code apiscope.rate-limit.trusted-proxies}, and an all-trusted chain
+ * fails closed. Behind a same-host reverse proxy that is <em>not</em>
+ * listed as trusted, every caller still looks like loopback, so list
+ * the proxy as trusted or enforce access control in the proxy/host app.
+ * Fails closed: an unparseable/absent address is treated as remote.</p>
  */
 public class LoopbackAccessGuard {
 
     private static final Logger log = LoggerFactory.getLogger(LoopbackAccessGuard.class);
 
-    private final boolean allowRemoteAccess;
     private final String featureName;
+    private final FlowClientIpResolver clientIpResolver;
 
-    public LoopbackAccessGuard(boolean allowRemoteAccess, String featureName) {
-        this.allowRemoteAccess = allowRemoteAccess;
+    /** Read guard honouring the configured trusted-proxy list. */
+    public LoopbackAccessGuard(String featureName, List<String> trustedProxies) {
         this.featureName = featureName;
+        this.clientIpResolver = new FlowClientIpResolver(trustedProxies);
+    }
+
+    /** Read guard with no trusted proxies (socket address only). */
+    public LoopbackAccessGuard(String featureName) {
+        this(featureName, List.of());
+    }
+
+    /**
+     * Compatibility constructor. The {@code allowRemoteAccess} flag is
+     * deliberately ignored: it opens only the execute endpoints, never
+     * trace/graph reads.
+     *
+     * @deprecated use {@link #LoopbackAccessGuard(String, List)} so the
+     * trusted-proxy list is honoured
+     */
+    @Deprecated
+    public LoopbackAccessGuard(boolean allowRemoteAccess, String featureName) {
+        this(featureName, List.of());
     }
 
     public boolean isCallerAllowed(HttpServletRequest httpRequest) {
-        if (allowRemoteAccess) return true;
-        try {
-            String remoteAddr = httpRequest != null ? httpRequest.getRemoteAddr() : null;
-            if (remoteAddr == null || remoteAddr.isBlank()) return false;
-            // getRemoteAddr() returns an IP literal from the container, so
-            // getByName parses it without a DNS lookup.
-            boolean loopback = InetAddress.getByName(remoteAddr.trim()).isLoopbackAddress();
-            if (!loopback) {
-                log.warn("{}: rejected non-loopback caller {}", featureName, remoteAddr);
-            }
-            return loopback;
-        } catch (UnknownHostException | RuntimeException e) {
-            log.warn("{}: could not verify caller address, rejecting: {}",
-                    featureName, e.toString());
-            return false;
+        boolean loopback = httpRequest != null
+                && clientIpResolver.isLoopbackClient(httpRequest);
+        if (!loopback) {
+            log.warn("{}: rejected non-loopback caller {}", featureName,
+                    httpRequest == null ? null : httpRequest.getRemoteAddr());
         }
+        return loopback;
     }
 
-    /** Plain-English rejection message naming the opt-in property. */
+    /** Plain-English rejection message; names the real fixes only. */
     public String rejectionMessage() {
-        return featureName + " is restricted to loopback callers; "
-                + "set apiscope.flow.allow-remote-access=true to allow remote access";
+        return featureName + " reads are restricted to loopback callers for "
+                + "safety, so this request was not served. Open APIScope on "
+                + "the computer running the app (localhost) to use it. Note "
+                + "that apiscope.flow.allow-remote-access=true opens only the "
+                + "execute endpoints, not trace or graph reads.";
     }
 }

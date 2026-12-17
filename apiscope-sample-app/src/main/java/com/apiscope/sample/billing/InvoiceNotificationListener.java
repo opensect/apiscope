@@ -2,7 +2,8 @@ package com.apiscope.sample.billing;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.event.EventListener;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 
@@ -30,8 +31,15 @@ public class InvoiceNotificationListener {
                                String receiptReference, Instant processedAt, String threadName) {
     }
 
+    /**
+     * Runs only after the creating transaction commits: a rolled-back
+     * invoice must not produce a receipt notification. {@code @Async}
+     * keeps it off the request thread; fallbackExecution covers the
+     * (test-only) case of an event published without a transaction.
+     */
     @Async
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT,
+            fallbackExecution = true)
     public void onInvoiceCreated(InvoiceCreatedEvent event) {
         String receiptReference = "RCPT-" + event.invoiceNumber();
         log.info("Receipt {} generated for {} ({} {}) — notification queued for {}",

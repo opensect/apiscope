@@ -56,8 +56,8 @@ public class OpenAiLlmProviderConfig {
     public LlmPort apiscopeOpenAiLlmPort(ApiScopeProperties properties,
                                          Environment environment) {
         LlmSettings.Side side = LlmSettings.resolve(properties.llm(), LlmSettings.envLookup(environment)).chat();
-        log.info("[APIScope] LLM chat provider: openai, model '{}'", side.model());
-        return OpenAiCompatibleModels.chatLlmPort(side);
+        log.info("[APIScope] LLM chat provider: openai, model \'{}\'", LogSanitizer.model(side.model()));
+        return OpenAiCompatibleModels.chatLlmPort(side, environment);
     }
 
     @Bean
@@ -67,8 +67,8 @@ public class OpenAiLlmProviderConfig {
     public ApiscopeEmbeddingModel apiscopeOpenAiEmbeddingModel(
             ApiScopeProperties properties, Environment environment) {
         LlmSettings.Side side = LlmSettings.resolve(properties.llm(), LlmSettings.envLookup(environment)).embedding();
-        log.info("[APIScope] Embedding provider: openai, model '{}'", side.model());
-        return OpenAiCompatibleModels.embeddingModel(side);
+        log.info("[APIScope] Embedding provider: openai, model \'{}\'", LogSanitizer.model(side.model()));
+        return OpenAiCompatibleModels.embeddingModel(side, environment);
     }
 
     /** Provider definition discovered via ServiceLoader; see LlmProviderDefinition. */

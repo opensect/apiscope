@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,7 +17,8 @@ import java.util.UUID;
 public class SupportController {
 
     @PostMapping("/tickets")
-    public ResponseEntity<Map<String, Object>> createTicket(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createTicket(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "ticketId", "TKT-" + System.currentTimeMillis(),
                 "status", "OPEN",
@@ -32,7 +35,7 @@ public class SupportController {
                 "priority", "HIGH",
                 "assignedAgent", "agent_042",
                 "messages", List.of(
-                        Map.of("from", "CUSTOMER", "message", "My order hasn't arrived", "timestamp", "2026-04-28T10:00:00Z")
+                        Map.of("from", "CUSTOMER", "message", "My order hasn't arrived", "timestamp", java.time.Instant.now().minusSeconds(86400).toString())
                 )
         ));
     }
@@ -40,21 +43,24 @@ public class SupportController {
     @PostMapping("/tickets/{ticketId}/reply")
     public ResponseEntity<Map<String, Object>> replyToTicket(
             @PathVariable String ticketId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("ticketId", ticketId, "messageId", UUID.randomUUID().toString(), "sent", true));
     }
 
     @PatchMapping("/tickets/{ticketId}/status")
     public ResponseEntity<Map<String, Object>> updateStatus(
             @PathVariable String ticketId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("ticketId", ticketId, "status", request.getOrDefault("status", "OPEN")));
     }
 
     @PostMapping("/tickets/{ticketId}/escalate")
     public ResponseEntity<Map<String, Object>> escalateTicket(
             @PathVariable String ticketId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "ticketId", ticketId,
                 "escalatedTo", request.getOrDefault("escalateTo", "TIER2"),
@@ -97,7 +103,8 @@ public class SupportController {
     @PutMapping("/knowledge-base/articles/{articleId}")
     public ResponseEntity<Map<String, Object>> upsertArticle(
             @PathVariable String articleId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("articleId", articleId, "saved", true, "published", request.getOrDefault("published", false)));
     }
 

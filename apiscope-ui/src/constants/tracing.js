@@ -3,7 +3,7 @@
  * Kind values come from the backend; unknown kinds degrade to "internal"
  * styling with the raw kind shown as text.
  */
-export const SPAN_KINDS = {
+const SPAN_KINDS = {
   server: { label: 'Server', barClass: 'fill-violet-500', textClass: 'text-violet-200' },
   client: { label: 'Client', barClass: 'fill-sky-500', textClass: 'text-sky-200' },
   db: { label: 'Database', barClass: 'fill-emerald-500', textClass: 'text-emerald-200' },

@@ -18,7 +18,15 @@ export default function TrafficHeatmap({ endpoints, bucketStarts, selectedKey, o
       <table className="w-full border-collapse text-sm">
         <caption className="sr-only">
           Requests per endpoint per time bucket. Darker cells mean more requests; a red dot
-          means errors occurred in that bucket.
+          means errors occurred in that bucket. Summary:{' '}
+          {endpoints
+            .map(
+              (endpoint) =>
+                `${endpoint.method} ${endpoint.path}: ${endpoint.total ?? 0} requests, ${endpoint.errors ?? 0} errors`,
+            )
+            .join('; ')}
+          . Select an endpoint row to inspect it; cells are clickable but
+          not individual tab stops.
         </caption>
         <thead>
           <tr className="border-b border-line bg-ink-900">
@@ -28,7 +36,7 @@ export default function TrafficHeatmap({ endpoints, bucketStarts, selectedKey, o
             {bucketStarts.map((start) => (
               <th
                 key={start}
-                className="px-1 py-2 text-center font-mono text-[11px] font-medium whitespace-nowrap text-slate-400"
+                className="px-1 py-2 text-center font-mono text-xs font-medium whitespace-nowrap text-slate-400"
               >
                 {formatClock(start).slice(0, 5)}
               </th>
@@ -83,13 +91,21 @@ export default function TrafficHeatmap({ endpoints, bucketStarts, selectedKey, o
                     <td key={start} className="p-0.5 text-center">
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={() => onSelect(endpoint, bucket ?? { startEpochMs: start, requests: 0, errors: 0 })}
                         aria-label={`${endpoint.method} ${endpoint.path} at ${formatClock(start)}: ${requests} requests, ${errors} errors`}
                         title={`${formatClock(start)} · ${formatCount(requests)} requests · ${formatCount(errors)} errors${bucket?.avgMs != null ? ` · avg ${formatMs(bucket.avgMs)}` : ''}`}
-                        className="relative flex h-8 w-full min-w-9 items-center justify-center rounded-md font-mono text-[11px] font-semibold text-white transition-transform hover:scale-105"
-                        style={{ backgroundColor: background }}
+                        className="relative flex h-8 w-full min-w-9 items-center justify-center overflow-hidden rounded-md font-mono text-xs font-semibold text-white transition-transform hover:scale-105"
                       >
-                        {requests > 0 ? requests : ''}
+                        <svg
+                          className="absolute inset-0 h-full w-full"
+                          aria-hidden="true"
+                          preserveAspectRatio="none"
+                          viewBox="0 0 10 10"
+                        >
+                          <rect width="10" height="10" fill={background} />
+                        </svg>
+                        <span className="relative">{requests > 0 ? requests : ''}</span>
                         {errors > 0 && (
                           <span
                             aria-hidden="true"

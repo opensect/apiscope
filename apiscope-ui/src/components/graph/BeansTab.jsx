@@ -21,13 +21,13 @@ const LEGEND = LAYERS.map((layer) => ({
  * Search highlights matches, selecting a bean highlights its upstream
  * and downstream dependencies, and the detail panel lists both sides.
  */
-export default function BeansTab({ onOpenEndpoint }) {
+export default function BeansTab({ active = true, onOpenEndpoint }) {
   const { data, loading, refreshing, error, reload } = useGraphResource(
     (signal) => fetchBeans(signal),
     'beans',
-    { keepPrevious: true },
+    { keepPrevious: true, active },
   )
-  const now = useNow()
+  const now = useNow(5000, active)
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState(null)
   const [focusRequest, setFocusRequest] = useState(null)
@@ -107,8 +107,9 @@ export default function BeansTab({ onOpenEndpoint }) {
         <div className="ml-auto flex items-center gap-2">
           {data && (
             <p className="text-xs text-slate-400" role="status">
-              {data.returnedBeans ?? data.nodes.length} of {data.totalBeans ?? data.nodes.length}{' '}
-              beans
+              {data.totalBeans != null
+                ? `${data.returnedBeans ?? data.nodes.length} of ${data.totalBeans} beans`
+                : `${data.nodes.length} beans shown${data.truncated ? ' (truncated — more exist)' : ''}`}
               {data.generatedAtEpochMs ? ` · loaded ${formatAgo(data.generatedAtEpochMs, now)}` : ''}
             </p>
           )}
@@ -128,7 +129,11 @@ export default function BeansTab({ onOpenEndpoint }) {
         <GraphWarnings
           warnings={data.warnings}
           truncated={data.truncated}
-          truncatedText={`Only ${data.returnedBeans ?? data.nodes.length} of ${data.totalBeans ?? 'the'} beans are shown, so some dependencies may be missing. Search still covers the beans on screen.`}
+          truncatedText={
+            data.totalBeans != null
+              ? `Only ${data.returnedBeans ?? data.nodes.length} of ${data.totalBeans} beans are shown, so some dependencies may be missing. Search still covers the beans on screen.`
+              : `The bean list was truncated to the ${data.nodes.length} beans shown, so some dependencies may be missing. Search still covers the beans on screen.`
+          }
         />
       )}
 
@@ -144,6 +149,7 @@ export default function BeansTab({ onOpenEndpoint }) {
       {data && data.nodes.length > 0 && (
         <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px]">
           <GraphCanvas
+            active={active}
             nodes={canvasNodes}
             edges={canvasEdges}
             selectedId={selectedId}

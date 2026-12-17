@@ -85,6 +85,47 @@ class TracingPropagationTest {
     }
 
     @Test
+    void hostTraceparentNeverOverwritten() throws Exception {
+        TraceContextHolder.push(context);
+        String hostHeader = TraceParent.format(
+                TraceParent.newTraceId(), TraceParent.newSpanId(), true);
+        MockClientHttpRequest request =
+                new MockClientHttpRequest(HttpMethod.GET, URI.create("http://billing:8080/api"));
+        request.getHeaders().set(TraceParent.HEADER, hostHeader);
+        request.getHeaders().set(TraceParent.TRACESTATE_HEADER, "host=1");
+
+        new TracingRestTemplateInterceptor(service).intercept(request,
+                new byte[0],
+                (req, body) -> new MockClientHttpResponse(new byte[0], HttpStatus.OK));
+
+        assertThat(request.getHeaders().get(TraceParent.HEADER))
+                .containsExactly(hostHeader);
+        assertThat(request.getHeaders().getFirst(TraceParent.TRACESTATE_HEADER))
+                .isEqualTo("host=1");
+    }
+
+    @Test
+    void feignReplacesOursAndKeepsHostHeader() {
+        TraceContextHolder.push(context);
+        RequestTemplate ours = new RequestTemplate();
+        ours.header(TraceParent.HEADER, context.traceparent());
+        new TracingFeignInterceptor().apply(ours);
+        assertThat(ours.headers().get(TraceParent.HEADER)).hasSize(1);
+        String replaced = ours.headers().get(TraceParent.HEADER).iterator().next();
+        assertThat(TraceParent.parse(replaced).get().traceId())
+                .isEqualTo(context.traceId());
+        assertThat(replaced).isNotEqualTo(context.traceparent());
+
+        String hostHeader = TraceParent.format(
+                TraceParent.newTraceId(), TraceParent.newSpanId(), true);
+        RequestTemplate host = new RequestTemplate();
+        host.header(TraceParent.HEADER, hostHeader);
+        new TracingFeignInterceptor().apply(host);
+        assertThat(host.headers().get(TraceParent.HEADER))
+                .containsExactly(hostHeader);
+    }
+
+    @Test
     void noContextNoInjection() throws Exception {
         TracingRestTemplateInterceptor interceptor =
                 new TracingRestTemplateInterceptor(service);

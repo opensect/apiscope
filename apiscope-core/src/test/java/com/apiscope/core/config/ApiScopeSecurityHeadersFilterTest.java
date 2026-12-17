@@ -1,6 +1,8 @@
 package com.apiscope.core.config;
 
 import jakarta.servlet.FilterChain;
+
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -66,4 +68,17 @@ class ApiScopeSecurityHeadersFilterTest {
         assertThat(response.getHeader("Content-Security-Policy"))
                 .isEqualTo("default-src 'none'");
     }
+
+    @Test
+    void encodedAndSemicolonVariantsStillGetHeaders() throws Exception {
+        for (String uri : List.of("/apiscope/api/%73tatus",
+                "/apiscope/api/status;foo", "/%61piscope/api/status")) {
+            MockHttpServletResponse response = run(uri);
+            assertThat(response.getHeader("Content-Security-Policy"))
+                    .as(uri).isNotNull();
+            assertThat(response.getHeader("Cache-Control"))
+                    .as(uri).isEqualTo("no-store");
+        }
+    }
+
 }

@@ -50,16 +50,40 @@ public final class GeminiModelCatalog implements LlmModelCatalog {
 
     @Override
     public List<LlmModelInfo> listModels(ModelCatalogRequest request) {
+        if (request.apiKey() == null || request.apiKey().isBlank()) {
+            throw new ModelCatalogException(
+                    ModelCatalogException.Kind.NOT_CONFIGURED,
+                    "No Gemini API key is configured — set apiscope.llm.api-key "
+                            + "or the GEMINI_API_KEY environment variable, "
+                            + "then try again.");
+        }
         String endpoint = nativeModelsEndpoint(request.baseUrl());
         Map<String, String> headers = Map.of("x-goog-api-key", request.apiKey());
+        int pageSize = Math.max(1, Math.min(1000, request.pageSize()));
+        // One overall deadline for the whole pagination, not a fresh
+        // timeout per page (20 pages x timeout could block for minutes).
+        long deadlineNanos = System.nanoTime()
+                + java.util.concurrent.TimeUnit.SECONDS
+                        .toNanos(Math.max(1, request.timeoutSeconds()));
         List<LlmModelInfo> models = new ArrayList<>();
         String pageToken = null;
         for (int page = 0; page < MAX_PAGES; page++) {
-            String url = endpoint + "?pageSize=" + request.pageSize()
+            long remainingMs = java.util.concurrent.TimeUnit.NANOSECONDS
+                    .toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMs <= 0) {
+                throw new ModelCatalogException(
+                        ModelCatalogException.Kind.UNREACHABLE,
+                        "Gemini timed out while listing models — check the "
+                                + "network connection and the configured base "
+                                + "URL, then retry.");
+            }
+            int pageTimeoutSeconds = (int) Math.max(1,
+                    (remainingMs + 999) / 1000);
+            String url = endpoint + "?pageSize=" + pageSize
                     + (pageToken == null ? ""
                             : "&pageToken=" + URLEncoder.encode(pageToken, StandardCharsets.UTF_8));
             GeminiModelsParser.Page parsed = parser.parsePage(
-                    http.get(url, headers, request.timeoutSeconds(), "Gemini"));
+                    http.get(url, headers, pageTimeoutSeconds, "Gemini"));
             models.addAll(parsed.models());
             pageToken = parsed.nextPageToken();
             if (pageToken == null) return List.copyOf(models);

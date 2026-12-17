@@ -7,8 +7,8 @@ module map, and the code rules every change is expected to follow.
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| Java | 21+ to build this repo | Host apps using the starter need Java 17+ |
-| Maven | 3.9+ | |
+| Java | 21+ | To build this repo and for host apps (Java 21 bytecode, virtual threads) |
+| Maven | 3.9+ | No Maven wrapper is bundled; install Maven yourself |
 | Node.js | 20+ (CI uses 24) | Only for UI work |
 | Ollama | Latest | Optional; only for live local-LLM testing |
 
@@ -23,13 +23,16 @@ mvn clean package
 
 # Frontend (from apiscope-ui/)
 npm ci
-npm run lint    # must report 0 problems
+npm run lint    # must report 0 problems (covers src + config files)
 npm run build   # bundles the UI into the starter's static resources
+cd .. && mvn install -DskipTests -pl apiscope-spring-boot-starter -am
+                # puts the rebuilt bundle into your local Maven repo
 ```
 
-CI (`.github/workflows/ci.yml`) runs two jobs on every push/PR to `main`:
-**Build & Test (Java 21)** (`mvn verify`) and **Lint Frontend**
-(`npm ci`, `npm run lint`, `npm run build`). Both must be green.
+CI (`.github/workflows/ci.yml`) runs two jobs on every push/PR to `main`
+or `develop`: **Build & Test (Java 21)** (`mvn verify`) and **Lint
+Frontend** (`npm ci`, `npm run lint`, `npm run build`, plus a check that
+the committed UI bundle in the starter is not stale). Both must be green.
 
 ## Run the sample app
 
@@ -39,7 +42,7 @@ cd apiscope-sample-app
 mvn spring-boot:run
 ```
 
-Then open <http://localhost:8080/apiscope>. For local AI chat, install
+Then open <http://localhost:8080/apiscope/>. For local AI chat, install
 Ollama, pull `llama3.2` + `nomic-embed-text`, and keep `ollama serve`
 running (see the README for provider alternatives). For UI development,
 run `npm run dev` in `apiscope-ui/` (Vite on port 5173, proxying to the
@@ -50,10 +53,10 @@ starter stays current.
 
 | Module | Responsibility |
 |--------|----------------|
-| `apiscope-core` | Endpoint scanning, ingestion/RAG retrieval, chat, status, API-testing mock data, rate limiting, security guards, peer aggregation |
-| `apiscope-flow` | Flow Tracer (AOP call/SQL capture), API-testing execution, distributed tracing |
-| `apiscope-spring-boot-starter` | Auto-configuration, per-provider LLM configs, bundled pre-built UI; this is what users depend on |
-| `apiscope-sample-app` | Demo payments microservice used for manual testing |
+| `apiscope-core` | Endpoint scanning, ingestion/RAG retrieval, chat, status, API-testing mock data, rate limiting, security guards, peer aggregation, graph beans/database/traffic |
+| `apiscope-flow` | Flow Tracer (AOP call/SQL capture), API-testing execution, distributed tracing, graph topology |
+| `apiscope-spring-boot-starter` | Auto-configuration, per-provider LLM configs, bundled pre-built UI; this is what users depend on (core + flow are shaded into it) |
+| `apiscope-sample-app` | Runnable demo host app: payments/billing areas, service-to-service client demos, security-demo profile. Its code has no APIScope imports; the POM/config carry demo wiring |
 | `apiscope-ui` | React frontend source (Vite + Tailwind) |
 
 `apiscope-flow` deliberately does not depend on `apiscope-core`; keep it
@@ -65,11 +68,15 @@ contracts, not compile dependencies.
 APIScope is a library inside someone else's application. That drives the
 rules:
 
-- **Never break the host app.** Missing keys, unreachable peers, tracing
-  failures, unparseable DTOs — degrade gracefully, log a clear warning,
-  and surface the state in the UI/status endpoint. No silent failures.
+- **Never break the host app at runtime.** Missing keys, unreachable
+  peers, tracing failures, unparseable DTOs — degrade gracefully, log a
+  clear warning, and surface the state in the UI/status endpoint. No
+  silent failures. (Invalid property *values* are the exception: they
+  fail startup validation with a clear message.)
 - **Modularity, small files.** One responsibility per file; aim under
-  ~200 lines, split past ~300. Backend packages by responsibility
+  ~200 lines and split past ~300 as a guideline, not a hard rule — a few
+  cohesive files (properties records, large controllers in the sample
+  app) legitimately run longer; do not split them mechanically. Backend packages by responsibility
   (chat/config/ingestor/llm/retrieval/scanner/status/testing/tracing/…);
   frontend components render, hooks own state, `src/api` fetches,
   `src/constants` holds config.
@@ -110,3 +117,19 @@ rules:
 - Note any behaviour change that forces a one-time re-embed/reindex or
   changes a default; these need explicit call-outs for users.
 - CI must be green before merge.
+
+## Releasing
+
+1. Bump the version everywhere: `mvn versions:set -DnewVersion=X.Y.Z`
+   (also update `apiscope-ui/package.json` to match), commit, and tag
+   `vX.Y.Z`.
+2. Publish a GitHub release for that tag. The release workflow
+   (`.github/workflows/release.yml`) fails if the tag does not match the
+   POM version, then signs and deploys **only the parent POM and the
+   starter** — `apiscope-core`/`apiscope-flow` are shaded into the
+   starter JAR and the sample app is never published (those modules skip
+   deploy/signing in their POMs).
+3. `autoPublish` is off: the workflow only uploads a deployment bundle.
+   A human must review and publish it in the Maven Central Portal
+   (<https://central.sonatype.com/publishing>) before users can resolve
+   the new version.

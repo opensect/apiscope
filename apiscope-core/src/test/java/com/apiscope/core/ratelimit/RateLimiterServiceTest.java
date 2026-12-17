@@ -105,4 +105,44 @@ class RateLimiterServiceTest {
         HttpServletResponse response = new MockHttpServletResponse();
         return interceptor.preHandle(request, response, new Object());
     }
+
+    @Test
+    @DisplayName("idle buckets expire; overflow is not permanent")
+    void idleBucketsExpire() {
+        java.util.concurrent.atomic.AtomicLong clock =
+                new java.util.concurrent.atomic.AtomicLong(1_000_000L);
+        RateLimiterService limiter = new RateLimiterService(
+                properties(true, 5), 2, clock::get);
+        assertThat(limiter.tryConsume("10.0.0.1")).isTrue();
+        assertThat(limiter.tryConsume("10.0.0.2")).isTrue();
+        assertThat(limiter.bucketCount()).isEqualTo(2);
+        // Map full: a third IP shares the overflow bucket, not tracked.
+        assertThat(limiter.tryConsume("10.0.0.3")).isTrue();
+        assertThat(limiter.bucketCount()).isEqualTo(2);
+
+        // After a refill period idle, buckets expire and the third IP
+        // gets its own bucket.
+        clock.addAndGet(61_000L);
+        assertThat(limiter.tryConsume("10.0.0.3")).isTrue();
+        assertThat(limiter.bucketCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("retryAfterSeconds reports refill wait and interceptor sets header")
+    void retryAfter() throws Exception {
+        RateLimiterService limiter = new RateLimiterService(properties(true, 1));
+        assertThat(limiter.tryConsume("10.0.0.1")).isTrue();
+        assertThat(limiter.tryConsume("10.0.0.1")).isFalse();
+        assertThat(limiter.retryAfterSeconds("10.0.0.1")).isGreaterThanOrEqualTo(1);
+
+        RateLimitInterceptor interceptor = new RateLimitInterceptor(limiter);
+        MockHttpServletRequest request =
+                new MockHttpServletRequest("POST", "/apiscope/api/chat");
+        request.setRemoteAddr("10.0.0.1");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(request, response, new Object())).isFalse();
+        assertThat(response.getStatus()).isEqualTo(429);
+        assertThat(response.getHeader("Retry-After")).isNotNull();
+    }
+
 }

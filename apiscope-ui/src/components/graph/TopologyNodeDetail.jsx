@@ -31,12 +31,12 @@ export default function TopologyNodeDetail({
   onClose,
 }) {
   const fetchable = node.kind === 'service' || node.kind === 'external'
-  const { data, loading, error, reload } = useGraphResource(
+  const { data, loading, refreshing, error, loadedAt, reload } = useGraphResource(
     (signal) => fetchGraphNode(node.id, windowMinutes, signal),
     fetchable ? `node:${node.id}:${windowMinutes}` : null,
   )
   const stats = data ?? node
-  const describedError = error ? describeGraphError(error, 'load this service’s detail') : null
+  const describedError = error ? describeGraphError(error, 'load this service’s detail', 'traffic') : null
 
   return (
     <DetailShell
@@ -140,6 +140,15 @@ export default function TopologyNodeDetail({
             emptyText="No recent traces for this service. Send it a request, then refresh."
           />
         </>
+      )}
+      {loadedAt && (
+        <p className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+          Detail as of {new Date(loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          <SecondaryButton onClick={reload} disabled={loading || refreshing}>
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
+            Refresh detail
+          </SecondaryButton>
+        </p>
       )}
     </DetailShell>
   )

@@ -52,6 +52,24 @@ function describeFlowError(error) {
         (serverMessage ? ` Server said: ${serverMessage}` : ''),
     }
   }
+  if (status === 429) {
+    return {
+      title: 'Too many traces at once',
+      message:
+        'Trace starting is rate-limited and this one was turned away ' +
+        '(HTTP 429). Wait a little, then run the trace again.' +
+        (serverMessage ? ` Server said: ${serverMessage}` : ''),
+    }
+  }
+  if (error?.kind === 'timeout') {
+    return {
+      title: 'The trace could not be started in time',
+      message:
+        'The backend did not answer the start request in time, so no ' +
+        'trace was started. Check that your app is running and not ' +
+        'stuck, then try again.',
+    }
+  }
   if (status === 400) {
     return {
       title: 'The trace request was rejected',
@@ -88,14 +106,18 @@ function describeFlowError(error) {
  * for 30s is reported as timed out instead of spinning forever.
  */
 export function useFlowTracer() {
-  const { adminToken } = useTokens()
+  const { adminToken, setAdminToken } = useTokens()
   const [steps, setSteps] = useState([])
   const [status, setStatus] = useState('idle') // idle | running | done | error
   const [finalResponse, setFinalResponse] = useState(null)
   const [error, setError] = useState(null)
   const [lastRequest, setLastRequest] = useState(null)
   const [lastTraceId, setLastTraceId] = useState(null)
+  // { rejected } when execute answered 403 and no usable admin token is
+  // set — the view shows the shared AdminTokenPrompt; submitting retries.
+  const [needsAdminToken, setNeedsAdminToken] = useState(null)
   const lastTokenRef = useRef(null)
+  const executeAbortRef = useRef(null)
 
   const cleanupRef = useRef(null)
   const timeoutRef = useRef(null)
@@ -122,17 +144,32 @@ export function useFlowTracer() {
 
   const reset = useCallback(() => {
     runSeqRef.current += 1
+    executeAbortRef.current?.abort()
     stopStream()
     setSteps([])
     setStatus('idle')
     setFinalResponse(null)
     setError(null)
     setLastTraceId(null)
+    setNeedsAdminToken(null)
+  }, [stopStream])
+
+  /**
+   * Stop watching this trace: abort the start request if it is still in
+   * flight and close the step stream. This does NOT cancel the backend
+   * request, which may still run to completion — the UI says so.
+   */
+  const stopWatching = useCallback(() => {
+    runSeqRef.current += 1
+    executeAbortRef.current?.abort()
+    stopStream()
+    setStatus((previous) => (previous === 'running' ? 'stopped' : previous))
   }, [stopStream])
 
   const send = useCallback(
-    async (request, bearerToken) => {
+    async (request, bearerToken, adminTokenOverride) => {
       lastTokenRef.current = bearerToken ?? null
+      setNeedsAdminToken(null)
       const seq = ++runSeqRef.current
       stopStream()
       setLastRequest(request)
@@ -162,8 +199,15 @@ export function useFlowTracer() {
         }, LIMITS.flowInactivityTimeoutMs)
       }
 
+      const executeController = new AbortController()
+      executeAbortRef.current = executeController
       try {
-        const { traceId } = await executeFlow(request, bearerToken, adminToken || undefined)
+        const { traceId } = await executeFlow(
+          request,
+          bearerToken,
+          adminTokenOverride ?? (adminToken || undefined),
+          executeController.signal,
+        )
         if (runSeqRef.current !== seq) return
         setLastTraceId(traceId)
 
@@ -184,15 +228,42 @@ export function useFlowTracer() {
           (streamError) => fail(describeFlowError(streamError)),
         )
       } catch (err) {
+        if (runSeqRef.current !== seq || err?.name === 'AbortError') return
+        if (err?.status === 403) {
+          // Offer the shared admin-token prompt instead of a dead end.
+          const hadToken = Boolean(adminTokenOverride ?? adminToken)
+          if (hadToken) setAdminToken('')
+          stopStream()
+          setStatus('idle')
+          setNeedsAdminToken({ rejected: hadToken })
+          return
+        }
         fail(describeFlowError(err))
       }
     },
-    [stopStream, clearTimers, adminToken],
+    [stopStream, clearTimers, adminToken, setAdminToken],
   )
+
+  /** Saves the entered admin token (memory only) and retries the trace. */
+  const submitAdminToken = useCallback(
+    (token) => {
+      const trimmed = token.trim()
+      if (!trimmed || !lastRequest) return
+      setAdminToken(trimmed)
+      send(lastRequest, lastTokenRef.current, trimmed)
+    },
+    [lastRequest, send, setAdminToken],
+  )
+
+  const dismissAdminToken = useCallback(() => setNeedsAdminToken(null), [])
 
   const retry = useCallback(() => {
     if (lastRequest) send(lastRequest, lastTokenRef.current)
   }, [lastRequest, send])
 
-  return { steps, status, finalResponse, error, lastRequest, lastTraceId, send, retry, reset }
+  return {
+    steps, status, finalResponse, error, lastRequest, lastTraceId,
+    send, retry, reset, stopWatching,
+    needsAdminToken, submitAdminToken, dismissAdminToken,
+  }
 }

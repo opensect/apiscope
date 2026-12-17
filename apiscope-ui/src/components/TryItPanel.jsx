@@ -1,7 +1,9 @@
 import { useId, useState } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Loader2, Play, XCircle } from 'lucide-react'
 import { useTryIt } from '../hooks/useTryIt'
-import { BODY_METHODS } from '../api/tryItApi'
+import { BODY_METHODS, tryItUrl } from '../api/tryItApi'
+import { extractPathParams, missingRequired } from '../utils/pathParams'
+import { isSecretName } from '../utils/secretName'
 import { httpStatusLabel } from '../utils/errors'
 import CopyButton from './CopyButton'
 
@@ -28,6 +30,8 @@ function ParamInputs({ title, hint, params, values, onChange, prefix, required }
             </label>
             <input
               id={`${uid}-${prefix}-${param}`}
+              type={isSecretName(param) ? 'password' : 'text'}
+              autoComplete="off"
               value={values[param] || ''}
               onChange={(event) => onChange(param, event.target.value)}
               placeholder={param}
@@ -53,22 +57,19 @@ export default function TryItPanel({ endpoint, token }) {
   const [showOptional, setShowOptional] = useState(false)
   const bodyId = useId()
 
-  const pathParamNames = [...endpoint.path.matchAll(/\{(\w+)\}/g)].map((match) => match[1])
+  const pathParamNames = extractPathParams(endpoint.path)
   const requiredParams = endpoint.requiredQueryParams ?? []
   const optionalParams = endpoint.optionalQueryParams ?? []
   const needsBody = BODY_METHODS.has(endpoint.httpMethod)
 
-  const previewUrl = (() => {
-    let url = pathParamNames.reduce(
-      (acc, param) => acc.replace(`{${param}}`, pathParams[param] || `{${param}}`),
-      endpoint.path,
-    )
-    const filled = [...requiredParams, ...optionalParams].filter((param) => queryParams[param])
-    if (filled.length > 0) {
-      url = `${url}?${new URLSearchParams(filled.map((param) => [param, queryParams[param]])).toString()}`
-    }
-    return url
-  })()
+  const missing = missingRequired({
+    path: endpoint.path,
+    pathParams,
+    requiredQueryParams: requiredParams,
+    queryParams,
+  })
+  // Exact URL that will be called: encoded values, context prefix.
+  const previewUrl = tryItUrl(endpoint.path, pathParams, queryParams)
 
   const bodyLooksInvalidJson = (() => {
     if (!needsBody || !body.trim()) return false
@@ -180,7 +181,7 @@ export default function TryItPanel({ endpoint, token }) {
         <button
           type="button"
           onClick={execute}
-          disabled={loading}
+          disabled={loading || missing.length > 0}
           className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm shadow-violet-950/50 transition-colors hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {loading ? (
@@ -194,6 +195,13 @@ export default function TryItPanel({ endpoint, token }) {
           )}
         </button>
       </div>
+
+      {missing.length > 0 && (
+        <p role="status" className="border-t border-line px-4 py-2.5 text-sm font-medium text-amber-200">
+          Fill in {missing.join(', ')} before executing — required
+          parameters are never sent as their placeholder names.
+        </p>
+      )}
 
       {response && (
         <div className="border-t border-line bg-ink-950 px-4 py-3">

@@ -28,13 +28,13 @@ public class Invoice {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true)
+    @Column(nullable = false, unique = true, length = 64)
     private String invoiceNumber;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 120)
     private String customerName;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 254)
     private String customerEmail;
 
     @Column(nullable = false, precision = 19, scale = 2)
@@ -59,8 +59,16 @@ public class Invoice {
     private LocalDate dueDate;
 
     /** Client-supplied deduplication key for safe create retries. */
-    @Column(unique = true)
+    @Column(unique = true, length = 255)
     private String idempotencyKey;
+
+    /**
+     * SHA-256 fingerprint of the create payload that first used
+     * {@link #idempotencyKey}. A replay with the same key but a different
+     * payload is a 409 conflict, not a silent return of the wrong invoice.
+     */
+    @Column(length = 64)
+    private String idempotencyFingerprint;
 
     private String attachmentName;
     private Long attachmentSize;
@@ -105,6 +113,11 @@ public class Invoice {
 
     public String getIdempotencyKey() { return idempotencyKey; }
     public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
+
+    public String getIdempotencyFingerprint() { return idempotencyFingerprint; }
+    public void setIdempotencyFingerprint(String idempotencyFingerprint) {
+        this.idempotencyFingerprint = idempotencyFingerprint;
+    }
 
     public String getAttachmentName() { return attachmentName; }
     public void setAttachmentName(String attachmentName) { this.attachmentName = attachmentName; }

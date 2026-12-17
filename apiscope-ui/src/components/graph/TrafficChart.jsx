@@ -23,23 +23,51 @@ export default function TrafficChart({ endpoint, bucketStarts, selectedBucketSta
   const xFor = (index) => PADDING.left + step * index + step / 2
   const yRequests = (value) => PADDING.top + plotHeight - (value / maxRequests) * plotHeight
   const yLatency = (value) => PADDING.top + plotHeight - (value / maxAvgMs) * plotHeight
-  const latencyPoints = buckets
-    .map((bucket, index) =>
-      bucket.avgMs != null && bucket.requests > 0
-        ? `${xFor(index)},${yLatency(bucket.avgMs)}`
-        : null,
-    )
-    .filter(Boolean)
-    .join(' ')
+  // Latency line breaks across buckets with no data instead of
+  // drawing a straight line over the gap.
+  const latencySegments = []
+  let currentSegment = []
+  buckets.forEach((bucket, index) => {
+    if (bucket.avgMs != null && bucket.requests > 0) {
+      currentSegment.push(`${xFor(index)},${yLatency(bucket.avgMs)}`)
+    } else if (currentSegment.length > 0) {
+      latencySegments.push(currentSegment)
+      currentSegment = []
+    }
+  })
+  if (currentSegment.length > 0) latencySegments.push(currentSegment)
   const labelEvery = Math.max(1, Math.ceil(buckets.length / 8))
+
+  const selectedIndex = buckets.findIndex(
+    (bucket) => bucket.startEpochMs === selectedBucketStart,
+  )
+  const onKeyDown = (event) => {
+    if (buckets.length === 0) return
+    let next = null
+    if (event.key === 'ArrowRight')
+      next = Math.min(buckets.length - 1, (selectedIndex < 0 ? -1 : selectedIndex) + 1)
+    if (event.key === 'ArrowLeft')
+      next = Math.max(0, (selectedIndex < 0 ? buckets.length : selectedIndex) - 1)
+    if (event.key === 'Home') next = 0
+    if (event.key === 'End') next = buckets.length - 1
+    if (next != null) {
+      event.preventDefault()
+      onSelectBucket(buckets[next])
+    }
+  }
 
   return (
     <div className="scrollbar-thin overflow-x-auto">
+      <div
+        tabIndex={0}
+        role="group"
+        onKeyDown={onKeyDown}
+        aria-label={`Chart for ${endpoint.method} ${endpoint.path}: ${formatCount(endpoint.total)} requests, ${formatCount(endpoint.errors)} errors, average ${formatMs(endpoint.avgMs)}. Use left and right arrow keys to inspect time buckets.`}
+      >
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         className="min-w-[560px]"
-        role="img"
-        aria-label={`Chart for ${endpoint.method} ${endpoint.path}: ${formatCount(endpoint.total)} requests, ${formatCount(endpoint.errors)} errors, average ${formatMs(endpoint.avgMs)}`}
+        aria-hidden="true"
       >
         {/* Gridlines + request axis */}
         {[0, 0.5, 1].map((fraction) => {
@@ -47,19 +75,19 @@ export default function TrafficChart({ endpoint, bucketStarts, selectedBucketSta
           return (
             <g key={fraction}>
               <line x1={PADDING.left} x2={WIDTH - PADDING.right} y1={y} y2={y} stroke="rgba(255,255,255,0.09)" />
-              <text x={PADDING.left - 6} y={y + 4} textAnchor="end" fontSize={11} fill="#94a3b8">
+              <text x={PADDING.left - 6} y={y + 4} textAnchor="end" fontSize={12} fill="#94a3b8">
                 {Math.round(maxRequests * fraction)}
               </text>
-              <text x={WIDTH - PADDING.right + 6} y={y + 4} fontSize={11} fill="#7dd3fc">
+              <text x={WIDTH - PADDING.right + 6} y={y + 4} fontSize={12} fill="#7dd3fc">
                 {formatMs(maxAvgMs * fraction)}
               </text>
             </g>
           )
         })}
-        <text x={PADDING.left - 6} y={PADDING.top - 6} textAnchor="end" fontSize={11} fill="#94a3b8">
+        <text x={PADDING.left - 6} y={PADDING.top - 6} textAnchor="end" fontSize={12} fill="#94a3b8">
           req
         </text>
-        <text x={WIDTH - PADDING.right + 6} y={PADDING.top - 6} fontSize={11} fill="#7dd3fc">
+        <text x={WIDTH - PADDING.right + 6} y={PADDING.top - 6} fontSize={12} fill="#7dd3fc">
           avg
         </text>
 
@@ -120,7 +148,7 @@ export default function TrafficChart({ endpoint, bucketStarts, selectedBucketSta
                   x={xFor(index)}
                   y={HEIGHT - PADDING.bottom + 18}
                   textAnchor="middle"
-                  fontSize={11}
+                  fontSize={12}
                   fill="#94a3b8"
                 >
                   {formatClock(bucket.startEpochMs).slice(0, 5)}
@@ -130,15 +158,50 @@ export default function TrafficChart({ endpoint, bucketStarts, selectedBucketSta
           )
         })}
 
-        {latencyPoints && (
-          <polyline points={latencyPoints} fill="none" stroke="#38bdf8" strokeWidth={2} strokeLinejoin="round" />
-        )}
+        {latencySegments
+          .filter((segment) => segment.length > 1)
+          .map((segment, index) => (
+            <polyline
+              key={index}
+              points={segment.join(' ')}
+              fill="none"
+              stroke="#38bdf8"
+              strokeWidth={2}
+              strokeLinejoin="round"
+            />
+          ))}
         {buckets.map((bucket, index) =>
           bucket.avgMs != null && bucket.requests > 0 ? (
             <circle key={`lat-${bucket.startEpochMs}`} cx={xFor(index)} cy={yLatency(bucket.avgMs)} r={2.6} fill="#38bdf8" pointerEvents="none" />
           ) : null,
         )}
       </svg>
+      </div>
+      <details className="mt-2 px-1">
+        <summary className="cursor-pointer text-xs font-semibold text-slate-300">
+          Data table
+        </summary>
+        <table className="mt-2 w-full text-left text-xs text-slate-300">
+          <thead>
+            <tr>
+              <th className="py-1 pr-3">Bucket</th>
+              <th className="py-1 pr-3">Requests</th>
+              <th className="py-1 pr-3">Errors</th>
+              <th className="py-1">Average latency</th>
+            </tr>
+          </thead>
+          <tbody>
+            {buckets.map((bucket) => (
+              <tr key={bucket.startEpochMs}>
+                <td className="py-0.5 pr-3 font-mono">{formatClock(bucket.startEpochMs)}</td>
+                <td className="py-0.5 pr-3">{formatCount(bucket.requests)}</td>
+                <td className="py-0.5 pr-3">{formatCount(bucket.errors)}</td>
+                <td className="py-0.5">{bucket.avgMs != null ? formatMs(bucket.avgMs) : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
       <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 px-1 text-xs text-slate-400">
         <span className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-sm bg-violet-500" aria-hidden="true" /> Requests per bucket

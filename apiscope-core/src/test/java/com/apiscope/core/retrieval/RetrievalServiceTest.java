@@ -128,4 +128,38 @@ class RetrievalServiceTest {
 
         assertThat(expanded).contains("/api/users").contains("GET");
     }
+
+    @Test
+    void deletedEndpointVectorDocumentIsNotResurrected() {
+        RetrievalService service = service(fakeVectors(List.of(
+                doc("GET", "/api/deleted", 0.99),
+                doc("GET", "/api/users", 0.80))));
+
+        List<RetrievedEndpoint> result = service.retrieve("list users");
+
+        assertThat(result).extracting(RetrievedEndpoint::path)
+                .doesNotContain("/api/deleted")
+                .contains("/api/users");
+    }
+
+    @Test
+    void zeroRelevanceBoostsAloneDoNotPassMinScore() {
+        // Path segments are stopwords, so keyword relevance is zero and
+        // the vector similarity is zero; only metadata boosts (exact
+        // path fragment) fire. Boosts alone must not pass min-score.
+        var only = List.of(endpoint("GET", "/api/get", "Fetch thing", List.of()));
+        ApiScopeProperties properties = new ApiScopeProperties(
+                true, 5, null, "./apiscope-vector-store.json",
+                new ApiScopeProperties.RateLimit(true, 20, List.of()),
+                new ApiScopeProperties.Cors(List.of()), null);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<VectorStorePort> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(fakeVectors(List.of(
+                doc("GET", "/api/get", 0.0))));
+        RetrievalService service =
+                new RetrievalService(() -> only, provider, properties);
+
+        assertThat(service.retrieve("/api/get")).isEmpty();
+    }
+
 }

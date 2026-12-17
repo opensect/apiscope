@@ -184,4 +184,39 @@ class ApiScopeChatControllerTest {
         mockMvc.perform(post("/apiscope/api/admin/reindex"))
                 .andExpect(status().isInternalServerError());
     }
+
+    @Test
+    @DisplayName("POST /chat LLM failure returns 502 with kind llm-error")
+    void postChat_llmFailure_returns502WithKind() throws Exception {
+        when(chatPort.answer(any())).thenThrow(
+                new ChatLlmException(new RuntimeException("provider down")));
+
+        mockMvc.perform(post("/apiscope/api/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ChatRequest("How do I create a user?"))))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.kind").value("llm-error"))
+                .andExpect(jsonPath("$.error")
+                        .value(org.hamcrest.Matchers.containsString(
+                                "AI model could not answer")));
+    }
+
+    @Test
+    @DisplayName("POST /chat with null history role returns 400, null turn tolerated")
+    void postChat_historyValidation() throws Exception {
+        when(chatPort.answer(any())).thenReturn(new ChatResponse("ok"));
+
+        mockMvc.perform(post("/apiscope/api/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"hi\",\"history\":"
+                                + "[{\"role\":null,\"content\":\"x\"}]}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/apiscope/api/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"hi\",\"history\":[null]}"))
+                .andExpect(status().isOk());
+    }
+
 }

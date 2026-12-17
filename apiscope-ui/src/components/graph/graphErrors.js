@@ -4,17 +4,17 @@ import { describeRequestError, extractServerMessage, isNetworkError } from '../.
 /**
  * Plain-English explanation for a failed graph request.
  *
- * The two failures users actually hit get specific guidance:
- *  - 404: tracing (or the graph module) is not enabled in the host app.
- *  - 403: the loopback guard — graph data is only served to callers on
- *    the same machine (or with the admin token / a logged-in user).
- * Everything else falls back to the shared request-error wording.
+ *  - 404: depends on the resource — topology/traffic need tracing on;
+ *    beans/database only need the graph module (tracing is irrelevant).
+ *  - 403: graph reads are loopback-only. The admin token, logging in,
+ *    and allow-remote-access do NOT broaden read access (that setting
+ *    only affects execute endpoints), so the copy must not suggest them.
  *
- * @param {Error & {status?: number, kind?: string, data?: any}} err
+ * @param {Error} err
  * @param {string} what  e.g. "load the service topology"
- * @returns {{ title: string, message: string, kind: 'not-enabled'|'loopback'|'other' }}
+ * @param {'traffic'|'graph'} [resource]
  */
-export function describeGraphError(err, what) {
+export function describeGraphError(err, what, resource = 'graph') {
   const serverMessage = extractServerMessage(err?.data) ?? extractServerMessage(err?.message)
 
   if (err?.status === 404) {
@@ -22,12 +22,17 @@ export function describeGraphError(err, what) {
       kind: 'not-enabled',
       title: 'Graph data is not available yet',
       message:
-        'The backend answered 404 (not found) for this graph. That usually ' +
-        'means distributed tracing is switched off in your app, so there is ' +
-        `nothing to draw. Set ${CONFIG_PROPERTIES.tracingEnabled}=true (and ` +
-        `make sure ${CONFIG_PROPERTIES.graphEnabled} is not set to false) in ` +
-        'your application configuration, restart the app, send it some ' +
-        'requests, then try again.' +
+        (resource === 'traffic'
+          ? 'The backend answered 404 (not found) for this graph. That usually ' +
+            'means distributed tracing is switched off in your app, so there is ' +
+            `nothing to draw. Set ${CONFIG_PROPERTIES.tracingEnabled}=true (and ` +
+            `make sure ${CONFIG_PROPERTIES.graphEnabled} is not set to false) in ` +
+            'your application configuration, restart the app, send it some ' +
+            'requests, then try again.'
+          : 'The backend answered 404 (not found) for this graph. That usually ' +
+            'means the graph module is switched off in your app. Make sure ' +
+            `${CONFIG_PROPERTIES.graphEnabled} is not set to false in your ` +
+            'application configuration, restart the app, then try again.') +
         (serverMessage ? ` Server said: ${serverMessage}` : ''),
     }
   }
@@ -35,14 +40,25 @@ export function describeGraphError(err, what) {
   if (err?.status === 403) {
     return {
       kind: 'loopback',
-      title: 'Graph data is restricted to this machine',
+      title: 'Graph data is loopback-only',
       message:
         'For safety, APIScope only serves graph data to a caller on the ' +
-        'same machine as the app (localhost), with the admin token, or to ' +
-        'a logged-in user — and this request did not qualify. Open this ' +
-        'page from the machine that runs the app, or log in, then try ' +
-        'again.' +
+        'same machine as the app (localhost). The admin token, logging ' +
+        `in, and ${CONFIG_PROPERTIES.flowAllowRemoteAccess} do not change ` +
+        'this — that setting only affects starting traces/tests, not ' +
+        'reading graph data. Open this page from the machine that runs ' +
+        'the app, then try again.' +
         (serverMessage ? ` Server said: ${serverMessage}` : ''),
+    }
+  }
+
+  if (err?.kind === 'timeout') {
+    return {
+      kind: 'other',
+      title: `Couldn't ${what}`,
+      message:
+        'The backend did not answer in time. It may be busy — wait a ' +
+        'moment, then try again.',
     }
   }
 

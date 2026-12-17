@@ -32,8 +32,22 @@ import java.util.List;
  *
  * <p>{@link #add} is a no-op when no capture session is active, so the
  * Hibernate interceptor never pays a cost outside of a traced request.
+ *
+ * <p>Bounds: at most {@link #MAX_STATEMENTS} statements of at most
+ * {@link #MAX_STATEMENT_CHARS} chars each are retained per outermost
+ * session (further statements are dropped, with one omission marker),
+ * so a query-heavy request cannot grow the buffer — or the nested
+ * {@link #drain()} copies — without limit.</p>
  */
 public final class SqlCapture {
+
+    /** Max statements retained per outermost capture session. */
+    static final int MAX_STATEMENTS = 100;
+
+    /** Max chars retained per statement (sanitized display caps lower). */
+    static final int MAX_STATEMENT_CHARS = 2_000;
+
+    static final String OMISSION_MARKER = "[further SQL statements omitted]";
 
     /** Shared statement list plus one size-mark per nested capture session. */
     private static final class CaptureState {
@@ -62,9 +76,15 @@ public final class SqlCapture {
     public static void add(String sql) {
         if (sql == null) return;
         CaptureState state = STATE.get();
-        if (state != null && !state.marks.isEmpty()) {
-            state.queries.add(sql);
+        if (state == null || state.marks.isEmpty()) return;
+        if (state.queries.size() >= MAX_STATEMENTS) {
+            if (state.queries.size() == MAX_STATEMENTS) {
+                state.queries.add(OMISSION_MARKER);
+            }
+            return;
         }
+        state.queries.add(sql.length() <= MAX_STATEMENT_CHARS
+                ? sql : sql.substring(0, MAX_STATEMENT_CHARS));
     }
 
     /**
@@ -90,9 +110,4 @@ public final class SqlCapture {
         return result;
     }
 
-    /** {@code true} when a capture session is active on the current thread. */
-    public static boolean isCapturing() {
-        CaptureState state = STATE.get();
-        return state != null && !state.marks.isEmpty();
-    }
 }

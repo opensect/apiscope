@@ -116,5 +116,28 @@ class ApiScopePropertiesTest {
                 new ApiScopeProperties.Cors(List.of("http://localhost:5173")), null);
         assertThat(props.enabled()).isFalse();
     }
-}
 
+    @Test
+    @DisplayName("Llm toString masks keys and URL userinfo")
+    void llmToStringMasksSecrets() {
+        var llm = new ApiScopeProperties.Llm("gemini", null, "secret-key",
+                "embedding-secret", null, null,
+                "https://user:pass@example.com/v1", null);
+        assertThat(llm.toString())
+                .doesNotContain("secret-key", "embedding-secret", "user:pass")
+                .contains("***");
+    }
+
+    @Test
+    @DisplayName("NaN sampling ratio and min-score are rejected")
+    void nanRangeValidation() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        new ApiScopeProperties.Tracing(false, null,
+                                java.util.List.of(), null, Double.NaN, 10000, 2))
+                .isInstanceOf(IllegalArgumentException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        new ApiScopeProperties.Retrieval(20, Double.NaN))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+}

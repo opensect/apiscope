@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import com.apiscope.sample.entity.Product;
 import com.apiscope.sample.repository.dao.ProductCatalogDao;
 import org.springframework.http.ResponseEntity;
@@ -33,7 +35,12 @@ public class InventoryController {
 
         List<Product> products;
         if (sku != null && !sku.isBlank()) {
-            products = productCatalogDao.findBySku(sku).map(List::of).orElse(List.of());
+            // Both filters apply when both are sent: a SKU stored in a
+            // different warehouse is not a match for this warehouse.
+            products = productCatalogDao.findBySku(sku)
+                    .filter(p -> warehouseId == null || warehouseId.isBlank()
+                            || warehouseId.equals(p.getWarehouseId()))
+                    .map(List::of).orElse(List.of());
         } else if (warehouseId != null && !warehouseId.isBlank()) {
             products = productCatalogDao.findByWarehouseId(warehouseId);
         } else {
@@ -62,11 +69,12 @@ public class InventoryController {
     }
 
     @PostMapping("/transfers")
-    public ResponseEntity<Map<String, Object>> createTransfer(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createTransfer(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "transferId",       UUID.randomUUID().toString(),
                 "status",           "PENDING",
-                "estimatedArrival", "2026-05-15"
+                "estimatedArrival", java.time.LocalDate.now().plusDays(5).toString()
         ));
     }
 
@@ -101,7 +109,8 @@ public class InventoryController {
     }
 
     @PostMapping("/adjustments")
-    public ResponseEntity<Map<String, Object>> adjustStock(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> adjustStock(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         if (request == null || !(request.get("sku") instanceof String sku) || sku.isBlank()) {
             return badRequest("sku is required and must be a non-blank string");
         }
@@ -118,9 +127,24 @@ public class InventoryController {
         }
         String reason = reasonValue instanceof String r && !r.isBlank() ? r : "AUDIT";
 
-        // Atomic update (clamped at zero in SQL): no read-modify-write race,
-        // and 0 rows updated means the SKU does not exist — report 404
-        // instead of claiming an adjustment happened.
+        var existing = productCatalogDao.findBySku(sku);
+        if (existing.isEmpty()) {
+            Map<String, Object> body = new HashMap<>();
+            body.put("error", "Product not found: " + sku);
+            body.put("sku", sku);
+            return ResponseEntity.status(404).body(body);
+        }
+        Product product = existing.get();
+        if ("DEACTIVATED".equals(product.getStatus())) {
+            Map<String, Object> body = new HashMap<>();
+            body.put("error", "Product " + sku + " is DEACTIVATED; "
+                    + "its stock cannot be adjusted");
+            body.put("sku", sku);
+            return ResponseEntity.status(409).body(body);
+        }
+        int stockBefore = product.getStockQuantity() != null
+                ? product.getStockQuantity() : 0;
+        // Atomic update (clamped at zero in SQL): no read-modify-write race.
         int updated = productCatalogDao.adjustStockBySku(sku, delta);
         if (updated == 0) {
             Map<String, Object> body = new HashMap<>();
@@ -130,11 +154,19 @@ public class InventoryController {
         }
         Integer newStock = productCatalogDao.findBySku(sku)
                 .map(Product::getStockQuantity).orElse(null);
+        int appliedDelta = (newStock != null ? newStock : 0) - stockBefore;
         Map<String, Object> body = new HashMap<>();
         body.put("adjustmentId",    UUID.randomUUID().toString());
         body.put("sku",             sku);
         body.put("delta",           delta);
+        // The clamp is reported, not silent: appliedDelta is what really
+        // happened, clamped says the zero floor ate part of the delta.
+        body.put("appliedDelta",    appliedDelta);
+        body.put("clamped",         appliedDelta != delta);
         body.put("reason",          reason);
+        // Honest: there is no stock-movement table in this demo, so the
+        // reason is echoed for the caller but not persisted.
+        body.put("reasonPersisted", false);
         body.put("newStockQuantity", newStock);
         return ResponseEntity.ok(body);
     }
@@ -145,14 +177,28 @@ public class InventoryController {
         return ResponseEntity.badRequest().body(body);
     }
 
-    /** Returns real low-stock alerts: products whose stock is below the threshold. */
+    /**
+     * Real low-stock alerts. Without an explicit {@code threshold}, each
+     * product is compared against its own reorder level (stock at or below
+     * it alerts); with one, stock below the threshold alerts. Deactivated
+     * products never alert.
+     */
     @GetMapping("/alerts/low-stock")
     public ResponseEntity<Map<String, Object>> getLowStockAlerts(
             @RequestParam(required = false) String warehouseId,
-            @RequestParam(defaultValue = "50") int threshold) {
+            @RequestParam(required = false) Integer threshold) {
 
-        List<Product> lowStock = productCatalogDao.findByStockQuantityLessThan(threshold);
-        List<Map<String, Object>> alerts = lowStock.stream()
+        if (threshold != null && threshold < 0) {
+            return badRequest("threshold must be >= 0");
+        }
+        List<Product> candidates = threshold != null
+                ? productCatalogDao.findByStockQuantityLessThan(threshold)
+                : productCatalogDao.findAll();
+        List<Map<String, Object>> alerts = candidates.stream()
+                .filter(p -> !"DEACTIVATED".equals(p.getStatus()))
+                .filter(p -> threshold != null
+                        || (p.getStockQuantity() != null && p.getReorderLevel() != null
+                                && p.getStockQuantity() <= p.getReorderLevel()))
                 .filter(p -> warehouseId == null || warehouseId.equals(p.getWarehouseId()))
                 .map(p -> {
                     Map<String, Object> a = new HashMap<>();
@@ -165,11 +211,17 @@ public class InventoryController {
                 })
                 .collect(Collectors.toList());
 
-        return ResponseEntity.ok(Map.of("alerts", alerts, "threshold", threshold, "count", alerts.size()));
+        Map<String, Object> body = new HashMap<>();
+        body.put("alerts", alerts);
+        body.put("threshold", threshold);
+        body.put("basis", threshold != null ? "threshold" : "reorderLevel");
+        body.put("count", alerts.size());
+        return ResponseEntity.ok(body);
     }
 
     @PutMapping("/reorder-rules")
-    public ResponseEntity<Map<String, Object>> setReorderRule(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> setReorderRule(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("ruleId", UUID.randomUUID().toString(), "saved", true));
     }
 
@@ -177,9 +229,19 @@ public class InventoryController {
     public ResponseEntity<Map<String, Object>> getValuationReport(
             @RequestParam(required = false) String warehouseId,
             @RequestParam(defaultValue = "FIFO") String valuationMethod) {
-        List<Product> products = warehouseId != null
+        // No cost layers are stored, so only the current-price (FIFO-labelled)
+        // valuation can be computed honestly; other methods are rejected
+        // instead of silently returning the same number under a new label.
+        if (valuationMethod == null || !"FIFO".equalsIgnoreCase(valuationMethod.trim())) {
+            return badRequest("valuationMethod '" + valuationMethod
+                    + "' is not supported: this demo stores no cost layers, "
+                    + "so only FIFO (current price x stock) is available");
+        }
+        List<Product> products = (warehouseId != null
                 ? productCatalogDao.findByWarehouseId(warehouseId)
-                : productCatalogDao.findAll();
+                : productCatalogDao.findAll()).stream()
+                .filter(p -> !"DEACTIVATED".equals(p.getStatus()))
+                .collect(Collectors.toList());
         double totalValue = products.stream()
                 .mapToDouble(p -> (p.getPrice() != null ? p.getPrice() : 0.0) *
                                   (p.getStockQuantity() != null ? p.getStockQuantity() : 0))
@@ -187,13 +249,14 @@ public class InventoryController {
         return ResponseEntity.ok(Map.of(
                 "totalValue",       totalValue,
                 "currency",         "USD",
-                "valuationMethod",  valuationMethod,
+                "valuationMethod",  "FIFO",
                 "asOf",             java.time.LocalDate.now().toString()
         ));
     }
 
     @PostMapping("/receipts")
-    public ResponseEntity<Map<String, Object>> receiveShipment(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> receiveShipment(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "receiptId",       UUID.randomUUID().toString(),
                 "purchaseOrderId", request.getOrDefault("purchaseOrderId", ""),

@@ -10,13 +10,16 @@ export default function GraphLegend({ items = [], heatMode = 'off' }) {
         <p className="text-xs font-semibold tracking-widest text-slate-400 uppercase">
           {heatMode === 'errors' ? 'Error rate' : 'Average latency'}
         </p>
-        <div
-          className="mt-1.5 h-2 w-36 rounded-full"
-          style={{
-            background: 'linear-gradient(to right, rgb(16,185,129), rgb(245,158,11), rgb(239,68,68))',
-          }}
-          aria-hidden="true"
-        />
+        <svg className="mt-1.5 h-2 w-36" aria-hidden="true">
+          <defs>
+            <linearGradient id="graph-heat-legend" x1="0" x2="1">
+              <stop offset="0" stopColor="rgb(16,185,129)" />
+              <stop offset="0.5" stopColor="rgb(245,158,11)" />
+              <stop offset="1" stopColor="rgb(239,68,68)" />
+            </linearGradient>
+          </defs>
+          <rect width="144" height="8" rx="4" fill="url(#graph-heat-legend)" />
+        </svg>
         <p className="mt-1 flex w-36 justify-between font-mono text-xs text-slate-400">
           <span>{heatMode === 'errors' ? '0%' : '≤50ms'}</span>
           <span>{heatMode === 'errors' ? '10%' : '500ms'}</span>
@@ -38,9 +41,12 @@ export default function GraphLegend({ items = [], heatMode = 'off' }) {
             className={`h-2.5 w-2.5 shrink-0 border border-white/30 ${
               item.shape === 'rect' ? 'rounded-[3px]' : item.shape === 'diamond' ? 'rotate-45' : 'rounded-full'
             }`}
-            style={{ backgroundColor: item.color }}
             aria-hidden="true"
-          />
+          >
+            <svg viewBox="0 0 10 10" className="h-full w-full">
+              <rect width="10" height="10" fill={item.color} />
+            </svg>
+          </span>
           {item.label}
         </li>
       ))}

@@ -54,8 +54,13 @@ public class ApiScopeMvcConfigurer implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        // Registered for the whole API surface (the interceptor itself
+        // decides which calls are protected): exact-path patterns could
+        // miss encoded/semicolon variants that Spring still routes to a
+        // protected controller, and the peer-token check on
+        // GET /apiscope/api/endpoints lives in the same interceptor.
         registry.addInterceptor(new ProtectedEndpointInterceptor(protectionSettings))
-                .addPathPatterns(ProtectedEndpoints.paths().toArray(String[]::new));
+                .addPathPatterns("/apiscope/api/**");
         registry.addInterceptor(new RateLimitInterceptor(
                         rateLimiterService, properties.rateLimit().trustedProxies()))
                 .addPathPatterns("/apiscope/api/**")
@@ -77,18 +82,24 @@ public class ApiScopeMvcConfigurer implements WebMvcConfigurer {
 
     @Override
     public void addViewControllers(ViewControllerRegistry registry) {
-        registry.addViewController("/").setViewName(
-                "forward:/apiscope/index.html");
+        // Redirect (not forward) so the browser lands on /apiscope/, where
+        // the security-headers filter applies; a forward would serve the
+        // UI at "/" without those headers. The trailing slash matters:
+        // index.html loads ./assets/* relatively, which only resolves
+        // under /apiscope/ (bare /apiscope would resolve to /assets/*).
+        // "redirect:/..." view names are context-relative in Spring MVC,
+        // so this also works under a servlet context path (/ctx/apiscope/).
+        registry.addViewController("/").setViewName("redirect:/apiscope/");
         registry.addViewController("/apiscope").setViewName(
-                "forward:/apiscope/index.html");
+                "redirect:/apiscope/");
         registry.addViewController("/apiscope/").setViewName(
                 "forward:/apiscope/index.html");
         // Deprecated pre-rename UI path, kept as a trivial alias. The old
         // /agentic-docs/api/** REST base is NOT aliased — use /apiscope/api/**.
         registry.addViewController("/agentic-docs").setViewName(
-                "forward:/apiscope/index.html");
+                "redirect:/apiscope/");
         registry.addViewController("/agentic-docs/").setViewName(
-                "forward:/apiscope/index.html");
+                "redirect:/apiscope/");
     }
 
     @Override

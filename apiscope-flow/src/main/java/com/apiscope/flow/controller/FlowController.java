@@ -1,6 +1,7 @@
 package com.apiscope.flow.controller;
 
 import com.apiscope.flow.executor.FlowExecutorService;
+import com.apiscope.flow.guard.EnabledConditions;
 import com.apiscope.flow.guard.FlowGuardSettings;
 import com.apiscope.flow.guard.LoopbackAccessGuard;
 import com.apiscope.flow.guard.MutatingAccessGuard;
@@ -11,6 +12,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -53,12 +55,13 @@ import java.util.Set;
  * {@code X-ApiScope-Admin-Token} header, or a logged-in user — unless
  * {@code apiscope.flow.allow-remote-access=true} is set (only safe behind
  * the host app's own authentication/firewall). The trace stream is
- * read-only and keeps the stricter loopback-only check (the admin token and
- * login do not broaden trace-read access); {@code X-Forwarded-For} is not
- * trusted for it, so behind a same-host reverse proxy every caller looks
- * like loopback and the proxy/host app must enforce access control.
+ * read-only and keeps the stricter loopback-only check (the admin token,
+ * login and allow-remote-access opt-out do not broaden trace-read
+ * access); {@code X-Forwarded-For} is honoured only from proxies listed
+ * in {@code apiscope.rate-limit.trusted-proxies}.
  */
 @RestController
+@Conditional(EnabledConditions.FlowEnabled.class)
 @RequestMapping("/apiscope/api/flow")
 public class FlowController {
 
@@ -91,8 +94,10 @@ public class FlowController {
         this.executor = executor;
         this.urlBuilder = urlBuilder;
         this.executeGuard = new MutatingAccessGuard("Flow tracer", guardSettings);
+        // Reads never honour allow-remote-access (execute-only opt-out);
+        // the trusted-proxy list is shared with the execute guard.
         this.loopbackGuard = new LoopbackAccessGuard(
-                guardSettings.allowRemoteAccess(), "Flow tracer");
+                "Flow tracer", guardSettings.trustedProxies());
     }
 
     /**
@@ -119,6 +124,13 @@ public class FlowController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest()
                     .body(Map.of("error", e.getMessage() != null ? e.getMessage() : "Invalid request"));
+        } catch (IllegalStateException e) {
+            // Server coordinates not known yet etc.: same error shape,
+            // plain English, no internal detail.
+            log.warn("Flow execute unavailable: {}", e.toString());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("error", "Flow Tracer is not ready yet — "
+                            + "the app may still be starting. Try again shortly."));
         }
 
         // W3C trace ID (32 hex) so the live SSE trace and the distributed
@@ -164,5 +176,7 @@ public class FlowController {
                 || (request.queryParams() != null && request.queryParams().size() > 100)) {
             throw new IllegalArgumentException("Too many parameters (max 100)");
         }
+        FlowExecutorService.validateBodyAndAuth(
+                method.trim().toUpperCase(Locale.ROOT), request);
     }
 }

@@ -24,9 +24,9 @@ class ModelCatalogHttpTest {
     }
 
     @Test
-    @DisplayName("400/401/403 map to key-rejected naming the provider")
+    @DisplayName("401/403 map to key-rejected naming the provider")
     void authFailure_keyRejected() {
-        for (int code : new int[]{400, 401, 403}) {
+        for (int code : new int[]{401, 403}) {
             ModelCatalogException failure =
                     ModelCatalogHttp.failureForStatus(code, "Gemini");
             assertThat(failure.kind())
@@ -62,5 +62,42 @@ class ModelCatalogHttpTest {
                 .hasMessageContaining("apiscope.llm.base-url")
                 .extracting(ex -> ((ModelCatalogException) ex).kind())
                 .isEqualTo(ModelCatalogException.Kind.NOT_CONFIGURED);
+    }
+
+    @Test
+    @DisplayName("400 is not blamed on the key")
+    void badRequest_notKeyRejected() {
+        ModelCatalogException failure =
+                ModelCatalogHttp.failureForStatus(400, "Gemini");
+        assertThat(failure.kind())
+                .isEqualTo(ModelCatalogException.Kind.UPSTREAM_ERROR);
+        assertThat(failure.getMessage()).contains("HTTP 400")
+                .contains("apiscope.llm.base-url");
+    }
+
+    @Test
+    @DisplayName("CRLF key and non-positive timeout are configuration errors")
+    void invalidKeyAndTimeout_notConfigured() {
+        assertThatThrownBy(() -> ModelCatalogHttp.jdk().get(
+                "https://example.com/models",
+                Map.of("x-goog-api-key", "bad\r\nkey"), 5, "Gemini"))
+                .isInstanceOf(ModelCatalogException.class)
+                .hasMessageContaining("API key")
+                .hasMessageContaining("line breaks");
+        assertThatThrownBy(() -> ModelCatalogHttp.jdk().get(
+                "https://example.com/models", Map.of(), 0, "Gemini"))
+                .isInstanceOf(ModelCatalogException.class)
+                .hasMessageContaining("models-timeout-seconds");
+    }
+
+    @Test
+    @DisplayName("oversized catalogue body is capped while streaming")
+    void oversizedBody_capped() {
+        byte[] body = new byte[ModelCatalogHttp.MAX_RESPONSE_BYTES + 100];
+        java.util.Arrays.fill(body, (byte) 'x');
+        assertThatThrownBy(() -> ModelCatalogHttp.readCapped(
+                new java.io.ByteArrayInputStream(body), "Gemini"))
+                .isInstanceOf(ModelCatalogException.class)
+                .hasMessageContaining("too large");
     }
 }

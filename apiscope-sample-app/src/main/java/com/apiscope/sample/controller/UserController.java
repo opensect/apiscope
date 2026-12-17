@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,7 +17,8 @@ import java.util.UUID;
 public class UserController {
 
     @PostMapping("/register")
-    public ResponseEntity<Map<String, Object>> registerUser(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> registerUser(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "userId", UUID.randomUUID().toString(),
                 "email", request.getOrDefault("email", "user@example.com"),
@@ -38,7 +41,8 @@ public class UserController {
     @PutMapping("/{userId}")
     public ResponseEntity<Map<String, Object>> updateUser(
             @PathVariable String userId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("userId", userId, "updated", true));
     }
 
@@ -59,21 +63,24 @@ public class UserController {
     @PostMapping("/{userId}/verify-email")
     public ResponseEntity<Map<String, Object>> verifyEmail(
             @PathVariable String userId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("userId", userId, "emailVerified", true));
     }
 
     @PutMapping("/{userId}/role")
     public ResponseEntity<Map<String, Object>> assignRole(
             @PathVariable String userId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("userId", userId, "role", request.getOrDefault("role", "CUSTOMER")));
     }
 
     @PostMapping("/{userId}/change-password")
     public ResponseEntity<Map<String, Object>> changePassword(
             @PathVariable String userId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("userId", userId, "passwordChanged", true));
     }
 

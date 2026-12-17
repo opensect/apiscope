@@ -28,9 +28,19 @@ public interface BillingDownstreamClient {
     /** Technique name shown in demo responses and error messages. */
     String technique();
 
-    InvoiceResponse createInvoice(CreateInvoiceRequest request, ClientCallContext context);
+    DownstreamResult createInvoice(CreateInvoiceRequest request, ClientCallContext context);
 
-    InvoiceResponse getInvoice(Long invoiceId, ClientCallContext context);
+    DownstreamResult getInvoice(Long invoiceId, ClientCallContext context);
+
+    /**
+     * What the downstream actually answered: body plus its status and
+     * Location / X-Request-Id headers, so the demo endpoint can propagate
+     * them instead of always claiming 201 (an idempotent replay downstream
+     * is a 200, and the caller should see that).
+     */
+    record DownstreamResult(InvoiceResponse invoice, int status,
+                            String location, String requestId) {
+    }
 
     /**
      * Headers a real service propagates on downstream calls: a correlation

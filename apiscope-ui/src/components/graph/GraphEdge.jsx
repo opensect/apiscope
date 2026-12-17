@@ -3,7 +3,7 @@
  * the visible line (thickness grows with request volume, dashed for
  * inferred/endpoint links), an optional midpoint label, an arrowhead
  * showing direction, and an animated dot travelling along edges that saw
- * traffic recently. Focusable; Enter/Space selects.
+ * traffic recently. Click selects; keyboard users use List view.
  */
 export default function GraphEdge({
   edge,
@@ -39,7 +39,7 @@ export default function GraphEdge({
         stroke="transparent"
         strokeWidth={16}
         className="cursor-pointer"
-        tabIndex={0}
+        tabIndex={-1}
         role="button"
         aria-label={edge.ariaLabel ?? `${edge.source} to ${edge.target}`}
         aria-pressed={selected}
@@ -74,7 +74,7 @@ export default function GraphEdge({
           x={midpoint.x}
           y={midpoint.y - 5}
           textAnchor="middle"
-          fontSize={10.5}
+          fontSize={12}
           fill="#cbd5e1"
           stroke="#0f1117"
           strokeWidth={3}

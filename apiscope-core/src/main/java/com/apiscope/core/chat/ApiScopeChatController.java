@@ -128,9 +128,14 @@ public class ApiScopeChatController {
     }
 
     @PostMapping("/chat")
-    public ResponseEntity<ChatResponse> chat(@Validated @RequestBody ChatRequest request) {
+    public ResponseEntity<?> chat(@Validated @RequestBody ChatRequest request) {
         log.debug("[APIScope] Received chat request.");
-        return ResponseEntity.ok(chatPort.answer(request));
+        try {
+            return ResponseEntity.ok(chatPort.answer(request));
+        } catch (ChatLlmException ex) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                    .body(Map.of("error", ex.getMessage(), "kind", ex.kind()));
+        }
     }
 
     /** Streaming chat via SSE. Events: sources (JSON array, first), token, done, error. */
@@ -147,10 +152,11 @@ public class ApiScopeChatController {
                 .concatWith(Flux.just(ServerSentEvent.<String>builder()
                         .event("done").data("[DONE]").build()))
                 .onErrorResume(ex -> {
-                    log.error("[APIScope] Streaming error: {}", ex.getMessage(), ex);
+                    log.error("[APIScope] Streaming error: {}",
+                            ex.getClass().getSimpleName(), ex);
                     return Flux.just(ServerSentEvent.<String>builder()
                             .event("error")
-                            .data("Streaming failed. Please try again.")
+                            .data(ApiScopeChatService.errorJson())
                             .build());
                 });
 

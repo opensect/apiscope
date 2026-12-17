@@ -1,6 +1,7 @@
 package com.apiscope.core.chat;
 
 import com.apiscope.core.config.ApiScopeProperties;
+import com.apiscope.core.config.JsonEscapes;
 import com.apiscope.core.model.ChatRequest;
 import com.apiscope.core.model.ChatResponse;
 import com.apiscope.core.model.ChatStreamEvent;
@@ -123,7 +124,17 @@ public class ApiScopeChatService implements ChatPort {
         log.debug("[APIScope] Processing question ({} chars).", safeQuestion.length());
         List<RetrievedEndpoint> retrieved = retrieve(request, safeQuestion);
         if (retrieved.isEmpty()) return new ChatResponse(FALLBACK_ANSWER);
-        String answer = llmPort.complete(systemPrompt(), context(retrieved), safeQuestion);
+        String answer;
+        try {
+            answer = llmPort.complete(systemPrompt(), context(retrieved), safeQuestion);
+        } catch (RuntimeException ex) {
+            // Plain-English 502 {error, kind:llm-error} via the controller,
+            // mirroring mock-data — never a generic 500, never the raw
+            // provider message (it can contain URLs or key hints).
+            log.warn("[APIScope] Chat LLM call failed: {}",
+                    ex.getClass().getSimpleName());
+            throw new ChatLlmException(ex);
+        }
         if (answer == null || answer.isBlank()) answer = FALLBACK_ANSWER;
         return new ChatResponse(answer,
                 retrieved.stream().map(RetrievedEndpoint::source).toList());
@@ -160,7 +171,17 @@ public class ApiScopeChatService implements ChatPort {
             return sources.concatWith(llmPort
                     .stream(systemPrompt(), context(retrieved), safeQuestion)
                     .map(ChatStreamEvent::token));
+        }).onErrorResume(ex -> {
+            log.warn("[APIScope] Streaming chat failed: {}",
+                    ex.getClass().getSimpleName());
+            return Flux.just(ChatStreamEvent.error(errorJson()));
         });
+    }
+
+    /** SSE error payload: plain-English message plus the stable kind. */
+    static String errorJson() {
+        return "{\"error\":\"" + JsonEscapes.escape(ChatLlmException.MESSAGE)
+                + "\",\"kind\":\"" + ChatLlmException.KIND + "\"}";
     }
 
     private List<RetrievedEndpoint> retrieve(ChatRequest request, String safeQuestion) {
@@ -178,37 +199,34 @@ public class ApiScopeChatService implements ChatPort {
         StringBuilder json = new StringBuilder("[");
         for (int i = 0; i < retrieved.size(); i++) {
             if (i > 0) json.append(',');
-            json.append("{\"method\":\"").append(escapeJson(retrieved.get(i).method()))
-                    .append("\",\"path\":\"").append(escapeJson(retrieved.get(i).path()))
+            json.append("{\"method\":\"").append(JsonEscapes.escape(retrieved.get(i).method()))
+                    .append("\",\"path\":\"").append(JsonEscapes.escape(retrieved.get(i).path()))
                     .append("\",\"serviceName\":\"")
-                    .append(escapeJson(retrieved.get(i).serviceName()))
+                    .append(JsonEscapes.escape(retrieved.get(i).serviceName()))
                     .append("\"}");
         }
         return json.append(']').toString();
     }
 
-    private static String escapeJson(String value) {
-        if (value == null) return "";
-        StringBuilder escaped = new StringBuilder(value.length());
-        for (char ch : value.toCharArray()) {
-            switch (ch) {
-                case '"' -> escaped.append("\\\"");
-                case '\\' -> escaped.append("\\\\");
-                case '\n' -> escaped.append("\\n");
-                case '\r' -> escaped.append("\\r");
-                case '\t' -> escaped.append("\\t");
-                default -> {
-                    if (ch < 0x20) escaped.append(String.format("\\u%04x", (int) ch));
-                    else escaped.append(ch);
-                }
-            }
-        }
-        return escaped.toString();
-    }
+    private final java.util.concurrent.atomic.AtomicBoolean
+            promptWarningLogged = new java.util.concurrent.atomic.AtomicBoolean();
 
     private String systemPrompt() {
         String custom = properties.systemPrompt();
-        return (custom != null && !custom.isBlank()) ? custom : DEFAULT_SYSTEM_PROMPT;
+        if (custom == null || custom.isBlank()) return DEFAULT_SYSTEM_PROMPT;
+        if (!custom.contains("{context}")) {
+            // Without the placeholder the retrieved context would be
+            // silently dropped and the model would answer from nothing.
+            if (promptWarningLogged.compareAndSet(false, true)) {
+                log.warn("[APIScope] apiscope.system-prompt does not contain "
+                        + "the {context} placeholder, so it is being ignored "
+                        + "and the default prompt is used instead. Add "
+                        + "{context} where the retrieved API documentation "
+                        + "should go.");
+            }
+            return DEFAULT_SYSTEM_PROMPT;
+        }
+        return custom;
     }
 
     /** Truncates input and blocks prompt-injection attempts. */

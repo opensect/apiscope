@@ -9,10 +9,35 @@ import {
 } from './apiTesterHelpers'
 import { LIMITS } from '../constants/config'
 import { useTokens } from './useTokens'
+import { isSecretName } from '../utils/secretName'
+import { missingRequired } from '../utils/pathParams'
 
 let nextRowId = 1
 const headerRow = (name = '', value = '') => ({ id: nextRowId++, name, value })
 const defaultHeaders = () => [headerRow('Content-Type', 'application/json')]
+
+/** Blanks secret-looking JSON body fields before a history snapshot. */
+function scrubBodySecrets(body) {
+  if (!body?.trim()) return body
+  try {
+    const scrub = (value) => {
+      if (Array.isArray(value)) return value.map(scrub)
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(
+          Object.entries(value).map(([name, inner]) => [
+            name,
+            isSecretName(name) ? '' : scrub(inner),
+          ]),
+        )
+      }
+      return value
+    }
+    return JSON.stringify(scrub(JSON.parse(body)), null, 2)
+  } catch {
+    // Not JSON: keep as-is only when nothing looks secret-bearing.
+    return isSecretName(body) ? '' : body
+  }
+}
 
 /**
  * API Testing state: selected endpoint, every editable input, mock-data
@@ -24,7 +49,7 @@ const defaultHeaders = () => [headerRow('Content-Type', 'application/json')]
  * stay manually editable at all times. Sending happens only from send().
  */
 export function useApiTester() {
-  const { adminToken } = useTokens()
+  const { adminToken, setAdminToken } = useTokens()
   const [endpoint, setEndpoint] = useState(null)
   const [pathParams, setPathParams] = useState({})
   const [queryParams, setQueryParams] = useState({})
@@ -34,9 +59,22 @@ export function useApiTester() {
   const [mock, setMock] = useState({ phase: 'idle', notice: null })
   const [execution, setExecution] = useState({ phase: 'idle', response: null, error: null })
   const [history, setHistory] = useState([])
+  const [busy, setBusy] = useState(false)
+  // { action: 'send'|'mock', rejected } after a 403 — shared prompt.
+  const [needsAdminToken, setNeedsAdminToken] = useState(null)
   const busyRef = useRef(false)
+  const generationRef = useRef(0)
+  const lastBearerRef = useRef(null)
+
+  const setBusyBoth = (value) => {
+    busyRef.current = value
+    setBusy(value)
+  }
 
   const selectEndpoint = useCallback((next) => {
+    if (busyRef.current) return false // inputs are locked mid-flight
+    generationRef.current += 1
+    setNeedsAdminToken(null)
     setEndpoint(next)
     setPathParams(Object.fromEntries((next.pathParams ?? []).map((name) => [name, ''])))
     setQueryParams(
@@ -59,6 +97,7 @@ export function useApiTester() {
     setBody(bodyTemplate(next))
     setMock({ phase: 'idle', notice: null })
     setExecution({ phase: 'idle', response: null, error: null })
+    return true
   }, [])
 
   const setPathParam = useCallback(
@@ -83,19 +122,23 @@ export function useApiTester() {
     setHeaderRows((prev) => prev.filter((row) => row.id !== id))
   }, [])
 
-  const generateMock = useCallback(async () => {
+  const generateMock = useCallback(async (adminTokenOverride) => {
     if (!endpoint || busyRef.current) return
-    busyRef.current = true
+    const generation = ++generationRef.current
+    const forEndpoint = endpoint
+    setBusyBoth(true)
+    setNeedsAdminToken(null)
     setMock({ phase: 'loading', notice: null })
     try {
       const result = await generateMockData(
         {
-          httpMethod: endpoint.httpMethod,
-          path: endpoint.path,
-          serviceName: endpoint.serviceName ?? undefined,
+          httpMethod: forEndpoint.httpMethod,
+          path: forEndpoint.path,
+          serviceName: forEndpoint.serviceName ?? undefined,
         },
-        adminToken || undefined,
+        adminTokenOverride ?? (adminToken || undefined),
       )
+      if (generationRef.current !== generation) return // stale: drop
       const values = result?.values
       setPathParams((prev) => mergeParams(prev, values?.pathParams))
       setQueryParams((prev) => mergeParams(prev, values?.queryParams))
@@ -105,17 +148,57 @@ export function useApiTester() {
       if (mockBody != null) setBody(mockBody)
       setMock({ phase: 'done', notice: mockNotice(result) })
     } catch (err) {
+      if (generationRef.current !== generation) return
+      if (err?.status === 403) {
+        const hadToken = Boolean(adminTokenOverride ?? adminToken)
+        if (hadToken) setAdminToken('')
+        setMock({ phase: 'idle', notice: null })
+        setNeedsAdminToken({ action: 'mock', rejected: hadToken })
+        return
+      }
       // Typed values are untouched — only the error notice changes.
       setMock({ phase: 'error', notice: describeMockError(err) })
     } finally {
-      busyRef.current = false
+      setBusyBoth(false)
     }
-  }, [endpoint, adminToken])
+  }, [endpoint, adminToken, setAdminToken])
 
   const send = useCallback(
-    async (bearerToken) => {
+    async (bearerToken, adminTokenOverride) => {
       if (!endpoint || busyRef.current) return
-      busyRef.current = true
+      lastBearerRef.current = bearerToken ?? null
+      const headerValues = Object.fromEntries(
+        headerRows.filter((row) => row.name.trim()).map((row) => [row.name.trim(), row.value]),
+      )
+      const missing = missingRequired({
+        path: endpoint.path,
+        pathParams,
+        requiredQueryParams: endpoint.requiredQueryParams,
+        queryParams,
+        requiredHeaders: (endpoint.headerParams ?? [])
+          .filter((param) => param.required)
+          .map((param) => param.name),
+        headerValues,
+        requiredCookies: (endpoint.cookieParams ?? [])
+          .filter((param) => param.required)
+          .map((param) => param.name),
+        cookieParams,
+      })
+      if (missing.length > 0) {
+        setExecution({
+          phase: 'error',
+          response: null,
+          error: {
+            title: 'Required inputs are missing',
+            message: `Fill in ${missing.join(', ')} before sending — the request was not sent.`,
+          },
+        })
+        return
+      }
+      const generation = ++generationRef.current
+      const forEndpoint = endpoint
+      setBusyBoth(true)
+      setNeedsAdminToken(null)
       setExecution({ phase: 'running', response: null, error: null })
 
       const headers = {}
@@ -140,15 +223,33 @@ export function useApiTester() {
         headers.Cookie = cookiePairs.join('; ')
       }
 
-      const snapshot = { endpoint, pathParams, queryParams, cookieParams, headerRows, body }
+      // History snapshots never retain secret-looking values.
+      const scrubParams = (values) =>
+        Object.fromEntries(
+          Object.entries(values).map(([name, value]) => [
+            name,
+            isSecretName(name) ? '' : value,
+          ]),
+        )
+      const snapshot = {
+        endpoint: forEndpoint,
+        pathParams: scrubParams(pathParams),
+        queryParams: scrubParams(queryParams),
+        cookieParams: scrubParams(cookieParams),
+        headerRows: headerRows.map((row) => ({
+          ...row,
+          value: isSecretName(row.name) ? '' : row.value,
+        })),
+        body: scrubBodySecrets(body),
+      }
       const record = (status) =>
         setHistory((prev) =>
           [
             {
               id: nextRowId++,
               time: new Date(),
-              httpMethod: endpoint.httpMethod,
-              path: endpoint.path,
+              httpMethod: forEndpoint.httpMethod,
+              path: forEndpoint.path,
               status,
               snapshot,
             },
@@ -159,29 +260,57 @@ export function useApiTester() {
       try {
         const response = await executeTestRequest(
           {
-            httpMethod: endpoint.httpMethod,
-            path: endpoint.path,
+            httpMethod: forEndpoint.httpMethod,
+            path: forEndpoint.path,
             pathParams,
             queryParams,
             headers,
-            body: BODY_METHODS.has(endpoint.httpMethod) && body.trim() ? body : null,
+            body: BODY_METHODS.has(forEndpoint.httpMethod) && body.trim() ? body : null,
           },
-          adminToken || undefined,
+          adminTokenOverride ?? (adminToken || undefined),
         )
+        if (generationRef.current !== generation) return
         setExecution({ phase: 'done', response, error: null })
         record(response?.status ?? null)
       } catch (err) {
+        if (generationRef.current !== generation) return
+        if (err?.status === 403) {
+          const hadToken = Boolean(adminTokenOverride ?? adminToken)
+          if (hadToken) setAdminToken('')
+          setExecution({ phase: 'idle', response: null, error: null })
+          setNeedsAdminToken({ action: 'send', rejected: hadToken })
+          return
+        }
         setExecution({ phase: 'error', response: null, error: describeExecuteError(err) })
         record(null)
       } finally {
-        busyRef.current = false
+        setBusyBoth(false)
       }
     },
-    [endpoint, pathParams, queryParams, cookieParams, headerRows, body, adminToken],
+    [endpoint, pathParams, queryParams, cookieParams, headerRows, body, adminToken, setAdminToken],
   )
+
+  /** Saves the entered admin token (memory only) and retries the action. */
+  const submitAdminToken = useCallback(
+    (token) => {
+      const trimmed = token.trim()
+      if (!trimmed || !needsAdminToken) return
+      const { action } = needsAdminToken
+      setAdminToken(trimmed)
+      setNeedsAdminToken(null)
+      if (action === 'mock') generateMock(trimmed)
+      else send(lastBearerRef.current, trimmed)
+    },
+    [needsAdminToken, generateMock, send, setAdminToken],
+  )
+
+  const dismissAdminToken = useCallback(() => setNeedsAdminToken(null), [])
 
   /** Reloads a history entry's inputs (does not send anything). */
   const restoreHistory = useCallback((entry) => {
+    if (busyRef.current) return
+    generationRef.current += 1
+    setNeedsAdminToken(null)
     const { snapshot } = entry
     setEndpoint(snapshot.endpoint)
     setPathParams(snapshot.pathParams)
@@ -204,6 +333,7 @@ export function useApiTester() {
     body, setBody,
     mock, generateMock,
     execution, send,
+    busy, needsAdminToken, submitAdminToken, dismissAdminToken,
     history, restoreHistory, clearHistory,
   }
 }

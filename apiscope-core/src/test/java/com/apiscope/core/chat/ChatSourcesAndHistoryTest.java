@@ -120,8 +120,9 @@ class ChatSourcesAndHistoryTest {
                         new ChatRequest("list users", List.of())))
                 .expectNextMatches(event -> "sources".equals(event.type())
                         && event.data().contains("/api/users"))
-                .expectError(IllegalStateException.class)
-                .verify();
+                .expectNextMatches(event -> "error".equals(event.type())
+                        && event.data().contains("\"kind\":\"llm-error\""))
+                .verifyComplete();
     }
 
     @Test
@@ -137,6 +138,14 @@ class ChatSourcesAndHistoryTest {
                 llmAnswering("ok", promptSeen));
         blank.answer(new ChatRequest("list users", List.of()));
         assertThat(promptSeen.get()).contains("Assumption:");
+
+        // A custom prompt without {context} would silently drop the
+        // retrieved documentation: fall back to the default prompt.
+        ApiScopeChatService noContext = serviceWithPrompt(
+                "Answer tersely.", llmAnswering("ok", promptSeen));
+        noContext.answer(new ChatRequest("list users", List.of()));
+        assertThat(promptSeen.get()).contains("Assumption:")
+                .contains("{context}");
     }
 
     @SuppressWarnings("unchecked")

@@ -13,6 +13,7 @@ import { describeRequestError } from '../../utils/errors'
  */
 export default function EndpointPicker({
   endpoints, loading, refreshing, error, reload, selected, onSelect,
+  disabled = false,
 }) {
   const [search, setSearch] = useState('')
   const searchId = useId()
@@ -51,7 +52,13 @@ export default function EndpointPicker({
       className="overflow-hidden rounded-xl border border-line bg-ink-850"
     >
       <div className="border-b border-line bg-ink-900 px-4 py-3">
-        <h2 className="text-sm font-semibold text-white">1. Choose an endpoint</h2>
+        <div className="flex items-center gap-2">
+          <h2 className="flex-1 text-sm font-semibold text-white">1. Choose an endpoint</h2>
+          <SecondaryButton onClick={reload} disabled={loading || refreshing || disabled}>
+            <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
+            Refresh
+          </SecondaryButton>
+        </div>
         <p className="mt-0.5 text-xs text-slate-400">
           {loading
             ? 'Loading endpoints scanned from your app…'
@@ -150,9 +157,10 @@ export default function EndpointPicker({
                     <li key={endpointKey(endpoint)}>
                       <button
                         type="button"
+                        disabled={disabled}
                         onClick={() => onSelect(endpoint)}
                         aria-current={active ? 'true' : undefined}
-                        className={`flex w-full items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                        className={`flex w-full items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                           active
                             ? 'border-violet-500/50 bg-violet-600/20'
                             : 'border-transparent hover:bg-white/5'

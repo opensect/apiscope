@@ -27,7 +27,16 @@ final class TestingHeaderPolicy {
             "host", "content-length", "connection", "cookie", "transfer-encoding",
             "te", "trailer", "upgrade", "keep-alive", "proxy-authorization",
             "proxy-connection", "x-real-ip", "x-apiscope-admin-token",
-            "x-flow-trace-id");
+            "x-flow-trace-id",
+            // URL/method/client-IP smuggling headers some frameworks and
+            // proxies honour — never forward them into the host app.
+            "x-original-url", "x-rewrite-url", "x-http-method-override",
+            "x-http-method", "x-method-override", "x-client-ip",
+            "x-cluster-client-ip", "x-forwarded-host", "x-forwarded-proto",
+            "x-forwarded-port", "forwarded");
+
+    static final int MAX_HEADER_NAME_CHARS = 128;
+    static final int MAX_HEADER_VALUE_CHARS = 8192;
 
     private static final Set<String> ALLOWED_RESPONSE_HEADERS = Set.of(
             "content-type", "location", "cache-control", "etag", "expires",
@@ -37,10 +46,13 @@ final class TestingHeaderPolicy {
     private TestingHeaderPolicy() {}
 
     /**
-     * Filters user-supplied request headers.
+     * Filters user-supplied request headers. Names are deduplicated
+     * case-insensitively (last value wins) so {@code X-Api-Key} and
+     * {@code x-api-key} can never both be sent.
      *
-     * @throws IllegalArgumentException on a malformed header name or a value
-     *                                  containing CR/LF (header injection)
+     * @throws IllegalArgumentException on a malformed/oversized header
+     *                                  name or a value containing
+     *                                  control characters (injection)
      */
     static Map<String, String> filterRequestHeaders(Map<String, String> headers) {
         Map<String, String> filtered = new LinkedHashMap<>();
@@ -48,18 +60,31 @@ final class TestingHeaderPolicy {
         for (Map.Entry<String, String> entry : headers.entrySet()) {
             String name = entry.getKey();
             String value = entry.getValue();
-            if (name == null || !name.matches("[A-Za-z0-9-]+")) {
-                throw new IllegalArgumentException("Invalid header name: " + name);
+            if (name == null || name.length() > MAX_HEADER_NAME_CHARS
+                    || !name.matches("[A-Za-z0-9-]+")) {
+                throw new IllegalArgumentException("Invalid header name: "
+                        + (name == null ? "null"
+                                : name.substring(0, Math.min(name.length(), 64))));
             }
             if (value == null) continue;
-            if (value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
-                throw new IllegalArgumentException(
-                        "Header value must not contain line breaks: " + name);
+            if (value.length() > MAX_HEADER_VALUE_CHARS) {
+                throw new IllegalArgumentException("Header value is too long "
+                        + "(max " + MAX_HEADER_VALUE_CHARS + " characters): " + name);
+            }
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if ((c < 0x20 && c != '\t') || c == 0x7F) {
+                    throw new IllegalArgumentException(
+                            "Header value must not contain line breaks or "
+                                    + "control characters: " + name);
+                }
             }
             String lower = name.toLowerCase(Locale.ROOT);
             boolean allowed = ALLOWED_REQUEST_HEADERS.contains(lower)
                     || (lower.startsWith("x-") && !lower.startsWith("x-forwarded-"));
             if (allowed && !BLOCKED_REQUEST_HEADERS.contains(lower)) {
+                filtered.keySet().removeIf(
+                        existing -> existing.equalsIgnoreCase(name));
                 filtered.put(name, value);
             }
         }

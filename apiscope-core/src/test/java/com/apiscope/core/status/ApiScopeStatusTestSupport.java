@@ -73,6 +73,9 @@ abstract class ApiScopeStatusTestSupport {
     /** Info bean the controller sees; null exercises the host fallback. */
     protected LlmProviderInfo infoToReturn;
 
+    /** When true, the provider-info provider throws (ambiguous bean). */
+    protected boolean providerInfoThrows;
+
     /** Whether APIScope's own embedding model bean exists. */
     protected boolean embeddingModelPresent;
 
@@ -86,7 +89,12 @@ abstract class ApiScopeStatusTestSupport {
         when(llmProvider.getIfAvailable()).thenReturn(llmConfigured ? llmPort : null);
         when(vectorStoreProvider.getIfAvailable())
                 .thenReturn(vectorStoreConfigured ? vectorStore : null);
-        when(providerInfoProvider.getIfAvailable()).thenReturn(infoToReturn);
+        if (providerInfoThrows) {
+            when(providerInfoProvider.getIfAvailable())
+                    .thenThrow(new IllegalStateException("ambiguous"));
+        } else {
+            when(providerInfoProvider.getIfAvailable()).thenReturn(infoToReturn);
+        }
         when(embeddingModelProvider.getIfAvailable())
                 .thenReturn(embeddingModelPresent ? embeddingModel : null);
         return new ApiScopeStatusController(endpointRepository, ingestor, llmProvider,

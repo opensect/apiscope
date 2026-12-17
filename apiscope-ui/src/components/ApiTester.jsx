@@ -4,6 +4,7 @@ import PageHeader from './PageHeader'
 import BearerTokenRow from './BearerTokenRow'
 import { Notice, PrimaryButton, StatePanel } from './Notice'
 import EndpointPicker from './testing/EndpointPicker'
+import AdminTokenPrompt from './AdminTokenPrompt'
 import RequestForm from './testing/RequestForm'
 import MockDataButton from './testing/MockDataButton'
 import ResponseViewer from './testing/ResponseViewer'
@@ -14,6 +15,8 @@ import { useStatus } from '../hooks/useStatus'
 import { useTokens } from '../hooks/useTokens'
 import { CONFIG_PROPERTIES } from '../constants/config'
 import { endpointService, isLocalEndpoint } from '../utils/serviceName'
+import { missingRequired } from '../utils/pathParams'
+import { endpointKey } from '../utils/endpointKey'
 import {
   PROVIDER_NAMES_TEXT, apiKeyFix, missingApiKey,
 } from '../constants/providers'
@@ -36,14 +39,22 @@ export default function ApiTester({ prefill }) {
   // never generates mock data — the user does both explicitly).
   useEffect(() => {
     if (!prefill || consumedPrefillRef.current === prefill.nonce) return
-    if (endpointsState.loading || endpointsState.error) return
-    const match = endpointsState.endpoints.find(
+    // Wait for endpoints AND status: matching a source to its service
+    // needs the local service name, and consuming the nonce early used
+    // to lose the prefill entirely.
+    if (endpointsState.loading || endpointsState.error || phase === 'loading') return
+    const localName = status?.localServiceName ?? status?.tracing?.serviceName
+    const candidates = endpointsState.endpoints.filter(
       (endpoint) =>
         endpoint.httpMethod === prefill.method &&
         endpoint.path === prefill.path &&
         (prefill.serviceName == null ||
-          endpointService(endpoint, status?.localServiceName) === prefill.serviceName),
+          endpointService(endpoint, localName) === prefill.serviceName),
     )
+    // No service named: prefer this app's own endpoint over a peer's.
+    const match =
+      candidates.find((endpoint) => isLocalEndpoint(endpoint, localName)) ??
+      candidates[0]
     consumedPrefillRef.current = prefill.nonce
     if (match) {
       setPrefillMissing(null)
@@ -52,18 +63,50 @@ export default function ApiTester({ prefill }) {
       setPrefillMissing(prefill)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefill, endpointsState.loading, endpointsState.error, endpointsState.endpoints])
+  }, [prefill, endpointsState.loading, endpointsState.error, endpointsState.endpoints, phase, status])
 
   const backendDown = phase === 'unreachable'
   const localServiceName = status?.localServiceName ?? status?.tracing?.serviceName
   const peerEndpoint =
     tester.endpoint != null && !isLocalEndpoint(tester.endpoint, localServiceName)
   const sending = tester.execution.phase === 'running'
+  const busy = tester.busy
+  const selectedStale =
+    tester.endpoint != null &&
+    !endpointsState.loading &&
+    endpointsState.endpoints.length > 0 &&
+    !endpointsState.endpoints.some(
+      (endpoint) => endpointKey(endpoint) === endpointKey(tester.endpoint),
+    )
+  const missing = tester.endpoint
+    ? missingRequired({
+        path: tester.endpoint.path,
+        pathParams: tester.pathParams,
+        requiredQueryParams: tester.endpoint.requiredQueryParams,
+        queryParams: tester.queryParams,
+        requiredHeaders: (tester.endpoint.headerParams ?? [])
+          .filter((param) => param.required)
+          .map((param) => param.name),
+        headerValues: Object.fromEntries(
+          tester.headerRows
+            .filter((row) => row.name.trim())
+            .map((row) => [row.name.trim(), row.value]),
+        ),
+        requiredCookies: (tester.endpoint.cookieParams ?? [])
+          .filter((param) => param.required)
+          .map((param) => param.name),
+        cookieParams: tester.cookieParams,
+      })
+    : []
   const mockDisabledReason = backendDown
     ? 'Backend unreachable — mock data is unavailable until your app is reachable again.'
     : !tester.endpoint
       ? 'Choose an endpoint first, then generate mock data for its inputs.'
-      : null
+      : selectedStale
+        ? 'This endpoint is no longer in the scanned list — refresh and pick it again.'
+        : busy
+          ? 'Wait for the current request to finish.'
+          : null
   // Mock data is LLM-only: warn up front when no LLM can answer, naming
   // what is missing and how to configure it. Fields stay editable by hand.
   const mockHint =
@@ -119,6 +162,34 @@ export default function ApiTester({ prefill }) {
             </Notice>
           )}
 
+          {tester.needsAdminToken && (
+            <AdminTokenPrompt
+              title={
+                tester.needsAdminToken.action === 'mock'
+                  ? 'An admin token is required to generate mock data'
+                  : 'An admin token is required to send test requests'
+              }
+              actionLabel={
+                tester.needsAdminToken.action === 'mock'
+                  ? 'generate mock data'
+                  : 'send the request'
+              }
+              rejected={tester.needsAdminToken.rejected}
+              onSubmit={tester.submitAdminToken}
+              onDismiss={tester.dismissAdminToken}
+            />
+          )}
+
+          {selectedStale && (
+            <Notice tone="warning" title="This endpoint is no longer in the scanned list">
+              <p>
+                It may have been removed, or the scan changed. Sending and
+                mock generation are disabled — refresh the endpoint list
+                and pick the endpoint again.
+              </p>
+            </Notice>
+          )}
+
           <div className="grid items-start gap-5 lg:grid-cols-[22rem_minmax(0,1fr)]">
             <div className="flex flex-col gap-5">
               <EndpointPicker
@@ -129,11 +200,13 @@ export default function ApiTester({ prefill }) {
                 }}
                 selected={tester.endpoint}
                 onSelect={tester.selectEndpoint}
+                disabled={busy}
               />
               <RequestHistory
                 history={tester.history}
                 onRestore={tester.restoreHistory}
                 onClear={tester.clearHistory}
+                disabled={busy}
               />
             </div>
 
@@ -179,6 +252,7 @@ export default function ApiTester({ prefill }) {
                       removeHeaderRow={tester.removeHeaderRow}
                       body={tester.body}
                       setBody={tester.setBody}
+                      disabled={busy}
                     />
 
                     <div className="border-t border-line pt-4">
@@ -193,7 +267,7 @@ export default function ApiTester({ prefill }) {
                     <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
                       <PrimaryButton
                         onClick={() => tester.send(token)}
-                        disabled={sending || backendDown || peerEndpoint}
+                        disabled={sending || busy || backendDown || peerEndpoint || selectedStale || missing.length > 0}
                       >
                         {sending ? (
                           <>
@@ -208,7 +282,9 @@ export default function ApiTester({ prefill }) {
                         )}
                       </PrimaryButton>
                       <p className="text-sm text-slate-400">
-                        {backendDown
+                        {missing.length > 0
+                          ? `Fill in ${missing.join(', ')} before sending — required inputs are never sent blank or as placeholder names.`
+                          : backendDown
                           ? 'Backend unreachable — sending is disabled until your app is reachable again.'
                           : peerEndpoint
                             ? `This endpoint belongs to ${endpointService(tester.endpoint, localServiceName)}. ` +
@@ -221,7 +297,7 @@ export default function ApiTester({ prefill }) {
                     <ResponseViewer
                       execution={tester.execution}
                       onRetry={() => tester.send(token)}
-                      retryDisabled={sending || backendDown || peerEndpoint}
+                      retryDisabled={sending || busy || backendDown || peerEndpoint || selectedStale || missing.length > 0}
                     />
                   </>
                 )}

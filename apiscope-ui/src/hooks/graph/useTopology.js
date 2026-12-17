@@ -12,13 +12,14 @@ export const DEFAULT_WINDOW_OPTIONS = [5, 15, 60, 360]
  * payload stays on screen while a new window loads or a refresh fails, so
  * the graph never blanks out from under the user.
  */
-export function useTopology() {
+export function useTopology(active = true) {
   const [windowMinutes, setWindowMinutes] = useState(60)
   const resource = useGraphResource(
     (signal) => fetchTopology(windowMinutes, signal),
     `topology:${windowMinutes}`,
     {
       keepPrevious: true,
+      active,
       refreshSeconds: (data) => data?.refreshSeconds ?? null,
     },
   )

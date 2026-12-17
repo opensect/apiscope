@@ -27,14 +27,22 @@ public class TracingWebClientFilter implements ExchangeFilterFunction {
         TraceContext parent = TraceContextHolder.current();
         if (parent == null) return next.exchange(request);
         TraceContext client = parent.child(TraceParent.newSpanId());
-        ClientRequest traced = ClientRequest.from(request)
-                .header(TraceParent.HEADER, client.traceparent())
-                .headers(headers -> {
-                    if (client.tracestate() != null) {
-                        headers.set(TraceParent.TRACESTATE_HEADER, client.tracestate());
-                    }
-                })
-                .build();
+        // Never overwrite the host app's own tracing headers.
+        String existing = request.headers().getFirst(TraceParent.HEADER);
+        boolean oursToSet = existing == null
+                || TraceParent.isOurs(existing, parent.traceId());
+        ClientRequest traced = oursToSet
+                ? ClientRequest.from(request)
+                        .headers(headers -> {
+                            headers.set(TraceParent.HEADER, client.traceparent());
+                            if (client.tracestate() != null
+                                    && headers.getFirst(TraceParent.TRACESTATE_HEADER) == null) {
+                                headers.set(TraceParent.TRACESTATE_HEADER,
+                                        client.tracestate());
+                            }
+                        })
+                        .build()
+                : request;
         long startMs = System.currentTimeMillis();
         String method = request.method().name();
         String target = TargetAuthority.of(request.url());

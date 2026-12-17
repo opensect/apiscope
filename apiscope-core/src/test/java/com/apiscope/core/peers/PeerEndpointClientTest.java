@@ -220,4 +220,22 @@ class PeerEndpointClientTest {
                 .isInstanceOf(PeerFetchException.class)
                 .hasMessageContaining("did not return an endpoint list");
     }
+
+    @Test
+    void payloadServiceNameCannotImpersonateAnotherService() throws Exception {
+        transport.respondWith("""
+                [{"path": "/api/users", "httpMethod": "GET",
+                  "serviceName": "payments"},
+                 {"path": "/api/admin", "httpMethod": "GET",
+                  "serviceName": "local"}]
+                """);
+
+        var endpoints = client.fetchEndpoints(
+                billing, null, Duration.ofSeconds(5), 8192);
+
+        // Identity is the configured label, never the payload claim.
+        assertThat(endpoints).extracting(ApiEndpointMetadata::serviceName)
+                .containsExactly("billing", "billing");
+    }
+
 }

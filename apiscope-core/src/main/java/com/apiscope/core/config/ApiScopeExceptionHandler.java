@@ -18,7 +18,9 @@ import java.util.stream.Collectors;
 
 /**
  * Exception handler scoped to APIScope's own controllers.
- * Converts errors into clean JSON responses of the shape {@code {"error": "..."}}.
+ * Converts errors into clean JSON responses of the shape
+ * {@code {"error": "...", "kind": "..."}} (the UI reads {@code error};
+ * {@code kind} is additive).
  *
  * <p>Client errors keep their real HTTP status (400 for malformed JSON or a
  * missing parameter, 405 for a wrong method, 415 for a wrong media type, …)
@@ -42,7 +44,8 @@ public class ApiScopeExceptionHandler {
                 messages.add(String.valueOf(ge.getDefaultMessage())));
         String message = messages.isEmpty() ? "Validation failed" : String.join("; ", messages);
         log.debug("[APIScope] Validation failed: {}", message);
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", message));
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Map.of("error", message, "kind", "validation"));
     }
 
     /** Handles @Validated failures on method parameters (query/path/header). */
@@ -53,7 +56,8 @@ public class ApiScopeExceptionHandler {
                 .collect(Collectors.joining("; "));
         if (message.isBlank()) message = "Validation failed";
         log.debug("[APIScope] Validation failed: {}", message);
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", message));
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Map.of("error", message, "kind", "validation"));
     }
 
     /**
@@ -68,15 +72,30 @@ public class ApiScopeExceptionHandler {
             if (status.is5xxServerError()) {
                 log.error("[APIScope] Request failed with {}: {}", status, ex.getMessage(), ex);
                 return ResponseEntity.status(status)
-                        .body(Map.of("error", "An unexpected error occurred. Please try again later."));
+                        .headers(errorResponse.getHeaders())
+                        .body(Map.of("error",
+                                "An unexpected error occurred. Please try again later.",
+                                "kind", "server-error"));
             }
             log.warn("[APIScope] Client error {}: {}", status, ex.getMessage());
             HttpStatus httpStatus = HttpStatus.resolve(status.value());
-            String message = httpStatus != null ? httpStatus.getReasonPhrase() : "Request failed";
-            return ResponseEntity.status(status).body(Map.of("error", message));
+            // Preserve Spring's plain-English detail for client errors
+            // (for example which parameter is missing); it never contains
+            // internal state. Headers such as Allow (405) and
+            // WWW-Authenticate (401) are copied through.
+            String detail = errorResponse.getBody() == null
+                    ? null : errorResponse.getBody().getDetail();
+            String message = detail != null && !detail.isBlank() ? detail
+                    : httpStatus != null ? httpStatus.getReasonPhrase()
+                            : "Request failed";
+            return ResponseEntity.status(status)
+                    .headers(errorResponse.getHeaders())
+                    .body(Map.of("error", message, "kind", "client-error"));
         }
         log.error("[APIScope] Unexpected error handling request.", ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(Map.of("error", "An unexpected error occurred. Please try again later."));
+                .body(Map.of("error",
+                        "An unexpected error occurred. Please try again later.",
+                        "kind", "server-error"));
     }
 }

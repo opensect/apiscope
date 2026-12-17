@@ -49,8 +49,12 @@ function JsonPanel({ label, value, accentClass }) {
  * Slow methods (>= 200ms) are flagged as bottlenecks in words, not just
  * colour.
  */
-export default function FlowStepCard({ step, isLast }) {
-  const [expanded, setExpanded] = useState(true)
+export default function FlowStepCard({ step, isLast, defaultExpanded = false }) {
+  // Collapsed by default: expanded JSON for every step is a huge DOM and
+  // exposes captured payloads unasked. First/error steps start open.
+  const [expanded, setExpanded] = useState(
+    () => defaultExpanded || step.status === 'ERROR',
+  )
   const detailId = useId()
 
   const isError = step.status === 'ERROR'

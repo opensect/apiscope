@@ -9,8 +9,8 @@ import { describeGraphError } from './graphErrors'
  */
 
 /** Full-panel error (nothing loaded yet) with a Retry button. */
-export function GraphErrorPanel({ error, what, onRetry }) {
-  const described = describeGraphError(error, what)
+export function GraphErrorPanel({ error, what, onRetry, resource }) {
+  const described = describeGraphError(error, what, resource)
   return (
     <StatePanel
       icon={AlertCircle}
@@ -30,8 +30,8 @@ export function GraphErrorPanel({ error, what, onRetry }) {
 }
 
 /** Inline error banner shown above stale-but-usable data. */
-export function GraphErrorNotice({ error, what, onRetry }) {
-  const described = describeGraphError(error, what)
+export function GraphErrorNotice({ error, what, onRetry, resource }) {
+  const described = describeGraphError(error, what, resource)
   return (
     <Notice
       tone="error"

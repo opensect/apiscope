@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,6 +30,10 @@ public interface PaymentRecordDao extends JpaRepository<Payment, Long> {
      */
     @Query("SELECT COUNT(p) FROM Payment p WHERE p.status = 'REFUNDED'")
     long countPendingRefunds();
+
+    /** Payments in one status created within a window (failure analysis). */
+    long countByStatusAndCreatedAtBetween(String status,
+                                          LocalDateTime from, LocalDateTime to);
 
     /**
      * Total captured revenue across all payments in CAPTURED status.

@@ -18,9 +18,37 @@ public class TracingFeignInterceptor implements RequestInterceptor {
         TraceContext parent = TraceContextHolder.current();
         if (parent == null) return;
         TraceContext client = parent.child(TraceParent.newSpanId());
+        // Feign's header() appends: remove any existing values first so
+        // exactly one traceparent is sent — unless it is the host app's
+        // own tracing header, which is left untouched.
+        String existing = firstHeader(template, TraceParent.HEADER);
+        if (existing != null && !TraceParent.isOurs(existing, parent.traceId())) {
+            return;
+        }
+        removeHeader(template, TraceParent.HEADER);
         template.header(TraceParent.HEADER, client.traceparent());
-        if (client.tracestate() != null) {
+        if (client.tracestate() != null
+                && firstHeader(template, TraceParent.TRACESTATE_HEADER) == null) {
             template.header(TraceParent.TRACESTATE_HEADER, client.tracestate());
+        }
+    }
+
+    private static String firstHeader(RequestTemplate template, String name) {
+        for (var entry : template.headers().entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(name)
+                    && entry.getValue() != null && !entry.getValue().isEmpty()) {
+                return entry.getValue().iterator().next();
+            }
+        }
+        return null;
+    }
+
+    private static void removeHeader(RequestTemplate template, String name) {
+        // headers() is a copy; removeHeader is the mutating API.
+        for (String key : java.util.List.copyOf(template.headers().keySet())) {
+            if (key.equalsIgnoreCase(name)) {
+                template.removeHeader(key);
+            }
         }
     }
 }

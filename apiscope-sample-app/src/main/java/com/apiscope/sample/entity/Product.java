@@ -14,14 +14,16 @@ public class Product {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true)
+    @Column(nullable = false, unique = true, length = 64)
     private String sku;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 200)
     private String name;
 
     private String category;
     private Double price;
+    /** Optional sale price; when set it must not exceed {@link #price}. */
+    private Double salePrice;
     private Integer stockQuantity;
     private String warehouseId;
     private Integer reorderLevel;
@@ -54,6 +56,9 @@ public class Product {
 
     public Double getPrice()                 { return price; }
     public void setPrice(Double price)       { this.price = price; }
+
+    public Double getSalePrice()             { return salePrice; }
+    public void setSalePrice(Double salePrice) { this.salePrice = salePrice; }
 
     public Integer getStockQuantity()                   { return stockQuantity; }
     public void setStockQuantity(Integer stockQuantity) { this.stockQuantity = stockQuantity; }

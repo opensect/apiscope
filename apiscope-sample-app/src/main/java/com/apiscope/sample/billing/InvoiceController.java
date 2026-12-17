@@ -98,6 +98,13 @@ public class InvoiceController {
         return ResponseEntity.created(location).body(refund);
     }
 
+    /** Get one refund (the target of the refund create Location header). */
+    @GetMapping("/invoices/{id}/refunds/{refundId}")
+    public RefundResponse getRefund(@PathVariable Long id,
+                                    @PathVariable Long refundId) {
+        return invoiceService.getRefund(id, refundId);
+    }
+
     /** List refunds issued against an invoice, newest first. */
     @GetMapping("/invoices/{id}/refunds")
     public List<RefundResponse> listRefunds(@PathVariable Long id) {

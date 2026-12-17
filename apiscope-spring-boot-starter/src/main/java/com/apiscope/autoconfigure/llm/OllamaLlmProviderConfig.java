@@ -65,9 +65,10 @@ public class OllamaLlmProviderConfig {
                                          Environment environment) {
         LlmSettings.Side side = LlmSettings.resolve(properties.llm(), LlmSettings.envLookup(environment)).chat();
         log.info("[APIScope] LLM chat provider: ollama, model '{}', base URL {}",
-                side.model(), side.baseUrl());
+                LogSanitizer.model(side.model()),
+                LogSanitizer.baseUrl(side.baseUrl()));
         OllamaChatModel chatModel = OllamaChatModel.builder()
-                .ollamaApi(ollamaApi(side))
+                .ollamaApi(ollamaApi(side, environment))
                 .defaultOptions(OllamaOptions.builder().model(side.model()).build())
                 .build();
         return new LlmAdapter(chatModel);
@@ -81,16 +82,25 @@ public class OllamaLlmProviderConfig {
             ApiScopeProperties properties, Environment environment) {
         LlmSettings.Side side = LlmSettings.resolve(properties.llm(), LlmSettings.envLookup(environment)).embedding();
         log.info("[APIScope] Embedding provider: ollama, model '{}', base URL {}",
-                side.model(), side.baseUrl());
+                LogSanitizer.model(side.model()),
+                LogSanitizer.baseUrl(side.baseUrl()));
         OllamaEmbeddingModel embeddingModel = OllamaEmbeddingModel.builder()
-                .ollamaApi(ollamaApi(side))
+                .ollamaApi(ollamaApi(side, environment))
                 .defaultOptions(OllamaOptions.builder().model(side.model()).build())
                 .build();
         return new ApiscopeEmbeddingModel(embeddingModel);
     }
 
-    private static OllamaApi ollamaApi(LlmSettings.Side side) {
-        return OllamaApi.builder().baseUrl(side.baseUrl()).build();
+    private static OllamaApi ollamaApi(LlmSettings.Side side,
+                                       Environment environment) {
+        OllamaApi.Builder builder = OllamaApi.builder()
+                .baseUrl(side.baseUrl())
+                .restClientBuilder(LlmHttpClients.restClientBuilder(environment));
+        if (LlmHttpClients.webClientPresent()) {
+            builder.webClientBuilder(
+                    LlmHttpClients.webClientBuilder(environment));
+        }
+        return builder.build();
     }
 
     /** Provider definition discovered via ServiceLoader; see LlmProviderDefinition. */

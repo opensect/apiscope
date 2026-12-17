@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, RefreshCw, Search, X } from 'lucide-react'
 import { useLlmModels } from '../../hooks/useLlmModels'
 import { providerLabel } from '../../constants/providers'
@@ -17,15 +17,43 @@ export default function ModelCatalogPanel({ providers, onClose }) {
   const [filter, setFilter] = useState('')
   const { phase, data, error, retry } = useLlmModels(provider, true)
   const closeRef = useRef(null)
+  const dialogRef = useRef(null)
+  const onCloseRef = useRef(onClose)
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose
+  })
 
+  // Focus once on mount, trap Tab inside, restore focus on unmount.
+  // (Deliberately not keyed on onClose: status polls must not refocus.)
   useEffect(() => {
+    const previouslyFocused = document.activeElement
     closeRef.current?.focus()
     const onKey = (event) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') {
+        onCloseRef.current()
+        return
+      }
+      if (event.key !== 'Tab' || !dialogRef.current) return
+      const focusable = dialogRef.current.querySelectorAll(
+        'button, input, [href], [tabindex]:not([tabindex="-1"])',
+      )
+      if (focusable.length === 0) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
     }
     document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      previouslyFocused?.focus?.()
+    }
+  }, [])
 
   const visibleModels = useMemo(() => {
     if (!data) return []
@@ -40,6 +68,10 @@ export default function ModelCatalogPanel({ providers, onClose }) {
   }, [data, filter])
 
   const label = providerLabel(provider) ?? provider
+  const isOllama = provider === 'ollama'
+  const accessText = isOllama
+    ? 'Models installed on your Ollama server'
+    : 'Models your configured API key can use'
 
   return (
     <div
@@ -47,6 +79,7 @@ export default function ModelCatalogPanel({ providers, onClose }) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={`Available ${label} models`}
@@ -59,18 +92,40 @@ export default function ModelCatalogPanel({ providers, onClose }) {
               Available {label} models
             </h2>
             <p className="mt-0.5 text-sm text-slate-400">
-              Models your configured API key can use. Copy an exact id into{' '}
+              {accessText}. Copy an exact id into{' '}
               <code className="font-mono text-xs">apiscope.llm.chat-model</code> or{' '}
               <code className="font-mono text-xs">apiscope.llm.embedding-model</code>.
             </p>
             {providers.length > 1 && (
-              <div className="mt-3 flex flex-wrap gap-2" role="tablist" aria-label="Provider">
+              <div
+                className="mt-3 flex flex-wrap gap-2"
+                role="tablist"
+                aria-label="Provider"
+                onKeyDown={(event) => {
+                  const index = providers.indexOf(provider)
+                  let next = null
+                  if (event.key === 'ArrowRight') next = providers[(index + 1) % providers.length]
+                  if (event.key === 'ArrowLeft')
+                    next = providers[(index - 1 + providers.length) % providers.length]
+                  if (event.key === 'Home') next = providers[0]
+                  if (event.key === 'End') next = providers[providers.length - 1]
+                  if (next) {
+                    event.preventDefault()
+                    setProvider(next)
+                    setFilter('')
+                    document.getElementById(`model-provider-tab-${next}`)?.focus()
+                  }
+                }}
+              >
                 {providers.map((name) => (
                   <button
                     key={name}
+                    id={`model-provider-tab-${name}`}
                     type="button"
                     role="tab"
                     aria-selected={name === provider}
+                    aria-controls="model-provider-panel"
+                    tabIndex={name === provider ? 0 : -1}
                     onClick={() => {
                       setProvider(name)
                       setFilter('')
@@ -98,11 +153,16 @@ export default function ModelCatalogPanel({ providers, onClose }) {
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div
+          id="model-provider-panel"
+          role="tabpanel"
+          aria-labelledby={providers.length > 1 ? `model-provider-tab-${provider}` : undefined}
+          className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+        >
           {phase === 'loading' && (
             <p className="flex items-center gap-2 text-sm text-slate-300" role="status">
               <Loader2 size={16} className="animate-spin" aria-hidden="true" />
-              Asking {label} which models your API key can use…
+              Asking {label} which models are available…
             </p>
           )}
 
@@ -142,8 +202,11 @@ export default function ModelCatalogPanel({ providers, onClose }) {
               </div>
               {data.models.length === 0 ? (
                 <p className="text-sm text-slate-300">
-                  {label} returned no models for this API key. Check that the key
-                  belongs to a project with model access, then try again.
+                  {isOllama
+                    ? `${label} returned no models. Pull a model first (for example ` +
+                      'ollama pull llama3.2), then try again.'
+                    : `${label} returned no models for this API key. Check that the key ` +
+                      'belongs to a project with model access, then try again.'}
                 </p>
               ) : visibleModels.length === 0 ? (
                 <p className="text-sm text-slate-300">

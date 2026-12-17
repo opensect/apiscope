@@ -82,7 +82,7 @@ public class InventoryRepository {
         return Map.of(
                 "productId",        productSku,
                 "quantityReserved", quantity,
-                "reservationToken", "RSV-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(),
+                "reservationToken", "RSV-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(),
                 "expiresInSeconds", 300
         );
     }

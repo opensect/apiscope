@@ -4,6 +4,8 @@ import com.apiscope.core.ratelimit.RateLimiterService;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
+import org.springframework.web.servlet.mvc.ParameterizableViewController;
 
 import java.util.List;
 
@@ -52,5 +54,40 @@ class ApiScopeMvcConfigurerTest {
         assertThat(config.getAllowedHeaders())
                 .contains("Content-Type", "Authorization", "X-ApiScope-Admin-Token")
                 .doesNotContain("*");
+    }
+
+    @Test
+    void rootAndLegacyAliasRedirectToUi() throws Exception {
+        ApiScopeProperties properties = new ApiScopeProperties(
+                true, 5, null, "./apiscope-vector-store.json",
+                new ApiScopeProperties.RateLimit(true, 20, List.of()),
+                new ApiScopeProperties.Cors(List.of()), null);
+        ApiScopeMvcConfigurer configurer =
+                new ApiScopeMvcConfigurer(properties, mock(RateLimiterService.class));
+        ViewControllerRegistry registry = new ViewControllerRegistry(
+                new org.springframework.context.support.GenericApplicationContext());
+        configurer.addViewControllers(registry);
+
+        var field = ViewControllerRegistry.class.getDeclaredField("registrations");
+        field.setAccessible(true);
+        java.util.Map<String, String> views = new java.util.LinkedHashMap<>();
+        for (Object registration : (List<?>) field.get(registry)) {
+            var urlPath = registration.getClass().getDeclaredMethod("getUrlPath");
+            urlPath.setAccessible(true);
+            var viewController =
+                    registration.getClass().getDeclaredMethod("getViewController");
+            viewController.setAccessible(true);
+            ParameterizableViewController controller =
+                    (ParameterizableViewController) viewController.invoke(registration);
+            views.put((String) urlPath.invoke(registration), controller.getViewName());
+        }
+        // Redirects land on /apiscope/ (trailing slash so the relative
+        // ./assets/* URLs in index.html resolve), where security headers
+        // apply. Redirect view names are context-relative.
+        assertThat(views).containsEntry("/", "redirect:/apiscope/")
+                .containsEntry("/agentic-docs", "redirect:/apiscope/")
+                .containsEntry("/agentic-docs/", "redirect:/apiscope/")
+                .containsEntry("/apiscope", "redirect:/apiscope/")
+                .containsEntry("/apiscope/", "forward:/apiscope/index.html");
     }
 }

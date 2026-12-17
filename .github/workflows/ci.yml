@@ -56,3 +56,16 @@ jobs:
       - name: Build UI
         working-directory: apiscope-ui
         run: npm run build
+
+      # The starter ships the pre-built UI from its static resources, so a
+      # UI source change without a rebuilt bundle would ship stale assets.
+      # Fail if the build changed anything there (modified, deleted or new
+      # hashed files): run `npm run build` locally and commit the result.
+      - name: Fail if bundled UI is stale
+        run: |
+          BUNDLED=apiscope-spring-boot-starter/src/main/resources/static/apiscope
+          if [ -n "$(git status --porcelain -- "$BUNDLED")" ]; then
+            echo "::error::Bundled UI in $BUNDLED is stale. Run 'npm run build' in apiscope-ui and commit the rebuilt bundle."
+            git status --porcelain -- "$BUNDLED"
+            exit 1
+          fi

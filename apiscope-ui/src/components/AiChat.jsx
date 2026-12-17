@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Binary, Bot, Database, KeyRound, Loader2, RefreshCw, RotateCcw, WifiOff,
 } from 'lucide-react'
@@ -282,6 +282,7 @@ export default function AiChat({ pendingQuestion, onPendingConsumed, onNewChat, 
   const scrollRef = useRef(null)
   const stickToBottomRef = useRef(true)
   const consumedNonceRef = useRef(null)
+  const [queuedNotice, setQueuedNotice] = useState(null)
 
   const lastMessage = messages[messages.length - 1]
   const waitingForFirstToken =
@@ -289,12 +290,21 @@ export default function AiChat({ pendingQuestion, onPendingConsumed, onNewChat, 
   const disabledReason = chatDisabledReason(phase, status)
 
   useEffect(() => {
-    if (pendingQuestion && consumedNonceRef.current !== pendingQuestion.nonce) {
-      consumedNonceRef.current = pendingQuestion.nonce
-      sendMessage(pendingQuestion.text)
-      onPendingConsumed()
+    if (!pendingQuestion || consumedNonceRef.current === pendingQuestion.nonce) return
+    if (loading || disabledReason) {
+      // Queue it visibly instead of corrupting the running stream or
+      // sending into a disabled chat; it sends when chat is free.
+      setQueuedNotice(
+        loading
+          ? `Queued: “${pendingQuestion.text}” — it will be asked when the current answer finishes.`
+          : `Queued: “${pendingQuestion.text}” — chat is unavailable right now (${disabledReason}) It will be asked once chat works again, or ask it yourself later.`,
+      )
+      return
     }
-  }, [pendingQuestion, sendMessage, onPendingConsumed])
+    consumedNonceRef.current = pendingQuestion.nonce
+    setQueuedNotice(null)
+    if (sendMessage(pendingQuestion.text)) onPendingConsumed()
+  }, [pendingQuestion, sendMessage, onPendingConsumed, loading, disabledReason])
 
   useEffect(() => {
     const element = scrollRef.current
@@ -345,6 +355,13 @@ export default function AiChat({ pendingQuestion, onPendingConsumed, onNewChat, 
         className="scrollbar-thin min-h-0 flex-1 overflow-y-auto"
       >
         <ChatHealthBanner reindex={reindex} />
+        {queuedNotice && (
+          <div className="mx-auto w-full max-w-3xl px-4 pt-4 sm:px-6">
+            <Notice tone="info" title="Question queued">
+              <p>{queuedNotice}</p>
+            </Notice>
+          </div>
+        )}
         {messages.length === 0 ? (
           <SuggestionChips
             onSelect={sendMessage}

@@ -40,14 +40,16 @@ public class LlmProviderInfoAutoConfiguration {
         LlmSettings settings = LlmSettings.resolve(properties.llm(), LlmSettings.envLookup(environment));
         if (settings.chatSelected() || settings.embeddingSelected()) {
             log.info("[APIScope] LLM providers: chat={} (model {}), embedding={} (model {})",
-                    settings.chat().provider(), settings.chat().model(),
-                    settings.embedding().provider(), settings.embedding().model());
+                    settings.chat().provider(),
+                    LogSanitizer.model(settings.chat().model()),
+                    settings.embedding().provider(),
+                    LogSanitizer.model(settings.embedding().model()));
             if ("groq".equals(settings.chat().provider())
                     && properties.llm().embeddingProvider() == null) {
                 log.warn("[APIScope] Groq has no embeddings API — pairing Groq chat with "
                         + "Ollama embeddings (model '{}'). Set "
                         + "apiscope.llm.embedding-provider=openai|gemini|ollama to change "
-                        + "the pairing.", settings.embedding().model());
+                        + "the pairing.", LogSanitizer.model(settings.embedding().model()));
             }
         }
         warnIfProblem(settings.chat());
@@ -66,9 +68,14 @@ public class LlmProviderInfoAutoConfiguration {
 
     private static void warnIfDependencyMissing(String side, LlmSettings.Side settings) {
         if (!settings.usable()) return;
+        // Check the class for the side actually being configured:
+        // an embedding side needs the embedding model class, not chat.
+        boolean embedding = "embedding".equals(side);
         String className = "ollama".equals(settings.provider())
-                ? "org.springframework.ai.ollama.OllamaChatModel"
-                : "org.springframework.ai.openai.OpenAiChatModel";
+                ? "org.springframework.ai.ollama.Ollama"
+                        + (embedding ? "EmbeddingModel" : "ChatModel")
+                : "org.springframework.ai.openai.OpenAi"
+                        + (embedding ? "EmbeddingModel" : "ChatModel");
         if (!ClassUtils.isPresent(className,
                 LlmProviderInfoAutoConfiguration.class.getClassLoader())) {
             log.warn("[APIScope] LLM {} provider '{}' is selected but {} is not on the "

@@ -12,7 +12,7 @@ import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.cloud.openfeign.EnableFeignClients;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -30,12 +30,28 @@ import reactor.netty.http.client.HttpClient;
 @EnableFeignClients(basePackageClasses = BillingFeignApi.class)
 public class DownstreamClientConfig {
 
+    /**
+     * One request factory shape for the blocking clients: configured
+     * timeouts and redirects OFF. Following redirects would silently
+     * re-send the propagated Authorization header to wherever the
+     * downstream points, and would make the four techniques behave
+     * differently (Feign/WebClient do not follow by default here either).
+     */
+    private JdkClientHttpRequestFactory requestFactory(DownstreamProperties properties) {
+        java.net.http.HttpClient httpClient = java.net.http.HttpClient.newBuilder()
+                .connectTimeout(properties.connectTimeout())
+                .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(properties.readTimeout());
+        return factory;
+    }
+
     @Bean
     public RestTemplateBillingClient restTemplateBillingClient(
             RestTemplateBuilder builder, DownstreamProperties properties) {
         return new RestTemplateBillingClient(
-                builder.connectTimeout(properties.connectTimeout())
-                        .readTimeout(properties.readTimeout())
+                builder.requestFactory(() -> requestFactory(properties))
                         .build(),
                 properties.baseUrl());
     }
@@ -43,12 +59,9 @@ public class DownstreamClientConfig {
     @Bean
     public RestClientBillingClient restClientBillingClient(
             RestClient.Builder builder, DownstreamProperties properties) {
-        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(properties.connectTimeout());
-        requestFactory.setReadTimeout(properties.readTimeout());
         return new RestClientBillingClient(builder.clone()
                 .baseUrl(properties.baseUrl())
-                .requestFactory(requestFactory)
+                .requestFactory(requestFactory(properties))
                 .build());
     }
 
@@ -58,7 +71,8 @@ public class DownstreamClientConfig {
         HttpClient httpClient = HttpClient.create()
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS,
                         (int) properties.connectTimeout().toMillis())
-                .responseTimeout(properties.readTimeout());
+                .responseTimeout(properties.readTimeout())
+                .followRedirect(false);
         WebClient webClient = builder.clone()
                 .baseUrl(properties.baseUrl())
                 .clientConnector(new ReactorClientHttpConnector(httpClient))
@@ -71,11 +85,15 @@ public class DownstreamClientConfig {
         return new FeignBillingClient(billingFeignApi);
     }
 
-    /** Feign timeouts from the same configuration as every other client. */
+    /**
+     * Feign timeouts from the same configuration as every other client,
+     * and redirects off (third argument) like every other client — a
+     * redirect must not re-send the propagated Authorization header.
+     */
     @Bean
     public Request.Options feignRequestOptions(DownstreamProperties properties) {
         return new Request.Options(properties.connectTimeout(),
-                properties.readTimeout(), true);
+                properties.readTimeout(), false);
     }
 
     /**

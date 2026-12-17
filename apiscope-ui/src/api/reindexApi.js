@@ -1,6 +1,6 @@
 import { REINDEX_URL } from '../constants/apiUrls'
 import { extractServerMessage } from '../utils/errors'
-import { ADMIN_TOKEN_HEADER } from '../constants/config'
+import { ADMIN_TOKEN_HEADER, LIMITS } from '../constants/config'
 
 /**
  * POST /apiscope/api/admin/reindex — re-embeds every scanned endpoint into
@@ -13,6 +13,8 @@ import { ADMIN_TOKEN_HEADER } from '../constants/config'
  *                                    no valid admin token, not logged in
  *   { outcome: 'failed', status, serverMessage }
  *   { outcome: 'unreachable' }      network error, no response at all
+ *   { outcome: 'timeout' }          no answer within the generous limit
+ *                                    (the reindex may still be running)
  *
  * @param {string} [adminToken] sent as the admin-token header when present
  */
@@ -22,9 +24,10 @@ export async function requestReindex(adminToken) {
     response = await fetch(REINDEX_URL, {
       method: 'POST',
       headers: adminToken ? { [ADMIN_TOKEN_HEADER]: adminToken } : {},
+      signal: AbortSignal.timeout(LIMITS.reindexTimeoutMs),
     })
-  } catch {
-    return { outcome: 'unreachable' }
+  } catch (err) {
+    return { outcome: err?.name === 'TimeoutError' ? 'timeout' : 'unreachable' }
   }
 
   if (response.ok) return { outcome: 'done' }

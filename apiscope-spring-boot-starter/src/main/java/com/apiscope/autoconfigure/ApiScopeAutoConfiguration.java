@@ -96,6 +96,8 @@ public class ApiScopeAutoConfiguration {
      * NoClassDefFoundError: SimpleVectorStore crash on apps without spring-ai-vector-store.
      */
     @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(prefix = "apiscope", name = "enabled",
+            havingValue = "true", matchIfMissing = true)
     @ConditionalOnClass(name = "org.springframework.ai.vectorstore.SimpleVectorStore")
     @Import(VectorStoreConfig.class)
     static class VectorStoreRegistrar {}

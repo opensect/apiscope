@@ -72,10 +72,11 @@ class BillingClientsTest {
                 .andExpect(header(HttpHeaders.AUTHORIZATION, "Basic dXNlcg=="))
                 .andRespond(withSuccess(INVOICE_JSON, MediaType.APPLICATION_JSON));
 
-        InvoiceResponse invoice = new RestTemplateBillingClient(restTemplate, BASE)
+        var result = new RestTemplateBillingClient(restTemplate, BASE)
                 .createInvoice(CREATE, CONTEXT);
 
-        assertThat(invoice.invoiceNumber()).isEqualTo("INV-TEST007");
+        assertThat(result.invoice().invoiceNumber()).isEqualTo("INV-TEST007");
+        assertThat(result.status()).isEqualTo(200);
         server.verify();
     }
 
@@ -101,10 +102,10 @@ class BillingClientsTest {
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess(INVOICE_JSON, MediaType.APPLICATION_JSON));
 
-        InvoiceResponse invoice = new RestClientBillingClient(builder.build())
+        var result = new RestClientBillingClient(builder.build())
                 .getInvoice(7L, ClientCallContext.empty());
 
-        assertThat(invoice.id()).isEqualTo(7L);
+        assertThat(result.invoice().id()).isEqualTo(7L);
         server.verify();
     }
 
@@ -137,10 +138,12 @@ class BillingClientsTest {
                 })
                 .build();
 
-        InvoiceResponse invoice = new WebClientBillingClient(webClient, Duration.ofSeconds(5))
+        var result = new WebClientBillingClient(webClient, Duration.ofSeconds(5))
                 .createInvoice(CREATE, CONTEXT);
 
-        assertThat(invoice.status()).isEqualTo(InvoiceStatus.ISSUED);
+        assertThat(result.invoice().status()).isEqualTo(InvoiceStatus.ISSUED);
+        // Downstream 201 propagates instead of being flattened.
+        assertThat(result.status()).isEqualTo(201);
         assertThat(captured.get().headers().getFirst("X-Request-Id")).isEqualTo("req-123");
         assertThat(captured.get().headers().getFirst(HttpHeaders.AUTHORIZATION))
                 .isEqualTo("Basic dXNlcg==");
@@ -165,24 +168,31 @@ class BillingClientsTest {
     void feignCreatesInvoice() {
         BillingFeignApi api = new BillingFeignApi() {
             @Override
-            public InvoiceResponse createInvoice(CreateInvoiceRequest request,
-                                                 String requestId, String idempotencyKey,
-                                                 String authorization) {
+            public org.springframework.http.ResponseEntity<InvoiceResponse> createInvoice(
+                    CreateInvoiceRequest request, String requestId,
+                    String idempotencyKey, String authorization) {
                 assertThat(requestId).isEqualTo("req-123");
                 assertThat(idempotencyKey).isEqualTo("idem-456");
-                return sampleInvoice();
+                return org.springframework.http.ResponseEntity
+                        .status(HttpStatus.CREATED)
+                        .header("Location", BASE + "/api/v1/billing/invoices/7")
+                        .header("X-Request-Id", "req-123")
+                        .body(sampleInvoice());
             }
 
             @Override
-            public InvoiceResponse getInvoice(Long invoiceId, String requestId,
-                                              String authorization) {
-                return sampleInvoice();
+            public org.springframework.http.ResponseEntity<InvoiceResponse> getInvoice(
+                    Long invoiceId, String requestId, String authorization) {
+                return org.springframework.http.ResponseEntity.ok(sampleInvoice());
             }
         };
 
-        InvoiceResponse invoice = new FeignBillingClient(api).createInvoice(CREATE, CONTEXT);
+        var result = new FeignBillingClient(api).createInvoice(CREATE, CONTEXT);
 
-        assertThat(invoice.invoiceNumber()).isEqualTo("INV-TEST007");
+        assertThat(result.invoice().invoiceNumber()).isEqualTo("INV-TEST007");
+        assertThat(result.status()).isEqualTo(201);
+        assertThat(result.location()).isEqualTo(BASE + "/api/v1/billing/invoices/7");
+        assertThat(result.requestId()).isEqualTo("req-123");
     }
 
     @Test
@@ -191,14 +201,15 @@ class BillingClientsTest {
                 BASE + "/api/v1/billing/invoices/7", Map.of(), null, StandardCharsets.UTF_8);
         BillingFeignApi down = new BillingFeignApi() {
             @Override
-            public InvoiceResponse createInvoice(CreateInvoiceRequest r, String a,
-                                                 String b, String c) {
+            public org.springframework.http.ResponseEntity<InvoiceResponse> createInvoice(
+                    CreateInvoiceRequest r, String a, String b, String c) {
                 throw new RetryableException(-1, "Connection refused",
                         Request.HttpMethod.POST, (Long) null, feignRequest);
             }
 
             @Override
-            public InvoiceResponse getInvoice(Long id, String a, String b) {
+            public org.springframework.http.ResponseEntity<InvoiceResponse> getInvoice(
+                    Long id, String a, String b) {
                 throw new FeignException.NotFound("not found", feignRequest,
                         new byte[0], Map.of());
             }
@@ -210,6 +221,38 @@ class BillingClientsTest {
         assertThatThrownBy(() -> client.getInvoice(7L, CONTEXT))
                 .isInstanceOfSatisfying(DownstreamClientException.class,
                         ex -> assertThat(ex.status()).isEqualTo(HttpStatus.NOT_FOUND));
+    }
+
+    @Test
+    void webClientMapsUndecodableBodyToUnavailable() {
+        WebClient webClient = WebClient.builder().baseUrl(BASE)
+                .exchangeFunction(request -> Mono.just(
+                        ClientResponse.create(HttpStatus.OK)
+                                .header(HttpHeaders.CONTENT_TYPE,
+                                        MediaType.APPLICATION_JSON_VALUE)
+                                .body("this is not json")
+                                .build()))
+                .build();
+
+        assertThatThrownBy(() -> new WebClientBillingClient(
+                webClient, Duration.ofSeconds(5))
+                .getInvoice(7L, ClientCallContext.empty()))
+                .isInstanceOf(DownstreamUnavailableException.class);
+    }
+
+    @Test
+    void downstreamErrorDetailIsCappedBeforeEchoing() {
+        RestClient.Builder builder = RestClient.builder().baseUrl(BASE);
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(BASE + "/api/v1/billing/invoices/7"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                        .body("x".repeat(5000))
+                        .contentType(MediaType.TEXT_PLAIN));
+
+        assertThatThrownBy(() -> new RestClientBillingClient(builder.build())
+                .getInvoice(7L, ClientCallContext.empty()))
+                .isInstanceOfSatisfying(DownstreamClientException.class,
+                        ex -> assertThat(ex.getMessage().length()).isLessThan(700));
     }
 
     private InvoiceResponse sampleInvoice() {

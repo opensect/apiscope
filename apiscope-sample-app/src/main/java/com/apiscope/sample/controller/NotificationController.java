@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,7 +17,8 @@ import java.util.UUID;
 public class NotificationController {
 
     @PostMapping("/email/send")
-    public ResponseEntity<Map<String, Object>> sendEmail(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> sendEmail(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "notificationId", UUID.randomUUID().toString(),
                 "channel", "EMAIL",
@@ -25,7 +28,8 @@ public class NotificationController {
     }
 
     @PostMapping("/sms/send")
-    public ResponseEntity<Map<String, Object>> sendSms(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> sendSms(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "notificationId", UUID.randomUUID().toString(),
                 "channel", "SMS",
@@ -34,7 +38,8 @@ public class NotificationController {
     }
 
     @PostMapping("/push/send")
-    public ResponseEntity<Map<String, Object>> sendPush(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> sendPush(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "notificationId", UUID.randomUUID().toString(),
                 "channel", "PUSH",
@@ -44,7 +49,8 @@ public class NotificationController {
     }
 
     @PostMapping("/schedule")
-    public ResponseEntity<Map<String, Object>> scheduleNotification(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> scheduleNotification(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "scheduleId", UUID.randomUUID().toString(),
                 "scheduledAt", request.getOrDefault("scheduledAt", ""),
@@ -62,7 +68,7 @@ public class NotificationController {
         return ResponseEntity.ok(Map.of(
                 "notificationId", notificationId,
                 "status", "DELIVERED",
-                "deliveredAt", "2026-04-29T12:05:00Z",
+                "deliveredAt", java.time.Instant.now().toString(),
                 "channel", "EMAIL"
         ));
     }
@@ -79,14 +85,16 @@ public class NotificationController {
     @PutMapping("/templates/{templateId}")
     public ResponseEntity<Map<String, Object>> upsertTemplate(
             @PathVariable String templateId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("templateId", templateId, "saved", true));
     }
 
     @PutMapping("/preferences/{userId}")
     public ResponseEntity<Map<String, Object>> updatePreferences(
             @PathVariable String userId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("userId", userId, "preferencesUpdated", true));
     }
 

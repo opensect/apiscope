@@ -23,6 +23,7 @@ public record CreateInvoiceRequest(
 
         @NotBlank(message = "customerEmail is required")
         @Email(message = "customerEmail must be a valid email address")
+        @Size(max = 254, message = "customerEmail must be at most 254 characters")
         String customerEmail,
 
         @NotNull(message = "amount is required")

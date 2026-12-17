@@ -164,8 +164,14 @@ public class TopologyAggregator {
                 ? model.node(targetId, dbLabel(span), "database")
                 : model.node(targetId, targetId,
                         peerService(span) != null ? "service" : "external");
-        target.stats.add(span);
         String source = serviceOf(span, model.localService);
+        // Self-call: the target node is the calling service itself,
+        // whose stats already come from its server spans — adding the
+        // client span too would double-count every request. The edge
+        // still records the call.
+        if (!source.equals(targetId)) {
+            target.stats.add(span);
+        }
         // The source service may have no server spans of its own in the
         // window; it still needs a node or the edge would dangle. Its
         // stats (including last-seen) stay server-span based.
@@ -267,6 +273,8 @@ public class TopologyAggregator {
         if (span == null) return null;
         if ("db".equals(span.kind())) {
             String system = attribute(span, "db.system");
+            // Local spans never set db.name; peer spans from other
+            // APIScope versions may, and then it distinguishes databases.
             String name = attribute(span, "db.name");
             String id = "db:" + (system == null ? "unknown" : system);
             return name == null ? id : id + "." + name;
@@ -359,7 +367,10 @@ public class TopologyAggregator {
         }
 
         GraphEdge toEdge() {
-            return new GraphEdge(source + "->" + target, source, target, kind,
+            // Kind is part of the id: http and db edges between the
+            // same pair are distinct edges and must not collide.
+            return new GraphEdge(source + "->" + target + ":" + kind,
+                    source, target, kind,
                     stats.requests, stats.errors, stats.errorRate(), stats.avgMs(),
                     stats.p95Ms(), stats.lastSeenEpochMs, stats.operations());
         }

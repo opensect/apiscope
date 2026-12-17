@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -16,7 +18,8 @@ import java.util.UUID;
 public class AuthController {
 
     @PostMapping("/login")
-    public ResponseEntity<Map<String, Object>> login(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> login(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "accessToken", "demo-access-token-not-a-real-jwt",
                 "refreshToken", UUID.randomUUID().toString(),
@@ -26,7 +29,8 @@ public class AuthController {
     }
 
     @PostMapping("/token/refresh")
-    public ResponseEntity<Map<String, Object>> refreshToken(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> refreshToken(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "accessToken", "demo-access-token-not-a-real-jwt",
                 "expiresIn", 3600,
@@ -35,22 +39,26 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ResponseEntity<Map<String, Object>> logout(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> logout(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("loggedOut", true));
     }
 
     @PostMapping("/password/forgot")
-    public ResponseEntity<Map<String, Object>> forgotPassword(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> forgotPassword(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("message", "Reset link sent", "email", request.getOrDefault("email", "")));
     }
 
     @PostMapping("/password/reset")
-    public ResponseEntity<Map<String, Object>> resetPassword(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> resetPassword(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("passwordReset", true));
     }
 
     @PostMapping("/mfa/enable")
-    public ResponseEntity<Map<String, Object>> enableMfa(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> enableMfa(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "mfaEnabled", false,
                 "pendingVerification", true,
@@ -60,17 +68,19 @@ public class AuthController {
     }
 
     @PostMapping("/mfa/verify")
-    public ResponseEntity<Map<String, Object>> verifyMfa(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> verifyMfa(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("verified", true, "mfaFullyEnabled", true));
     }
 
     @PostMapping("/api-keys")
-    public ResponseEntity<Map<String, Object>> createApiKey(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createApiKey(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "keyId", UUID.randomUUID().toString(),
                 "apiKey", "demo-api-key-" + UUID.randomUUID().toString().replace("-", ""),
                 "name", request.getOrDefault("name", "My Key"),
-                "createdAt", "2026-04-29T00:00:00Z"
+                "createdAt", java.time.Instant.now().toString()
         ));
     }
 

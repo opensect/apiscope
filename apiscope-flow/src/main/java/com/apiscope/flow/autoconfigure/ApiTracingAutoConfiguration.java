@@ -2,6 +2,7 @@ package com.apiscope.flow.autoconfigure;
 
 import com.apiscope.flow.graph.GraphSettings;
 import com.apiscope.flow.graph.GraphTopologyController;
+import com.apiscope.flow.guard.EnabledConditions;
 import com.apiscope.flow.guard.FlowGuardSettings;
 import com.apiscope.flow.guard.LoopbackAccessGuard;
 import com.apiscope.flow.tracing.PeerCollector;
@@ -15,7 +16,6 @@ import com.apiscope.flow.tracing.TracingService;
 import com.apiscope.flow.tracing.TracingWebClientFilter;
 import feign.RequestInterceptor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
-import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,7 +30,6 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.ConfigurationCondition.ConfigurationPhase;
 import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
 import org.springframework.web.client.RestClient;
@@ -63,38 +62,18 @@ import java.util.List;
  */
 @AutoConfiguration
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@Conditional(ApiTracingAutoConfiguration.TracingEnabledCondition.class)
+@Conditional(EnabledConditions.TracingEnabled.class)
 @EnableConfigurationProperties(TracingProperties.class)
 public class ApiTracingAutoConfiguration {
 
-    /**
-     * Both gates must pass: APIScope itself enabled (default) and tracing
-     * explicitly opted in. {@code @ConditionalOnProperty} is not repeatable,
-     * so the pair is expressed as nested conditions.
-     */
-    static class TracingEnabledCondition extends AllNestedConditions {
-
-        TracingEnabledCondition() {
-            super(ConfigurationPhase.PARSE_CONFIGURATION);
-        }
-
-        @ConditionalOnProperty(prefix = "apiscope", name = "enabled",
-                havingValue = "true", matchIfMissing = true)
-        static class ApiScopeEnabled {}
-
-        @ConditionalOnProperty(prefix = "apiscope.tracing", name = "enabled",
-                havingValue = "true", matchIfMissing = false)
-        static class TracingEnabled {}
-    }
-
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(value = SpanStore.class, name = "spanStore")
     public SpanStore spanStore(TracingProperties properties) {
         return new SpanStore(properties.maxSpans());
     }
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(value = TracingService.class, name = "tracingService")
     public TracingService tracingService(TracingProperties properties, SpanStore spanStore,
                                          Environment environment) {
         return new TracingService(
@@ -102,24 +81,27 @@ public class ApiTracingAutoConfiguration {
     }
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(value = PeerCollector.class, name = "peerCollector")
     public PeerCollector peerCollector(TracingProperties properties,
                                        Environment environment) {
         return new PeerCollector(resolveEffectivePeers(properties, environment));
     }
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(value = TraceController.class, name = "traceController")
     public TraceController traceController(
             TracingService tracingService, PeerCollector peerCollector,
             TracingProperties properties, Environment environment) {
-        // Trace/span reads keep the loopback-only guard: the admin token and
-        // login accepted by execute must not broaden trace-read access.
-        boolean allowRemoteAccess =
-                FlowGuardSettings.fromEnvironment(environment).allowRemoteAccess();
+        // Trace/span reads keep the loopback-only guard: neither the
+        // admin token/login accepted by execute nor the execute-only
+        // allow-remote-access opt-out broadens trace-read access. The
+        // trusted-proxy list is shared so a same-host proxy cannot make
+        // remote callers look like loopback.
         return new TraceController(tracingService, peerCollector,
                 resolveEffectivePeers(properties, environment),
-                new LoopbackAccessGuard(allowRemoteAccess, "Flow tracer"));
+                new LoopbackAccessGuard("Flow tracer",
+                        FlowGuardSettings.fromEnvironment(environment)
+                                .trustedProxies()));
     }
 
     /**
@@ -129,17 +111,18 @@ public class ApiTracingAutoConfiguration {
      * data is trace-derived, so it keeps the loopback-only guard.
      */
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(value = GraphTopologyController.class,
+            name = "graphTopologyController")
     @ConditionalOnProperty(prefix = "apiscope.graph", name = "enabled",
             havingValue = "true", matchIfMissing = true)
     public GraphTopologyController graphTopologyController(
             TracingService tracingService, PeerCollector peerCollector,
             Environment environment) {
-        boolean allowRemoteAccess =
-                FlowGuardSettings.fromEnvironment(environment).allowRemoteAccess();
         return new GraphTopologyController(tracingService, peerCollector,
                 GraphSettings.fromEnvironment(environment),
-                new LoopbackAccessGuard(allowRemoteAccess, "APIScope graph"));
+                new LoopbackAccessGuard("APIScope graph",
+                        FlowGuardSettings.fromEnvironment(environment)
+                                .trustedProxies()));
     }
 
     /**
@@ -159,26 +142,42 @@ public class ApiTracingAutoConfiguration {
         List<String> peers = sharedPeers == null || sharedPeers.isEmpty()
                 ? properties.peers() : sharedPeers;
         String token = sharedToken == null || sharedToken.isBlank()
-                ? properties.peerToken() : sharedToken.trim();
+                ? (properties.peerToken() == null
+                        ? null : properties.peerToken().trim())
+                : sharedToken.trim();
         return properties.withPeersAndToken(peers, token);
     }
 
     @Bean
+    @ConditionalOnMissingBean(name = "tracingFilter")
     public FilterRegistrationBean<TracingFilter> tracingFilter(
-            TracingService tracingService, Environment environment) {
+            TracingService tracingService, Environment environment,
+            org.springframework.beans.factory.ObjectProvider<
+                    com.apiscope.flow.spi.TraceEventSink> traceEventSink) {
         GraphSettings graph = GraphSettings.fromEnvironment(environment);
         boolean recordAll = graph.enabled() && graph.recordAllRequests();
+        // A flow trace id is honoured only while that trace is actually
+        // registered/active in the SSE registry; without the flow tracer
+        // there is no registry, so the header is ignored entirely.
         FilterRegistrationBean<TracingFilter> registration =
-                new FilterRegistrationBean<>(new TracingFilter(tracingService, recordAll));
+                new FilterRegistrationBean<>(new TracingFilter(tracingService,
+                        recordAll,
+                        traceId -> {
+                            com.apiscope.flow.spi.TraceEventSink sink =
+                                    traceEventSink.getIfAvailable();
+                            return sink != null && sink.isTraceActive(traceId);
+                        }));
         registration.addUrlPatterns("/*");
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         return registration;
     }
 
     @Configuration(proxyBeanMethods = false)
+    @Conditional(EnabledConditions.TracingEnabled.class)
     @ConditionalOnClass(RestTemplate.class)
     static class RestTemplateTracingConfig {
         @Bean
+        @ConditionalOnMissingBean(name = "tracingRestTemplateCustomizer")
         RestTemplateCustomizer tracingRestTemplateCustomizer(TracingService tracingService) {
             TracingRestTemplateInterceptor interceptor =
                     new TracingRestTemplateInterceptor(tracingService);
@@ -195,9 +194,11 @@ public class ApiTracingAutoConfiguration {
      * are traced with no code change.
      */
     @Configuration(proxyBeanMethods = false)
+    @Conditional(EnabledConditions.TracingEnabled.class)
     @ConditionalOnClass(RestClient.class)
     static class RestClientTracingConfig {
         @Bean
+        @ConditionalOnMissingBean(name = "tracingRestClientCustomizer")
         RestClientCustomizer tracingRestClientCustomizer(TracingService tracingService) {
             TracingRestTemplateInterceptor interceptor =
                     new TracingRestTemplateInterceptor(tracingService);
@@ -206,9 +207,11 @@ public class ApiTracingAutoConfiguration {
     }
 
     @Configuration(proxyBeanMethods = false)
+    @Conditional(EnabledConditions.TracingEnabled.class)
     @ConditionalOnClass(name = "org.springframework.web.reactive.function.client.WebClient")
     static class WebClientTracingConfig {
         @Bean
+        @ConditionalOnMissingBean(name = "tracingWebClientCustomizer")
         WebClientCustomizer tracingWebClientCustomizer(TracingService tracingService) {
             TracingWebClientFilter filter = new TracingWebClientFilter(tracingService);
             return builder -> builder.filter(filter);
@@ -216,9 +219,11 @@ public class ApiTracingAutoConfiguration {
     }
 
     @Configuration(proxyBeanMethods = false)
+    @Conditional(EnabledConditions.TracingEnabled.class)
     @ConditionalOnClass(name = "feign.RequestInterceptor")
     static class FeignTracingConfig {
         @Bean
+        @ConditionalOnMissingBean(name = "tracingFeignInterceptor")
         RequestInterceptor tracingFeignInterceptor() {
             return new TracingFeignInterceptor();
         }

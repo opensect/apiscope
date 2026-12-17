@@ -2,7 +2,6 @@ package com.apiscope.sample.config;
 
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.EnableCaching;
-import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableAsync;
@@ -30,9 +29,14 @@ public class SampleAppConfig {
     /** Cache names used by the billing service layer. */
     public static final String INVOICES_CACHE = "invoices";
 
+    /**
+     * Size-bounded cache (see {@link BoundedCacheManager}): the default
+     * ConcurrentMapCacheManager never evicts, so an id-keyed cache would
+     * grow without limit.
+     */
     @Bean
     public CacheManager cacheManager() {
-        return new ConcurrentMapCacheManager(INVOICES_CACHE);
+        return new BoundedCacheManager(INVOICES_CACHE);
     }
 
     /**
@@ -48,6 +52,12 @@ public class SampleAppConfig {
         executor.setMaxPoolSize(4);
         executor.setQueueCapacity(50);
         executor.setThreadNamePrefix("sample-async-");
+        // Never reject into the caller: with the default abort policy a
+        // full queue would fail the invoice create that published the
+        // event. Caller-runs applies backpressure instead — the event
+        // still processes, just on the publishing thread.
+        executor.setRejectedExecutionHandler(
+                new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
         executor.initialize();
         return executor;
     }

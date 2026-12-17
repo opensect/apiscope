@@ -54,6 +54,62 @@ class PeerCollectorTest {
     }
 
     @Test
+    void sameSpanIdAcrossServicesKeptAndEmptySpanIdsDropped() {
+        String traceId = TraceParent.newTraceId();
+        PeerCollector collector = new PeerCollector(
+                List.of(new PeerCollector.Peer("billing", "http://billing:8080")),
+                (peer, id) -> List.of(
+                        span(traceId, "0000000000000001", "billing", 5),
+                        span(traceId, "", "billing", 6),
+                        span(traceId, "0000000000000001", "billing", 7)));
+        var merged = collector.collect(traceId,
+                List.of(span(traceId, "0000000000000001", "payment", 10)));
+        assertThat(merged.spans()).hasSize(2);
+        assertThat(merged.services()).containsExactly("billing", "payment");
+    }
+
+    @Test
+    void duplicatePeerLabelsMadeUniqueAndPeerCapApplied() {
+        var peers = PeerCollector.parsePeers(List.of(
+                "billing=http://a:8080", "billing=http://b:8080"));
+        assertThat(peers).extracting(PeerCollector.Peer::label)
+                .containsExactly("billing", "billing-2");
+
+        java.util.List<String> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 30; i++) many.add("http://peer" + i + ":8080");
+        assertThat(PeerCollector.parsePeers(many))
+                .hasSize(PeerCollector.MAX_PEERS);
+    }
+
+    @Test
+    void answerWithoutSpansListIsPartialNotEmpty() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> PeerCollector.parseSpans(mapper, "{\"serviceName\":\"x\"}"))
+                .isInstanceOf(IllegalStateException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> PeerCollector.parseSpans(mapper, ""))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(PeerCollector.parseSpans(mapper, "{\"spans\":[]}")).isEmpty();
+    }
+
+    @Test
+    void slowPeerMissesOverallDeadline() {
+        String traceId = TraceParent.newTraceId();
+        PeerCollector collector = new PeerCollector(
+                List.of(new PeerCollector.Peer("slow", "http://slow:8080")),
+                (peer, id) -> {
+                    Thread.sleep(5_000);
+                    return List.of();
+                }, 200);
+        long start = System.currentTimeMillis();
+        var merged = collector.collect(traceId, List.of());
+        assertThat(System.currentTimeMillis() - start).isLessThan(3_000);
+        assertThat(merged.partial()).isTrue();
+        assertThat(merged.missingPeers()).containsExactly("slow");
+    }
+
+    @Test
     void peerParsingLabelsAndValidation() {
         var peers = PeerCollector.parsePeers(List.of(
                 "billing=http://billing:8080/",

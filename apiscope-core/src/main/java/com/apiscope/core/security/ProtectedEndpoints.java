@@ -25,6 +25,8 @@ public final class ProtectedEndpoints {
     public static final String MOCK_DATA_PATH = "/apiscope/api/testing/mock-data";
     public static final String TESTING_EXECUTE_PATH = "/apiscope/api/testing/execute";
     public static final String FLOW_EXECUTE_PATH = "/apiscope/api/flow/execute";
+    /** Read endpoint peer services fetch; peer-token checked when configured. */
+    public static final String ENDPOINTS_PATH = "/apiscope/api/endpoints";
 
     /** Protection group: decides which opt-out property applies. */
     public enum Group {
@@ -74,9 +76,10 @@ public final class ProtectedEndpoints {
         if (method == null || path == null || !"POST".equalsIgnoreCase(method)) {
             return Optional.empty();
         }
-        String normalised = path.length() > 1 && path.endsWith("/")
-                ? path.substring(0, path.length() - 1)
-                : path;
+        String normalised = RequestPaths.normalise(path);
+        if (normalised.length() > 1 && normalised.endsWith("/")) {
+            normalised = normalised.substring(0, normalised.length() - 1);
+        }
         return Optional.ofNullable(BY_PATH.get(normalised));
     }
 }

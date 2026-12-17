@@ -29,9 +29,16 @@ public class TracingRestTemplateInterceptor implements ClientHttpRequestIntercep
         TraceContext parent = TraceContextHolder.current();
         if (parent == null) return execution.execute(request, body);
         TraceContext client = parent.child(TraceParent.newSpanId());
-        request.getHeaders().set(TraceParent.HEADER, client.traceparent());
-        if (client.tracestate() != null) {
-            request.getHeaders().set(TraceParent.TRACESTATE_HEADER, client.tracestate());
+        // Never overwrite the host app's own tracing headers: set ours
+        // only when absent or already ours (same trace id).
+        String existing = request.getHeaders().getFirst(TraceParent.HEADER);
+        if (existing == null || TraceParent.isOurs(existing, parent.traceId())) {
+            request.getHeaders().set(TraceParent.HEADER, client.traceparent());
+            if (client.tracestate() != null
+                    && request.getHeaders().getFirst(TraceParent.TRACESTATE_HEADER) == null) {
+                request.getHeaders().set(TraceParent.TRACESTATE_HEADER,
+                        client.tracestate());
+            }
         }
         long startMs = System.currentTimeMillis();
         try {

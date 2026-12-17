@@ -180,4 +180,64 @@ class LlmModelCatalogServiceTest {
         assertThat(captured.get().apiKey()).isNull();
         assertThat(captured.get().baseUrl()).isEqualTo("http://localhost:11434");
     }
+
+    @Test
+    @DisplayName("configured model marking ignores :latest and models/ prefix")
+    void configuredMarkingNormalisesModelNames() {
+        var captured = new AtomicReference<ModelCatalogRequest>();
+        LlmModelCatalogService service = new LlmModelCatalogService(
+                properties(new ApiScopeProperties.Llm("ollama", null, null, null,
+                        "llama3.2", null, null, null)),
+                new MockEnvironment(), DEFINITIONS,
+                List.of(catalog("ollama",
+                        List.of(model("llama3.2:latest", true, false)), captured)));
+
+        var response = service.listModels(null);
+
+        assertThat(response.models().get(0).configuredChat()).isTrue();
+        assertThat(LlmModelCatalogService.sameModel(
+                "models/gemini-embedding-001", "gemini-embedding-001")).isTrue();
+        assertThat(LlmModelCatalogService.sameModel(
+                "llama3.2", "llama3.2:8b")).isFalse();
+    }
+
+    @Test
+    @DisplayName("apiscope.llm.api-key honoured for a non-selected provider")
+    void apiKeyPropertyHonouredForNonSelectedProvider() {
+        var captured = new AtomicReference<ModelCatalogRequest>();
+        LlmModelCatalogService service = new LlmModelCatalogService(
+                properties(llm("ollama", "property-key")),
+                new MockEnvironment(), DEFINITIONS,
+                List.of(catalog("gemini",
+                        List.of(model("gemini-4-hydrogen", true, false)), captured)));
+
+        service.listModels("gemini");
+
+        assertThat(captured.get().apiKey()).isEqualTo("property-key");
+    }
+
+    @Test
+    @DisplayName("null catalogue result and null model ids do not NPE")
+    void nullCatalogueAndModelsGuarded() {
+        LlmModelCatalog nullCatalog = new LlmModelCatalog() {
+            @Override public String provider() { return "ollama"; }
+            @Override public List<LlmModelInfo> listModels(ModelCatalogRequest r) {
+                return null;
+            }
+        };
+        LlmModelCatalogService service = new LlmModelCatalogService(
+                properties(llm("ollama", null)), new MockEnvironment(),
+                DEFINITIONS, List.of(nullCatalog));
+        assertThat(service.listModels(null).models()).isEmpty();
+
+        var captured = new AtomicReference<ModelCatalogRequest>();
+        LlmModelCatalogService withNullId = new LlmModelCatalogService(
+                properties(llm("ollama", null)), new MockEnvironment(),
+                DEFINITIONS,
+                List.of(catalog("ollama", java.util.Arrays.asList(
+                        model(null, true, false),
+                        model("llama3.2", true, false)), captured)));
+        assertThat(withNullId.listModels(null).models()).hasSize(1);
+    }
+
 }

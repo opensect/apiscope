@@ -31,7 +31,7 @@ public class QueryExpander {
         List<ChatRequest.HistoryMessage> recent =
                 history.subList(Math.max(0, history.size() - MAX_TURNS), history.size());
         for (ChatRequest.HistoryMessage turn : recent) {
-            if (turn.content() == null) continue;
+            if (turn == null || turn.content() == null) continue;
             Matcher cited = CITED_ENDPOINT.matcher(turn.content());
             while (cited.find()) {
                 extra.add(cited.group(1));

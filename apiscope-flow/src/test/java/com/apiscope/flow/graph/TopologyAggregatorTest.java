@@ -94,6 +94,7 @@ class TopologyAggregatorTest {
         assertThat(edge.source()).isEqualTo("payment");
         assertThat(edge.target()).isEqualTo("api.example.com:443");
         assertThat(edge.kind()).isEqualTo("http");
+        assertThat(edge.id()).isEqualTo("payment->api.example.com:443:http");
         assertThat(edge.requests()).isEqualTo(3);
         assertThat(edge.operations()).extracting(OperationStats::operationName)
                 .containsExactly("GET api.example.com:443", "POST api.example.com:443");
@@ -317,5 +318,22 @@ class TopologyAggregatorTest {
 
         assertThat(detail.recentTraces()).extracting(TraceSummary::traceId)
                 .containsExactly("trace-4", "trace-3");
+    }
+
+    @Test
+    void selfCallDoesNotDoubleCountNodeStats() {
+        List<Span> spans = List.of(
+                server("payment", "GET /api/pay", NOW - 1000, 10, "ok"),
+                client("t1", "payment", "GET payment", NOW - 900, 5, "ok",
+                        Map.of("peer.service", "payment",
+                                "server.address", "localhost",
+                                "server.port", 8080)));
+        TopologyResponse topology = aggregator.topology(
+                spans, settings, List.of(), "payment", 60, NOW);
+        assertThat(node(topology, "payment").requests()).isEqualTo(1);
+        assertThat(topology.edges()).hasSize(1);
+        assertThat(topology.edges().get(0).id())
+                .isEqualTo("payment->payment:http");
+        assertThat(topology.edges().get(0).requests()).isEqualTo(1);
     }
 }

@@ -21,7 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Reads DTO field metadata (name + type, nested for DTOs) from request-body
@@ -81,9 +80,14 @@ final class DtoFieldExtractor {
 
     private DtoFieldExtractor() {}
 
-    /** Top-level payload cache: monoliths reuse DTOs across many endpoints. */
-    private static final ConcurrentHashMap<String, List<RequestBodyField>> CACHE =
-            new ConcurrentHashMap<>();
+    /**
+     * Top-level payload cache: monoliths reuse DTOs across many endpoints.
+     * Bounded (access-order LRU) so a long-lived host app cannot grow it
+     * without limit; keys are type signatures, values immutable.
+     */
+    private static final int MAX_CACHE_ENTRIES = 512;
+    private static final Map<String, List<RequestBodyField>> CACHE =
+            new LinkedHashMap<>(64, 0.75f, true);
 
     /** Fields of a {@code @RequestBody}-style payload type, or empty. */
     static List<RequestBodyField> extractRequestBody(Type bodyType) {
@@ -98,8 +102,21 @@ final class DtoFieldExtractor {
     private static List<RequestBodyField> extractPayload(Type payloadType) {
         if (payloadType == null) return List.of();
         try {
-            return CACHE.computeIfAbsent(GenericTypes.typeKey(payloadType),
-                    key -> fieldsForPayload(payloadType, 1, Set.of()));
+            String key = GenericTypes.typeKey(payloadType);
+            synchronized (CACHE) {
+                List<RequestBodyField> cached = CACHE.get(key);
+                if (cached != null) return cached;
+            }
+            List<RequestBodyField> fields = fieldsForPayload(payloadType, 1, Set.of());
+            synchronized (CACHE) {
+                CACHE.put(key, fields);
+                while (CACHE.size() > MAX_CACHE_ENTRIES) {
+                    var iterator = CACHE.keySet().iterator();
+                    iterator.next();
+                    iterator.remove();
+                }
+            }
+            return fields;
         } catch (Throwable t) {
             log.debug("[APIScope] Could not read DTO fields for {}: {}",
                     payloadType, t.toString());

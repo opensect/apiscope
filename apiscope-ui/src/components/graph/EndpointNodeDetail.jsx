@@ -37,7 +37,13 @@ export default function EndpointNodeDetail({ endpoint, serviceLabel, onOpenEndpo
       </dl>
       <div className="mt-4">
         <EndpointLinks
-          endpoints={[{ method: endpoint.httpMethod ?? endpoint.method, path: endpoint.path }]}
+          endpoints={[
+            {
+              method: endpoint.httpMethod ?? endpoint.method,
+              path: endpoint.path,
+              serviceName: endpoint.serviceName ?? serviceLabel ?? undefined,
+            },
+          ]}
           onOpenEndpoint={onOpenEndpoint}
         />
       </div>

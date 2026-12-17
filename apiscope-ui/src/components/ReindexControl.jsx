@@ -1,18 +1,17 @@
-import { useId, useState } from 'react'
 import {
-  AlertCircle, AlertTriangle, CheckCircle2, KeyRound, Loader2, RefreshCw,
+  AlertCircle, AlertTriangle, CheckCircle2, Loader2, RefreshCw,
   ShieldAlert,
 } from 'lucide-react'
-import { Notice, PrimaryButton, SecondaryButton } from './Notice'
+import { Notice, SecondaryButton } from './Notice'
+import AdminTokenPrompt from './AdminTokenPrompt'
 import { useStatus } from '../hooks/useStatus'
-import { ADMIN_TOKEN_HEADER, CONFIG_PROPERTIES } from '../constants/config'
+import { CONFIG_PROPERTIES } from '../constants/config'
 
 /**
  * The reindex button + outcome, shared by AI Chat and API Explorer so both
  * behave (and explain themselves) identically. State lives in useReindex;
  * render <ReindexButton> wherever the action belongs and
- * <ReindexOutcome> where the result should be read, or use the default
- * combined control.
+ * <ReindexOutcome> where the result should be read.
  */
 
 export function ReindexButton({ reindex, label = 'Reindex endpoints' }) {
@@ -41,59 +40,14 @@ export function ReindexButton({ reindex, label = 'Reindex endpoints' }) {
 }
 
 function AdminTokenForm({ reindex }) {
-  const [token, setToken] = useState('')
-  const inputId = useId()
-
-  const submit = (event) => {
-    event.preventDefault()
-    reindex.submitToken(token)
-    setToken('')
-  }
-
   return (
-    <Notice
-      tone="warning"
-      icon={KeyRound}
-      title={
-        reindex.tokenWasRejected
-          ? 'That admin token was rejected'
-          : 'An admin token is required to reindex'
-      }
+    <AdminTokenPrompt
+      title="An admin token is required to reindex"
+      actionLabel="reindex"
+      rejected={reindex.tokenWasRejected}
+      onSubmit={reindex.submitToken}
       onDismiss={reindex.dismiss}
-    >
-      <p>
-        Reindexing is protected: it needs a loopback caller, a logged-in
-        user, or the admin token. Enter the value of{' '}
-        <code className="rounded bg-ink-950 px-1.5 py-0.5 font-mono text-xs text-amber-200">
-          {CONFIG_PROPERTIES.adminToken}
-        </code>{' '}
-        from your application configuration (application.properties / .yml). It is kept
-        in memory only — cleared on page reload, never saved to browser
-        storage — and sent as the{' '}
-        <code className="rounded bg-ink-950 px-1.5 py-0.5 font-mono text-xs text-amber-200">
-          {ADMIN_TOKEN_HEADER}
-        </code>{' '}
-        header.
-      </p>
-      <form onSubmit={submit} className="mt-3 flex flex-wrap items-center gap-2">
-        <label htmlFor={inputId} className="sr-only">
-          Admin token (value of the admin-token property)
-        </label>
-        <input
-          id={inputId}
-          type="password"
-          autoComplete="off"
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-          placeholder="Admin token"
-          className="min-w-56 flex-1 rounded-lg border border-line-strong bg-ink-900 px-3 py-2 font-mono text-sm text-slate-100 placeholder:font-sans placeholder:text-slate-400 focus:border-amber-500/60"
-        />
-        <PrimaryButton type="submit" disabled={!token.trim()}>
-          Save token &amp; reindex
-        </PrimaryButton>
-        <SecondaryButton onClick={reindex.dismiss}>Cancel</SecondaryButton>
-      </form>
-    </Notice>
+    />
   )
 }
 
@@ -141,17 +95,6 @@ export function ReindexOutcome({ reindex }) {
     >
       <p>{message}</p>
     </Notice>
-  )
-}
-
-export default function ReindexControl({ reindex, label }) {
-  return (
-    <div className="flex flex-col items-start gap-3">
-      <ReindexButton reindex={reindex} label={label} />
-      <div className="w-full">
-        <ReindexOutcome reindex={reindex} />
-      </div>
-    </div>
   )
 }
 

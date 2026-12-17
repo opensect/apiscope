@@ -35,13 +35,13 @@ public class RestTemplateBillingClient implements BillingDownstreamClient {
     }
 
     @Override
-    public InvoiceResponse createInvoice(CreateInvoiceRequest request,
-                                         ClientCallContext context) {
+    public DownstreamResult createInvoice(CreateInvoiceRequest request,
+                                          ClientCallContext context) {
         try {
             ResponseEntity<InvoiceResponse> response = restTemplate.exchange(
                     baseUrl + "/api/v1/billing/invoices", HttpMethod.POST,
                     new HttpEntity<>(request, headers(context, true)), InvoiceResponse.class);
-            return requireBody(response.getBody());
+            return result(response);
         } catch (HttpStatusCodeException ex) {
             throw DownstreamErrors.fromStatus(technique(),
                     ex.getStatusCode().value(), ex.getResponseBodyAsString(), ex);
@@ -55,12 +55,12 @@ public class RestTemplateBillingClient implements BillingDownstreamClient {
     }
 
     @Override
-    public InvoiceResponse getInvoice(Long invoiceId, ClientCallContext context) {
+    public DownstreamResult getInvoice(Long invoiceId, ClientCallContext context) {
         try {
             ResponseEntity<InvoiceResponse> response = restTemplate.exchange(
                     baseUrl + "/api/v1/billing/invoices/{id}", HttpMethod.GET,
                     new HttpEntity<>(headers(context, false)), InvoiceResponse.class, invoiceId);
-            return requireBody(response.getBody());
+            return result(response);
         } catch (HttpStatusCodeException ex) {
             throw DownstreamErrors.fromStatus(technique(),
                     ex.getStatusCode().value(), ex.getResponseBodyAsString(), ex);
@@ -73,12 +73,16 @@ public class RestTemplateBillingClient implements BillingDownstreamClient {
         }
     }
 
-    private InvoiceResponse requireBody(InvoiceResponse body) {
-        if (body == null) {
+    private DownstreamResult result(ResponseEntity<InvoiceResponse> response) {
+        if (response.getBody() == null) {
             throw DownstreamErrors.unavailable(technique(),
                     "Downstream billing service returned an empty body", null);
         }
-        return body;
+        java.net.URI location = response.getHeaders().getLocation();
+        return new DownstreamResult(response.getBody(),
+                response.getStatusCode().value(),
+                location == null ? null : location.toString(),
+                response.getHeaders().getFirst("X-Request-Id"));
     }
 
     static HttpHeaders headers(ClientCallContext context, boolean jsonBody) {

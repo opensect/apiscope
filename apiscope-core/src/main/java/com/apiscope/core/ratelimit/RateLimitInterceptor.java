@@ -40,6 +40,10 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         String ip = extractClientIp(request);
         if (!rateLimiterService.tryConsume(ip)) {
             response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+            long retryAfter = rateLimiterService.retryAfterSeconds(ip);
+            if (retryAfter > 0) {
+                response.setHeader("Retry-After", Long.toString(retryAfter));
+            }
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.getWriter().write("{\"error\":\"Rate limit exceeded. Please slow down.\"," + "\"answer\":\"Rate limit exceeded. Please slow down.\"}");
             return false;

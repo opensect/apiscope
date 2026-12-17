@@ -9,7 +9,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
 
 /**
  * Actuator health contribution for the downstream billing service: pings
@@ -17,7 +16,11 @@ import java.time.Duration;
  * reports UP/DOWN under {@code /actuator/health} as the
  * {@code downstream} component. Real services expose dependency health
  * exactly like this — and keep the check cheap and non-recursive (ping,
- * not the downstream's own health endpoint).
+ * not the downstream's own health endpoint). The ping uses the configured
+ * downstream read timeout, not a hardcoded value. It belongs to the
+ * readiness health group only (see application.properties), so a down
+ * downstream fails readiness — not liveness, which would restart-loop
+ * this instance for somebody else's outage.
  */
 @Component
 public class DownstreamHealthIndicator implements HealthIndicator {
@@ -37,7 +40,7 @@ public class DownstreamHealthIndicator implements HealthIndicator {
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(properties.baseUrl() + "/api/v1/billing/ping"))
-                    .timeout(Duration.ofSeconds(2))
+                    .timeout(properties.readTimeout())
                     .GET()
                     .build();
             HttpResponse<Void> response = httpClient.send(request,

@@ -2,7 +2,7 @@
  * Tailwind colour tokens for HTTP method badges — one palette everywhere.
  * The 700 shades keep white badge text readable (contrast) on dark surfaces.
  */
-export const METHOD_COLORS = {
+const METHOD_COLORS = {
   GET: { bg: 'bg-emerald-700', text: 'text-white' },
   POST: { bg: 'bg-blue-700', text: 'text-white' },
   PUT: { bg: 'bg-amber-700', text: 'text-white' },

@@ -143,4 +143,41 @@ class BeanGraphServiceTest {
             assertThat(graph.truncated()).isFalse();
         }
     }
+
+    @Test
+    void graphBeforeScanCompletesIsNotCached() {
+        try (var context = shopContext()) {
+            var scanned = new java.util.concurrent.atomic.AtomicBoolean(false);
+            var currentEndpoints =
+                    new java.util.concurrent.atomic.AtomicReference<List<ApiEndpointMetadata>>(
+                            List.of());
+            com.apiscope.core.scanner.EndpointRepository repository =
+                    new com.apiscope.core.scanner.EndpointRepository() {
+                        @Override
+                        public List<ApiEndpointMetadata> getScannedEndpoints() {
+                            return currentEndpoints.get();
+                        }
+
+                        @Override
+                        public boolean scanCompleted() {
+                            return scanned.get();
+                        }
+                    };
+            MockEnvironment environment = new MockEnvironment()
+                    .withProperty("spring.application.name", "shop");
+            BeanGraphService service = new BeanGraphService(
+                    context, repository, environment, GraphTestSupport.props());
+
+            var before = service.graph();
+            assertThat(before.nodes()).allSatisfy(node ->
+                    assertThat(node.endpoints()).isEmpty());
+
+            scanned.set(true);
+            currentEndpoints.set(endpoints());
+            var after = service.graph();
+            assertThat(after.nodes()).anySatisfy(node ->
+                    assertThat(node.endpoints()).isNotEmpty());
+        }
+    }
+
 }

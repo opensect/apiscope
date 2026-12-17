@@ -48,13 +48,34 @@ public record LlmSettings(Side chat, Side embedding,
 
         @Override
         public String toString() {
-            return "Side[provider=" + provider + ", model=" + model + ", baseUrl=" + baseUrl
+            return "Side[provider=" + provider + ", model=" + model
+                    + ", baseUrl=" + stripUserInfo(baseUrl)
                     + ", apiKey=" + (apiKey == null ? "null" : "***")
                     + ", apiKeyRequired=" + apiKeyRequired
                     + ", apiKeyConfigured=" + apiKeyConfigured
                     + ", apiKeyEnvVar=" + apiKeyEnvVar + ", dependency=" + dependency
                     + ", problem=" + problem + "]";
         }
+    }
+
+    /** Base URL without any {@code user:password@} userinfo, for logging. */
+    static String stripUserInfo(String url) {
+        if (url == null) return null;
+        int schemeEnd = url.indexOf("://");
+        if (schemeEnd < 0) return url;
+        int authorityStart = schemeEnd + 3;
+        int authorityEnd = url.length();
+        for (int i = authorityStart; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authorityEnd = i;
+                break;
+            }
+        }
+        int at = url.lastIndexOf('@', authorityEnd - 1);
+        return at < authorityStart ? url
+                : url.substring(0, authorityStart) + "***@"
+                        + url.substring(at + 1);
     }
 
     /** Resolves against ServiceLoader-registered provider definitions. */
@@ -93,7 +114,8 @@ public record LlmSettings(Side chat, Side embedding,
     /** Env lookup: environment first (blank explicitly clears), then {@code System.getenv}. */
     public static Function<String, String> envLookup(Environment environment) {
         return name -> {
-            String value = environment.getProperty(name);
+            String value = environment == null
+                    ? null : environment.getProperty(name);
             return value != null ? value : System.getenv(name);
         };
     }

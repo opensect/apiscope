@@ -14,8 +14,8 @@
     <artifactId>apiscope-spring-boot-starter</artifactId>
     <packaging>jar</packaging>
     <name>APIScope Spring Boot Starter</name>
-    <description>Spring Boot auto-configuration starter that wires up APIScope with zero configuration for Ollama.</description>
-    <url>https://github.com/tharun423/APIScope</url>
+    <description>Spring Boot starter for APIScope: endpoint scanning, AI chat over your APIs (Ollama/OpenAI/Groq/Gemini or host models), API testing, flow tracing, distributed tracing and the bundled web UI. Requires Java 21+.</description>
+    <url>https://github.com/opensect/apiscope</url>
 
     <dependencies>
         <dependency>
@@ -134,6 +134,15 @@
                                 -->
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
                                     <resource>META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports</resource>
+                                </transformer>
+                                <!--
+                                  Each shaded module generates its own
+                                  spring-autoconfigure-metadata.properties;
+                                  merge them instead of keeping one copy
+                                  and losing the other module's metadata.
+                                -->
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.properties.PropertiesTransformer">
+                                    <resource>META-INF/spring-autoconfigure-metadata.properties</resource>
                                 </transformer>
                             </transformers>
                         </configuration>

@@ -1,5 +1,6 @@
 import { llmModelsUrl } from '../constants/apiUrls'
 import { apiClient } from './client'
+import { LIMITS } from '../constants/config'
 
 /**
  * Fetches GET /apiscope/api/llm/models?provider=... — the models the
@@ -35,6 +36,7 @@ function normalizeModel(raw) {
 export async function fetchLlmModels(provider, signal) {
   const { data } = await apiClient(llmModelsUrl(provider), {
     signal,
+    timeoutMs: LIMITS.modelsRequestTimeoutMs,
     headers: { Accept: 'application/json' },
   })
   if (!data || typeof data !== 'object' || !Array.isArray(data.models)) {

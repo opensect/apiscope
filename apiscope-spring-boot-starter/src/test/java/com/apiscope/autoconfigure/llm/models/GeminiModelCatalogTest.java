@@ -133,4 +133,41 @@ class GeminiModelCatalogTest {
                 .extracting(ex -> ((ModelCatalogException) ex).kind())
                 .isEqualTo(ModelCatalogException.Kind.UPSTREAM_ERROR);
     }
+
+    @Test
+    @DisplayName("null API key is a plain not-configured error, never an NPE")
+    void nullKey_notConfigured() {
+        var catalog = new GeminiModelCatalog(
+                (url, headers, timeout, label) -> {
+                    throw new AssertionError("must not call upstream");
+                }, new GeminiModelsParser());
+        assertThatThrownBy(() -> catalog.listModels(new ModelCatalogRequest(
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                null, 10, 100)))
+                .isInstanceOf(ModelCatalogException.class)
+                .hasMessageContaining("GEMINI_API_KEY");
+    }
+
+    @Test
+    @DisplayName("pagination shares one overall deadline")
+    void pagination_overallDeadline() {
+        java.util.concurrent.atomic.AtomicInteger calls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        ModelCatalogHttp http = (url, headers, timeout, label) -> {
+            calls.incrementAndGet();
+            try {
+                Thread.sleep(600);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+            return "{\"models\":[],\"nextPageToken\":\"next\"}";
+        };
+        var catalog = new GeminiModelCatalog(http, new GeminiModelsParser());
+        assertThatThrownBy(() -> catalog.listModels(new ModelCatalogRequest(
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                "secret-key", 1, 100)))
+                .isInstanceOf(ModelCatalogException.class)
+                .hasMessageContaining("timed out");
+        assertThat(calls.get()).isLessThan(GeminiModelCatalog.MAX_PAGES);
+    }
 }

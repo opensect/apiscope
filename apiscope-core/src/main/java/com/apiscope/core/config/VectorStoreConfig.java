@@ -77,14 +77,21 @@ public class VectorStoreConfig {
             log.info("[APIScope] No vector store at '{}' — will ingest on startup.", file.getAbsolutePath());
             return store;
         }
-        if (!VectorStoreMarker.exists(properties.vectorStorePath())) {
-            // A store file with no marker may be empty, the result of a failed
-            // ingest, or written by an older version with random document IDs
-            // (duplicates/stale endpoints that can no longer be identified).
-            // Quarantine it and re-ingest from scratch instead of trusting it.
-            log.warn("[APIScope] Vector store at {} has no ingestion marker — it may be empty, "
-                    + "incomplete, or from an older APIScope version. Quarantining it and "
-                    + "re-ingesting on startup.", file.getAbsolutePath());
+        var marker = VectorStoreMarker.read(properties.vectorStorePath());
+        if (marker.isEmpty()
+                || !EmbeddingIdentity.of(properties)
+                        .equals(marker.get().embeddingIdentity())) {
+            // A store file with no readable marker may be empty, the result
+            // of a failed ingest, or written by an older version; a marker
+            // naming a different embedding provider/model (or none, from an
+            // older version) means the vectors were produced by another
+            // model. Quarantine store + marker and re-ingest from scratch
+            // instead of trusting either.
+            log.warn("[APIScope] Vector store at {} has no usable ingestion marker "
+                    + "for the current embedding provider/model — it may be empty, "
+                    + "incomplete, from an older APIScope version, or embedded with "
+                    + "a different model. Quarantining it and re-ingesting on "
+                    + "startup.", file.getAbsolutePath());
             quarantine(file);
             return store;
         }
@@ -130,8 +137,13 @@ public class VectorStoreConfig {
         }
     }
 
-    /** Moves a bad/untrusted store file aside (or deletes it if the move fails). */
+    /**
+     * Moves a bad/untrusted store file aside (or deletes it if the move
+     * fails), together with its marker — a leftover marker must never
+     * vouch for a store file written later.
+     */
     private void quarantine(File file) {
+        VectorStoreMarker.delete(properties.vectorStorePath());
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
         Path source = file.toPath();
         Path target = source.resolveSibling(file.getName() + ".quarantined-" + timestamp);

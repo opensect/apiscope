@@ -62,6 +62,14 @@ export function useReindex() {
               )
             }
             break
+          case 'timeout':
+            setPhase('unreachable')
+            setMessage(
+              'The reindex did not answer in time, so this page gave up ' +
+                'waiting — it may still be running on the server. Watch ' +
+                'the Knowledge index status above before trying again.',
+            )
+            break
           case 'unreachable':
             setPhase('unreachable')
             setMessage(

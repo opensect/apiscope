@@ -43,6 +43,35 @@ class TestingHeaderPolicyTest {
     }
 
     @Test
+    void smugglingHeadersBlockedAndCaseVariantsDeduped() {
+        Map<String, String> headers = new java.util.LinkedHashMap<>();
+        headers.put("X-Api-Key", "first");
+        headers.put("x-api-key", "second");
+        headers.put("X-Original-URL", "/admin");
+        headers.put("X-Rewrite-URL", "/admin");
+        headers.put("X-HTTP-Method-Override", "DELETE");
+        headers.put("X-Client-IP", "127.0.0.1");
+        Map<String, String> filtered =
+                TestingHeaderPolicy.filterRequestHeaders(headers);
+        assertThat(filtered).hasSize(1)
+                .containsEntry("x-api-key", "second");
+    }
+
+    @Test
+    void oversizedAndControlCharHeadersRejected() {
+        assertThatThrownBy(() -> TestingHeaderPolicy.filterRequestHeaders(
+                Map.of("X-Test", "v".repeat(9000))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too long");
+        assertThatThrownBy(() -> TestingHeaderPolicy.filterRequestHeaders(
+                Map.of("X-Test", "ok\u0001bad")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> TestingHeaderPolicy.filterRequestHeaders(
+                Map.of("X-" + "a".repeat(200), "v")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void responseHeadersReducedToSafeSubset() {
         HttpHeaders headers = new HttpHeaders();
         headers.put("Content-Type", List.of("application/json"));

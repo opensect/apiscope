@@ -31,6 +31,25 @@ export function describeExecuteError(error) {
     }
   }
   const { status, serverMessage, kind } = error ?? {}
+  if (kind === 'timeout') {
+    return {
+      title: 'The test timed out waiting',
+      message:
+        'The backend did not answer in time, so this page gave up ' +
+        'waiting. Your endpoint may be hanging or doing very slow ' +
+        'work — check the application logs, then send again.',
+    }
+  }
+  if (status === 429) {
+    return {
+      title: 'API testing is rate-limited',
+      message:
+        'Too many test requests in a short time, so this one was ' +
+        'turned away (HTTP 429) and nothing was sent to your endpoint. ' +
+        'Wait a little, then send again.' +
+        (serverMessage ? ` Server said: ${serverMessage}` : ''),
+    }
+  }
   if (status === 403) {
     return {
       title: 'API testing is protected',
@@ -97,6 +116,15 @@ export function describeMockError(error) {
     }
   }
   const { status, serverMessage, kind } = error ?? {}
+  if (kind === 'timeout') {
+    return {
+      title: 'Mock data generation timed out',
+      message:
+        'The LLM did not answer in time, so nothing was filled in and ' +
+        'your typed values are unchanged. A local model may be slow or ' +
+        'stuck — check the provider, then try generating again.',
+    }
+  }
   if (status === 503 || kind === 'llm-not-configured') {
     return {
       title: 'No LLM is configured',

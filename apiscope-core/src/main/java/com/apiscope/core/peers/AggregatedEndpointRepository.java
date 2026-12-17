@@ -107,6 +107,11 @@ public class AggregatedEndpointRepository implements EndpointRepository {
         return cachedAggregated;
     }
 
+    @Override
+    public boolean scanCompleted() {
+        return localRepository == null || localRepository.scanCompleted();
+    }
+
     /** This application's service name: scanned, configured, else "local". */
     public String localServiceName() {
         for (ApiEndpointMetadata endpoint : localEndpoints()) {

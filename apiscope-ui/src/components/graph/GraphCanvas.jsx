@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   forceCenter,
   forceCollide,
@@ -31,9 +31,12 @@ function nodeRadius(node) {
  * Edges: { id, source, target, label, meta, dashed, requests, errorRate,
  *          avgMs, lastSeenEpochMs, ariaLabel, data }
  *
- * Interactions: drag nodes, scroll to zoom (toward the cursor), drag the
- * background to pan, zoom/reset buttons, click or Enter to select a node
- * or edge, search highlighting with jump-to-match, upstream/downstream
+ * Interactions: drag nodes, Ctrl/Cmd+scroll to zoom toward the cursor
+ * (plain scroll scrolls the page), drag the background to pan,
+ * zoom/reset buttons, click to select a node or edge, one keyboard tab
+ * stop (arrow keys move between nodes, Enter selects; List view is the
+ * full keyboard/screen-reader alternative), search highlighting with
+ * jump-to-match, upstream/downstream
  * path highlighting around the selected node (the rest dims), optional
  * heat colouring, animated flow dots on recently-active edges, and a
  * list/table fallback for keyboard and screen-reader users.
@@ -42,6 +45,7 @@ function nodeRadius(node) {
  * refreshes update colours/labels without the graph jumping around.
  */
 export default function GraphCanvas({
+  active = true,
   nodes,
   edges,
   selectedId = null,
@@ -67,6 +71,13 @@ export default function GraphCanvas({
   const viewRef = useRef({ x: 0, y: 0, k: 1 })
   const sizeRef = useRef({ width: 900, height: 540 })
   const jumpIndexRef = useRef(0)
+  const dragCleanupRef = useRef(null)
+  const activeRef = useRef(active)
+  useLayoutEffect(() => {
+    activeRef.current = active
+  }, [active])
+  const suppressClickUntilRef = useRef(0)
+  const [keyboardIndex, setKeyboardIndex] = useState(0)
   const [size, setSize] = useState({ width: 900, height: 540 })
   const [positions, setPositions] = useState({})
   const [view, setViewState] = useState(viewRef.current)
@@ -121,7 +132,9 @@ export default function GraphCanvas({
     [nodes, validEdges],
   )
   const layoutRef = useRef({ nodes, edges: validEdges })
-  layoutRef.current = { nodes, edges: validEdges }
+  useLayoutEffect(() => {
+    layoutRef.current = { nodes, edges: validEdges }
+  })
 
   // (Re)build the simulation only when the id set changes.
   useEffect(() => {
@@ -192,6 +205,24 @@ export default function GraphCanvas({
     simulation.alpha(Math.max(simulation.alpha(), 0.25)).restart()
   }, [size])
 
+  // Pause the simulation while the view/tab is hidden; resume gently.
+  useEffect(() => {
+    const simulation = simRef.current
+    if (!simulation) return
+    if (!active) simulation.stop()
+    else simulation.alphaTarget(0).restart()
+  }, [active])
+
+  // Any in-progress drag is torn down on unmount / list-mode switch, so
+  // a node can never stay pinned with the simulation running forever.
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.()
+      dragCleanupRef.current = null
+    },
+    [listMode],
+  )
+
   const centerOn = useCallback(
     (nodeId, zoom = null) => {
       const position = simNodesRef.current.get(nodeId)
@@ -229,8 +260,8 @@ export default function GraphCanvas({
   )
 
   const resetView = useCallback(() => {
+    // View only: resetting the camera must not reheat the layout.
     setView({ x: 0, y: 0, k: 1 })
-    simRef.current?.alpha(0.5).restart()
   }, [setView])
 
   const jumpToMatch = useCallback(() => {
@@ -243,11 +274,18 @@ export default function GraphCanvas({
     if (node) onSelectNode?.(node)
   }, [searchMatches, centerOn, nodeById, onSelectNode])
 
-  // Wheel zoom toward the cursor (native listener so we can preventDefault).
+  // Reset jump-to-match whenever the search text changes.
+  useEffect(() => {
+    jumpIndexRef.current = 0
+  }, [searchQuery])
+
+  // Ctrl/Cmd+wheel zooms toward the cursor; plain wheel scrolls the
+  // page (native listener so we can preventDefault only when zooming).
   useEffect(() => {
     const svg = svgRef.current
     if (!svg || listMode) return undefined
     const onWheel = (event) => {
+      if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
       const rect = svg.getBoundingClientRect()
       const pointerX = event.clientX - rect.left
@@ -289,16 +327,25 @@ export default function GraphCanvas({
         simNode.fy = point.y
         simRef.current?.alphaTarget(0.3).restart()
       }
-      const onUp = () => {
+      const cleanup = () => {
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
         simNode.fx = null
         simNode.fy = null
         simRef.current?.alphaTarget(0)
-        if (!moved) onSelectNode?.(node)
+        if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
       }
+      const onUp = () => {
+        cleanup()
+        if (moved) suppressClickUntilRef.current = Date.now() + 250
+        else onSelectNode?.(node)
+      }
+      const onCancel = () => cleanup()
+      dragCleanupRef.current = cleanup
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
     },
     [onSelectNode, toGraphCoords],
   )
@@ -314,13 +361,24 @@ export default function GraphCanvas({
         if (Math.hypot(dx, dy) > 4) moved = true
         if (moved) setView({ ...startView, x: startView.x + dx, y: startView.y + dy })
       }
-      const onUp = () => {
+      const cleanup = () => {
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
-        if (!moved) onBackgroundClick?.()
+        window.removeEventListener('pointercancel', onCancel)
+        if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
       }
+      const onUp = () => {
+        cleanup()
+        // A pan drag must not also fire the click that follows it
+        // (edge/background selection) when the pointer is released.
+        if (moved) suppressClickUntilRef.current = Date.now() + 250
+        else onBackgroundClick?.()
+      }
+      const onCancel = () => cleanup()
+      dragCleanupRef.current = cleanup
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
     },
     [onBackgroundClick, setView],
   )
@@ -381,9 +439,33 @@ export default function GraphCanvas({
           width={size.width}
           height={size.height}
           role="group"
-          aria-label={ariaLabel}
+          tabIndex={0}
+          aria-label={`${ariaLabel}. Use arrow keys to move between nodes, Enter to select. Switch to List view for a table of nodes and connections.`}
           className="block touch-none select-none"
           onPointerDown={handleBackgroundPointerDown}
+          onKeyDown={(event) => {
+            if (nodes.length === 0) return
+            const move = (delta) => {
+              event.preventDefault()
+              const next =
+                (keyboardIndex + delta + nodes.length) % nodes.length
+              setKeyboardIndex(next)
+              centerOn(nodes[next].id)
+              onSelectNode?.(nodes[next])
+            }
+            if (event.key === 'ArrowRight' || event.key === 'ArrowDown') move(1)
+            else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') move(-1)
+            else if (event.key === 'Home') {
+              event.preventDefault()
+              setKeyboardIndex(0)
+              centerOn(nodes[0].id)
+              onSelectNode?.(nodes[0])
+            } else if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              const node = nodes[Math.min(keyboardIndex, nodes.length - 1)]
+              if (node) onSelectNode?.(node)
+            }
+          }}
         >
           <defs>
             <marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -436,7 +518,10 @@ export default function GraphCanvas({
                   flowDurationSeconds={Math.max(1.1, 3.2 - Math.log10((edge.requests ?? 0) + 1))}
                   flowDelaySeconds={-(index % 5) * 0.45}
                   markerId={markerId}
-                  onSelect={(selected) => onSelectEdge?.(selected)}
+                  onSelect={(selected) => {
+                    if (Date.now() < suppressClickUntilRef.current) return
+                    onSelectEdge?.(selected)
+                  }}
                 />
               )
             })}
@@ -467,7 +552,7 @@ export default function GraphCanvas({
       {!listMode && <GraphLegend items={legendItems} heatMode={heatMode} />}
       {!listMode && (
         <p className="pointer-events-none absolute right-3 bottom-3 hidden rounded-lg border border-line bg-ink-900/85 px-2.5 py-1.5 text-xs text-slate-400 lg:block">
-          Drag nodes · scroll to zoom · drag background to pan · click to inspect
+          Drag nodes · Ctrl/⌘+scroll to zoom · drag background to pan · click to inspect
         </p>
       )}
     </div>

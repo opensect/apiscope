@@ -40,11 +40,9 @@ export default function GraphListFallback({
                   aria-current={node.id === selectedId ? 'true' : undefined}
                   className={rowClass(node.id === selectedId, searchMatches?.has(node.id))}
                 >
-                  <span
-                    className="h-3 w-3 shrink-0 rounded-full border border-white/30"
-                    style={{ backgroundColor: node.color ?? '#94a3b8' }}
-                    aria-hidden="true"
-                  />
+                  <svg viewBox="0 0 12 12" className="h-3 w-3 shrink-0" aria-hidden="true">
+                    <circle cx="6" cy="6" r="5.5" fill={node.color ?? '#94a3b8'} stroke="rgba(255,255,255,0.3)" />
+                  </svg>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-semibold text-slate-100">
                       {node.label}

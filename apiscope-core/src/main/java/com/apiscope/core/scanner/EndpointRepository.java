@@ -12,4 +12,14 @@ public interface EndpointRepository {
 
     /** Returns an immutable, never-null snapshot of all discovered REST endpoints. */
     List<ApiEndpointMetadata> getScannedEndpoints();
+
+    /**
+     * Whether the endpoint scan has finished. Before that,
+     * {@link #getScannedEndpoints()} may still be empty even though the
+     * app has endpoints, so consumers must not cache derived views.
+     * Custom sources are assumed ready.
+     */
+    default boolean scanCompleted() {
+        return true;
+    }
 }

@@ -24,38 +24,67 @@ const newMessage = (role, content) => ({
 export function useChat() {
   const [messages, setMessages] = useState([])
   const [loading, setLoading] = useState(false)
-  const abortRef = useRef(null)
+  const abortRef = useRef(null) // { generation, abort }
+  const generationRef = useRef(0)
+  const loadingRef = useRef(false)
   const { refresh: refreshStatus } = useStatus()
 
-  useEffect(() => () => abortRef.current?.(), [])
+  useEffect(
+    () => () => {
+      generationRef.current += 1
+      abortRef.current?.abort()
+    },
+    [],
+  )
 
   /** Last ~4 turns (user+assistant), trimmed, for follow-up retrieval. */
   const buildHistory = useCallback((priorMessages) => {
     return priorMessages
       .filter((msg) => msg.content?.trim() && !msg.error)
+      .map((msg) => ({
+        role: msg.role,
+        // The "(Answer stopped.)" marker is UI-only; never send it back
+        // as if the model had said it.
+        content: msg.content
+          .replace(/\n\n\*\(Answer stopped\.\)\*$/, '')
+          .replace(/^\*\(Answer stopped before any text arrived\.\)\*$/, '')
+          .trim(),
+      }))
+      .filter((msg) => msg.content)
       .slice(-LIMITS.chatHistoryTurns * 2)
       .map((msg) => ({
         role: msg.role,
-        content: msg.content.trim().slice(0, LIMITS.chatHistoryContentChars),
+        content: msg.content.slice(0, LIMITS.chatHistoryContentChars),
       }))
   }, [])
 
   const streamInto = useCallback(
     (assistantId, question, history) => {
-      abortRef.current?.()
+      const generation = ++generationRef.current
+      const isCurrent = () => generationRef.current === generation
+      loadingRef.current = true
       setLoading(true)
+      const finish = () => {
+        if (!isCurrent()) return
+        loadingRef.current = false
+        setLoading(false)
+      }
 
       const updateAssistant = (patch) =>
         setMessages((prev) =>
           prev.map((msg) => (msg.id === assistantId ? { ...msg, ...patch(msg) } : msg)),
         )
 
-      abortRef.current = sendChatMessageStream(question, history, {
-        onToken: (token) =>
-          updateAssistant((msg) => ({ content: msg.content + token })),
-        onSources: (sources) => updateAssistant(() => ({ sources })),
+      const abort = sendChatMessageStream(question, history, {
+        onToken: (token) => {
+          if (isCurrent()) updateAssistant((msg) => ({ content: msg.content + token }))
+        },
+        onSources: (sources) => {
+          if (isCurrent()) updateAssistant(() => ({ sources }))
+        },
         onDone: () => {
-          setLoading(false)
+          if (!isCurrent()) return
+          finish()
           updateAssistant((msg) =>
             msg.content.trim()
               ? {}
@@ -72,14 +101,16 @@ export function useChat() {
           )
         },
         onError: ({ title, message }) => {
-          setLoading(false)
+          if (!isCurrent()) return
+          finish()
           updateAssistant(() => ({ error: { title, message, question } }))
           // The failure may be an index/provider/backend problem — refresh the
           // status strip and chat banner so they explain it immediately.
           refreshStatus()
         },
         onAbort: () => {
-          setLoading(false)
+          if (!isCurrent()) return
+          finish()
           updateAssistant((msg) => ({
             stopped: true,
             content: msg.content.trim()
@@ -88,6 +119,7 @@ export function useChat() {
           }))
         },
       })
+      abortRef.current = { generation, abort }
     },
     [refreshStatus],
   )
@@ -95,11 +127,15 @@ export function useChat() {
   const sendMessage = useCallback(
     (question) => {
       const trimmed = question.trim()
-      if (!trimmed) return
+      // Never start a second stream over a running one: the old stream's
+      // callbacks would corrupt the new answer's loading state. Callers
+      // queue/reject visibly instead (see AiChat pending question).
+      if (!trimmed || loadingRef.current) return false
       const assistant = newMessage('assistant', '')
       const history = buildHistory(messages)
       setMessages((prev) => [...prev, newMessage('user', trimmed), assistant])
       streamInto(assistant.id, trimmed, history)
+      return true
     },
     [streamInto, buildHistory, messages],
   )
@@ -128,7 +164,7 @@ export function useChat() {
     [messages, loading, streamInto, buildHistory],
   )
 
-  const stopGenerating = useCallback(() => abortRef.current?.(), [])
+  const stopGenerating = useCallback(() => abortRef.current?.abort(), [])
 
   return { messages, loading, sendMessage, retryMessage, stopGenerating }
 }

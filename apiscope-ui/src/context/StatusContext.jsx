@@ -7,14 +7,17 @@ import { LIMITS } from '../constants/config'
  * Single source of truth for backend health, shared by the app shell
  * (status strip) and every view (chat banner, reindex flow, ...).
  *
- * One poller for the whole app: GET /apiscope/api/status every 10 seconds
- * and whenever the window regains focus. A failed check is reported as
- * phase 'unreachable' with the reason — the UI never shows a fake
- * "Connected".
+ * One poller for the whole app: GET /apiscope/api/status on the
+ * LIMITS.statusPollMs cadence and whenever the window regains focus.
+ * One transient failure must not flap the whole UI: the last-known
+ * status is kept with stale=true, and phase only becomes 'unreachable'
+ * after LIMITS.statusFailureThreshold consecutive failures (or when no
+ * check has ever succeeded). The UI never shows a fake "Connected".
  *
  * Value: {
  *   phase: 'loading' | 'ready' | 'unreachable',
- *   status: normalized status payload | null,
+ *   status: normalized status payload | null,  // last known, even if stale
+ *   stale: boolean,  // last check(s) failed but status is still shown
  *   error: { message, status? } | null,   // why the last check failed
  *   lastCheckedAt: Date | null,
  *   refreshing: boolean,
@@ -28,6 +31,9 @@ export function StatusProvider({ children }) {
   const [error, setError] = useState(null)
   const [lastCheckedAt, setLastCheckedAt] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [stale, setStale] = useState(false)
+  const failuresRef = useRef(0)
+  const hasStatusRef = useRef(false)
 
   const abortRef = useRef(null)
   const requestSeqRef = useRef(0)
@@ -42,15 +48,23 @@ export function StatusProvider({ children }) {
     try {
       const data = await fetchStatus(controller.signal)
       if (requestSeqRef.current !== seq) return // a newer check superseded us
+      failuresRef.current = 0
+      hasStatusRef.current = true
       setStatus(data)
       setError(null)
+      setStale(false)
       setPhase('ready')
     } catch (err) {
       if (requestSeqRef.current !== seq) return
       // Our own timeout abort lands here too; a superseding refresh has a
       // higher seq, so reaching here means this check genuinely failed.
-      setStatus(null)
-      setPhase('unreachable')
+      // Keep the last-known status (marked stale) until failures pile up.
+      failuresRef.current += 1
+      const unreachable =
+        !hasStatusRef.current ||
+        failuresRef.current >= LIMITS.statusFailureThreshold
+      setStale(hasStatusRef.current && !unreachable)
+      setPhase(unreachable ? 'unreachable' : 'ready')
       setError({
         status: err?.status ?? null,
         message:
@@ -88,8 +102,8 @@ export function StatusProvider({ children }) {
   }, [refresh])
 
   const value = useMemo(
-    () => ({ phase, status, error, lastCheckedAt, refreshing, refresh }),
-    [phase, status, error, lastCheckedAt, refreshing, refresh],
+    () => ({ phase, status, stale, error, lastCheckedAt, refreshing, refresh }),
+    [phase, status, stale, error, lastCheckedAt, refreshing, refresh],
   )
 
   return <StatusContext.Provider value={value}>{children}</StatusContext.Provider>

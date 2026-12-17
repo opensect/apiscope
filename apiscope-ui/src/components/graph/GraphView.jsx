@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Activity, Boxes, Database, Network, Workflow } from 'lucide-react'
 import PageHeader from '../PageHeader'
 import TopologyTab from './TopologyTab'
@@ -19,17 +19,33 @@ const TABS = [
  * Graph view shell: five tabs (Topology, Request Flow, Traffic, Beans,
  * Database). Tabs load lazily on first visit and then stay mounted
  * (hidden) so selections, searches and a traced request survive
- * switching between them. Endpoint clicks anywhere in the graph call
- * onOpenEndpoint({ method, path }), which the app wires to the API
- * Explorer focus handler.
+ * switching between them; hidden tabs get active=false and pause
+ * polling/tickers/simulation. Full tablist keyboard support:
+ * ArrowLeft/Right/Home/End with roving tabindex.
  */
-export default function GraphView({ onOpenEndpoint }) {
+export default function GraphView({ active = true, onOpenEndpoint }) {
   const [tab, setTab] = useState('topology')
   const [visited, setVisited] = useState(() => new Set(['topology']))
+  const tabRefs = useRef({})
 
-  const selectTab = (id) => {
+  const selectTab = (id, focus = false) => {
     setVisited((previous) => new Set(previous).add(id))
     setTab(id)
+    if (focus) tabRefs.current[id]?.focus()
+  }
+
+  const onTabKeyDown = (event) => {
+    const index = TABS.findIndex(({ id }) => id === tab)
+    let next = null
+    if (event.key === 'ArrowRight') next = TABS[(index + 1) % TABS.length]
+    if (event.key === 'ArrowLeft')
+      next = TABS[(index - 1 + TABS.length) % TABS.length]
+    if (event.key === 'Home') next = TABS[0]
+    if (event.key === 'End') next = TABS[TABS.length - 1]
+    if (next) {
+      event.preventDefault()
+      selectTab(next.id, true)
+    }
   }
 
   return (
@@ -42,19 +58,26 @@ export default function GraphView({ onOpenEndpoint }) {
       <div
         role="tablist"
         aria-label="Graph views"
+        onKeyDown={onTabKeyDown}
         className="scrollbar-thin flex shrink-0 gap-1.5 overflow-x-auto border-b border-line bg-ink-850/70 px-4 py-2.5 sm:px-6"
       >
         {TABS.map(({ id, label, icon: Icon }) => {
-          const active = tab === id
+          const isActive = tab === id
           return (
             <button
               key={id}
+              ref={(element) => {
+                tabRefs.current[id] = element
+              }}
+              id={`graph-tab-${id}`}
               type="button"
               role="tab"
-              aria-selected={active}
+              aria-selected={isActive}
+              aria-controls={`graph-panel-${id}`}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => selectTab(id)}
               className={`inline-flex shrink-0 items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors ${
-                active
+                isActive
                   ? 'border-violet-500/50 bg-violet-600/20 text-white'
                   : 'border-transparent text-slate-300 hover:bg-white/5 hover:text-white'
               }`}
@@ -67,8 +90,17 @@ export default function GraphView({ onOpenEndpoint }) {
       </div>
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
         {TABS.filter(({ id }) => visited.has(id)).map(({ id, component: TabComponent }) => (
-          <div key={id} role="tabpanel" aria-label={id} className={tab === id ? '' : 'hidden'}>
-            <TabComponent onOpenEndpoint={onOpenEndpoint} />
+          <div
+            key={id}
+            id={`graph-panel-${id}`}
+            role="tabpanel"
+            aria-labelledby={`graph-tab-${id}`}
+            className={tab === id ? '' : 'hidden'}
+          >
+            <TabComponent
+              active={active && tab === id}
+              onOpenEndpoint={onOpenEndpoint}
+            />
           </div>
         ))}
       </div>

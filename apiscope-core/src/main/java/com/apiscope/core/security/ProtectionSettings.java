@@ -17,13 +17,23 @@ public record ProtectionSettings(
         String adminToken,
         boolean allowRemoteAdmin,
         boolean allowRemoteAccess,
-        List<String> trustedProxies
+        List<String> trustedProxies,
+        String peerToken
 ) {
 
     public ProtectionSettings {
         adminToken = adminToken == null || adminToken.isBlank()
                 ? null : adminToken.trim();
+        peerToken = peerToken == null || peerToken.isBlank()
+                ? null : peerToken.trim();
         trustedProxies = trustedProxies == null ? List.of() : List.copyOf(trustedProxies);
+    }
+
+    /** Compatibility constructor predating the peer-token check. */
+    public ProtectionSettings(String adminToken, boolean allowRemoteAdmin,
+                              boolean allowRemoteAccess,
+                              List<String> trustedProxies) {
+        this(adminToken, allowRemoteAdmin, allowRemoteAccess, trustedProxies, null);
     }
 
     public static ProtectionSettings from(ApiScopeProperties properties,
@@ -32,7 +42,12 @@ public record ProtectionSettings(
                 properties.adminToken(),
                 properties.security().allowRemoteAdmin(),
                 allowRemoteAccess,
-                properties.rateLimit().trustedProxies());
+                properties.rateLimit().trustedProxies(),
+                properties.effectivePeerToken());
+    }
+
+    public boolean peerTokenConfigured() {
+        return peerToken != null;
     }
 
     public boolean adminTokenConfigured() {
@@ -52,6 +67,7 @@ public record ProtectionSettings(
         return "ProtectionSettings[adminToken=" + (adminToken == null ? "unset" : "***")
                 + ", allowRemoteAdmin=" + allowRemoteAdmin
                 + ", allowRemoteAccess=" + allowRemoteAccess
+                + ", peerToken=" + (peerToken == null ? "unset" : "***")
                 + ", trustedProxyCount=" + trustedProxies.size() + "]";
     }
 }

@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -22,6 +23,9 @@ public interface CustomerRecordDao extends JpaRepository<Customer, Long> {
 
     /** Count new customers registered within an inclusive date range. */
     long countByCreatedDateBetween(LocalDate from, LocalDate to);
+
+    /** Customers registered within an inclusive date range (cohorts). */
+    List<Customer> findByCreatedDateBetween(LocalDate from, LocalDate to);
 
     /**
      * Count customers who placed at least one order (churned = never placed).

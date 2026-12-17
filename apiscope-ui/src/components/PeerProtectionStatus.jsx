@@ -61,7 +61,7 @@ export default function PeerProtectionStatus({ status }) {
               ? 'Mutating endpoints protected'
               : 'Check configuration'
         }
-        tone={unprotected ? 'warn' : 'ok'}
+        tone={unprotected || !protection.mutatingEndpointsProtected ? 'warn' : 'ok'}
         title={
           unprotected
             ? 'apiscope.security.allow-remote-admin is on and no admin token is set: ' +

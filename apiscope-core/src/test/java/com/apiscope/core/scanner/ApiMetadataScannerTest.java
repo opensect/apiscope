@@ -118,4 +118,21 @@ class ApiMetadataScannerTest {
         // THEN: the same list is returned — no repeated scanning or re-allocation
         assertThat(first).isSameAs(second);
     }
+
+    @Test
+    @DisplayName("a failed scan does not poison the scanner; next refresh retries")
+    void failedScan_retriesOnNextRefresh() {
+        when(handlerMapping.getHandlerMethods())
+                .thenThrow(new IllegalStateException("not ready"))
+                .thenReturn(Collections.emptyMap());
+
+        // First refresh fails: no exception escapes, scan not marked done.
+        scanner.onApplicationEvent(event);
+        assertThat(scanner.scanCompleted()).isFalse();
+
+        scanner.onApplicationEvent(event);
+        assertThat(scanner.scanCompleted()).isTrue();
+        verify(handlerMapping, times(2)).getHandlerMethods();
+    }
+
 }

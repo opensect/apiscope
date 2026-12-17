@@ -32,9 +32,22 @@ public final class VectorStoreMarker {
 
     private static final Logger log = LoggerFactory.getLogger(VectorStoreMarker.class);
     private static final String FINGERPRINT_PREFIX = "fingerprint=";
+    private static final String EMBEDDING_PREFIX = "embedding=";
 
-    /** Parsed marker contents: endpoint fingerprint plus ingested document IDs. */
-    public record Marker(String fingerprint, Set<String> documentIds) {}
+    /**
+     * Parsed marker contents: endpoint fingerprint, the embedding
+     * identity that produced the vectors ({@code null} in markers written
+     * by older versions — those are re-ingested once), plus ingested
+     * document IDs (possibly empty: a cleared index is a valid state).
+     */
+    public record Marker(String fingerprint, String embeddingIdentity,
+                         Set<String> documentIds) {
+
+        /** Compatibility constructor predating the embedding identity. */
+        public Marker(String fingerprint, Set<String> documentIds) {
+            this(fingerprint, null, documentIds);
+        }
+    }
 
     private VectorStoreMarker() {}
 
@@ -53,21 +66,30 @@ public final class VectorStoreMarker {
         try {
             List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
             String fingerprint = null;
+            String embeddingIdentity = null;
             Set<String> ids = new LinkedHashSet<>();
             for (String line : lines) {
                 String trimmed = line.strip();
                 if (trimmed.isEmpty()) continue;
                 if (trimmed.startsWith(FINGERPRINT_PREFIX)) {
                     fingerprint = trimmed.substring(FINGERPRINT_PREFIX.length()).strip();
+                } else if (trimmed.startsWith(EMBEDDING_PREFIX)) {
+                    embeddingIdentity = trimmed
+                            .substring(EMBEDDING_PREFIX.length()).strip();
                 } else {
                     ids.add(trimmed);
                 }
             }
-            if (fingerprint == null || fingerprint.isEmpty() || ids.isEmpty()) {
+            // An empty ID set is valid (index cleared after the last
+            // endpoint disappeared); only a missing fingerprint is not.
+            if (fingerprint == null || fingerprint.isEmpty()) {
                 log.warn("[APIScope] Ignoring incomplete vector store marker at {}", file.getAbsolutePath());
                 return Optional.empty();
             }
-            return Optional.of(new Marker(fingerprint, Set.copyOf(ids)));
+            return Optional.of(new Marker(fingerprint,
+                    embeddingIdentity == null || embeddingIdentity.isEmpty()
+                            ? null : embeddingIdentity,
+                    Set.copyOf(ids)));
         } catch (IOException ex) {
             log.warn("[APIScope] Could not read vector store marker at {}: {}",
                     file.getAbsolutePath(), ex.getMessage());
@@ -79,7 +101,14 @@ public final class VectorStoreMarker {
      * Writes the marker via a temp file + move so a crash mid-write cannot
      * leave a half-written marker claiming the store is valid.
      */
+    /** Writes a marker without an embedding identity (older callers). */
     public static void write(String vectorStorePath, String fingerprint, Set<String> documentIds)
+            throws IOException {
+        write(vectorStorePath, fingerprint, null, documentIds);
+    }
+
+    public static void write(String vectorStorePath, String fingerprint,
+                             String embeddingIdentity, Set<String> documentIds)
             throws IOException {
         Path target = markerFile(vectorStorePath).toPath().toAbsolutePath();
         Path parent = target.getParent();
@@ -87,6 +116,10 @@ public final class VectorStoreMarker {
 
         StringBuilder content = new StringBuilder();
         content.append(FINGERPRINT_PREFIX).append(fingerprint).append('\n');
+        if (embeddingIdentity != null && !embeddingIdentity.isBlank()) {
+            content.append(EMBEDDING_PREFIX).append(embeddingIdentity.strip())
+                    .append('\n');
+        }
         documentIds.stream().sorted().forEach(id -> content.append(id).append('\n'));
 
         Path temp = Files.createTempFile(parent, target.getFileName().toString(), ".tmp");
@@ -99,6 +132,20 @@ public final class VectorStoreMarker {
             }
         } finally {
             Files.deleteIfExists(temp);
+        }
+    }
+
+    /**
+     * Deletes the marker, if present. Used when a marker write fails (a
+     * stale previous marker must not vouch for a store it does not
+     * describe) and when the store is quarantined. Never throws.
+     */
+    public static void delete(String vectorStorePath) {
+        try {
+            Files.deleteIfExists(markerFile(vectorStorePath).toPath());
+        } catch (IOException | RuntimeException ex) {
+            log.warn("[APIScope] Could not delete vector store marker at {}: {}",
+                    markerFile(vectorStorePath).getAbsolutePath(), ex.getMessage());
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.apiscope.flow.graph;
 
+import com.apiscope.flow.guard.EnabledConditions;
 import com.apiscope.flow.guard.LoopbackAccessGuard;
 import com.apiscope.flow.tracing.PeerCollector;
 import com.apiscope.flow.tracing.Span;
@@ -7,7 +8,7 @@ import com.apiscope.flow.tracing.TracingService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,8 +37,7 @@ import java.util.function.LongSupplier;
  * [1, 10080].
  */
 @RestController
-@ConditionalOnProperty(prefix = "apiscope.graph", name = "enabled",
-        havingValue = "true", matchIfMissing = true)
+@Conditional(EnabledConditions.GraphEnabled.class)
 @RequestMapping("/apiscope/api/graph")
 public class GraphTopologyController {
 
@@ -82,7 +82,7 @@ public class GraphTopologyController {
             return ResponseEntity.ok(aggregator.topology(snapshot(), settings,
                     peerCollector.peerLabels(), tracingService.serviceName(),
                     window, clock.getAsLong()));
-        } catch (Throwable t) {
+        } catch (Exception t) {
             return failure("topology", t);
         }
     }
@@ -105,7 +105,7 @@ public class GraphTopologyController {
                     peerCollector.peerLabels(), tracingService.serviceName(),
                     service.trim(), window,
                     clock.getAsLong()));
-        } catch (Throwable t) {
+        } catch (Exception t) {
             return failure("node", t);
         }
     }
@@ -129,7 +129,7 @@ public class GraphTopologyController {
             return ResponseEntity.ok(aggregator.edgeTraces(snapshot(), settings,
                     tracingService.serviceName(), source.trim(), target.trim(),
                     window, clock.getAsLong()));
-        } catch (Throwable t) {
+        } catch (Exception t) {
             return failure("edge-traces", t);
         }
     }
@@ -167,7 +167,7 @@ public class GraphTopologyController {
     }
 
     /** Aggregation failures degrade to a plain 500, never a stack trace. */
-    private ResponseEntity<?> failure(String view, Throwable t) {
+    private ResponseEntity<?> failure(String view, Exception t) {
         log.warn("Graph {} view failed: {}", view, t.toString());
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(Map.of("error", "The graph " + view + " view could not be "

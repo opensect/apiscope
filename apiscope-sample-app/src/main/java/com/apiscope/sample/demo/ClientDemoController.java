@@ -65,7 +65,7 @@ public class ClientDemoController {
 
     /** Fetch an invoice from downstream via RestTemplate. */
     @GetMapping("/rest-template/invoices/{id}")
-    public ApiResponse<InvoiceResponse> getViaRestTemplate(
+    public ResponseEntity<ApiResponse<InvoiceResponse>> getViaRestTemplate(
             @PathVariable Long id,
             @RequestHeader(value = "X-Request-Id", required = false) String requestId,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
@@ -84,7 +84,7 @@ public class ClientDemoController {
 
     /** Fetch an invoice from downstream via RestClient. */
     @GetMapping("/rest-client/invoices/{id}")
-    public ApiResponse<InvoiceResponse> getViaRestClient(
+    public ResponseEntity<ApiResponse<InvoiceResponse>> getViaRestClient(
             @PathVariable Long id,
             @RequestHeader(value = "X-Request-Id", required = false) String requestId,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
@@ -103,7 +103,7 @@ public class ClientDemoController {
 
     /** Fetch an invoice from downstream via WebClient. */
     @GetMapping("/web-client/invoices/{id}")
-    public ApiResponse<InvoiceResponse> getViaWebClient(
+    public ResponseEntity<ApiResponse<InvoiceResponse>> getViaWebClient(
             @PathVariable Long id,
             @RequestHeader(value = "X-Request-Id", required = false) String requestId,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
@@ -122,7 +122,7 @@ public class ClientDemoController {
 
     /** Fetch an invoice from downstream via OpenFeign. */
     @GetMapping("/feign/invoices/{id}")
-    public ApiResponse<InvoiceResponse> getViaFeign(
+    public ResponseEntity<ApiResponse<InvoiceResponse>> getViaFeign(
             @PathVariable Long id,
             @RequestHeader(value = "X-Request-Id", required = false) String requestId,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
@@ -134,21 +134,34 @@ public class ClientDemoController {
             String requestId, String idempotencyKey, String authorization) {
         String correlationId = requestId == null || requestId.isBlank()
                 ? UUID.randomUUID().toString() : requestId;
-        InvoiceResponse invoice = client.createInvoice(request,
+        BillingDownstreamClient.DownstreamResult result = client.createInvoice(request,
                 new ClientCallContext(correlationId, idempotencyKey, authorization));
-        return ResponseEntity.status(201)
-                .header("X-Request-Id", correlationId)
-                .body(ApiResponse.ok(
-                        "Invoice created downstream via " + client.technique(), invoice));
+        // Propagate the downstream outcome honestly: 201 for a fresh
+        // create, 200 for an idempotent replay, plus its Location and
+        // request id — never a blanket 201.
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(result.status())
+                .header("X-Request-Id",
+                        result.requestId() != null ? result.requestId() : correlationId);
+        if (result.location() != null) {
+            response.header("Location", result.location());
+        }
+        return response.body(ApiResponse.ok(
+                "Invoice created downstream via " + client.technique(),
+                result.invoice()));
     }
 
-    private ApiResponse<InvoiceResponse> get(BillingDownstreamClient client, Long id,
-                                             String requestId, String authorization) {
+    private ResponseEntity<ApiResponse<InvoiceResponse>> get(
+            BillingDownstreamClient client, Long id,
+            String requestId, String authorization) {
         String correlationId = requestId == null || requestId.isBlank()
                 ? UUID.randomUUID().toString() : requestId;
-        InvoiceResponse invoice = client.getInvoice(id,
+        BillingDownstreamClient.DownstreamResult result = client.getInvoice(id,
                 new ClientCallContext(correlationId, null, authorization));
-        return ApiResponse.ok(
-                "Invoice fetched downstream via " + client.technique(), invoice);
+        return ResponseEntity.status(result.status())
+                .header("X-Request-Id",
+                        result.requestId() != null ? result.requestId() : correlationId)
+                .body(ApiResponse.ok(
+                        "Invoice fetched downstream via " + client.technique(),
+                        result.invoice()));
     }
 }

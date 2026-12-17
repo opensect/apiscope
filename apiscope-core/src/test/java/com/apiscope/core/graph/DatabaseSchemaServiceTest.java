@@ -242,4 +242,21 @@ class DatabaseSchemaServiceTest {
                     assertThat(warning).contains("apiscope.graph.max-nodes"));
         }
     }
+
+    @Test
+    void noJpaResultIsNotCachedForever() {
+        try (var context = shopContext()) {
+            var metamodel = new java.util.concurrent.atomic.AtomicReference<>();
+            DatabaseSchemaService service = new DatabaseSchemaService(
+                    metamodel::get, shopBeanGraph(context), GraphTestSupport.props());
+
+            assertThat(service.schema().available()).isFalse();
+
+            // A factory appearing later is picked up on the next request.
+            metamodel.set(metamodel());
+            assertThat(service.schema().available()).isTrue();
+            assertThat(service.schema().tables()).isNotEmpty();
+        }
+    }
+
 }

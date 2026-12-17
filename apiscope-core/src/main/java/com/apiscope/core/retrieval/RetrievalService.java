@@ -158,6 +158,13 @@ public class RetrievalService {
                             endpoint.httpMethod(), endpoint.path());
                 }
             }
+            if (endpoint == null && !endpoints.isEmpty()) {
+                // Vector document for an endpoint that no longer exists
+                // (deleted/renamed since indexing): never resurrect it
+                // as a candidate. Vector-only mode (no scanned endpoints
+                // at all) keeps the document, as before.
+                continue;
+            }
             if (!ranking.contains(key)) ranking.add(key);
             ApiEndpointMetadata matched = endpoint;
             Candidate candidate = candidates.computeIfAbsent(key,
@@ -210,42 +217,63 @@ public class RetrievalService {
      * boosts (exact path fragment, method/controller match, exact
      * param/field name in the question, complete documentation).
      */
+    /** Cap on total additive boost, so boosts refine relevance, not replace it. */
+    private static final double MAX_BOOST = 0.50;
+
     private double rerank(String query, Candidate candidate, double fusedScore,
                           QuerySignalExtractor.Signals signals) {
         double relevance = Math.max(candidate.keywordRelevance, candidate.vectorRelevance);
         // Multiplicative: a top rank with near-zero relevance (weak
         // similarity, weak keyword match) must fall below min-score.
         double score = fusedScore * relevance;
+        double boost = 0.0;
         ApiEndpointMetadata endpoint = candidate.endpoint;
         if (signals.pathFragment() != null && candidate.path() != null
                 && candidate.path().startsWith(signals.pathFragment())) {
-            score += 0.35;
+            boost += 0.35;
         }
         if (signals.method() != null) {
-            score += signals.method().equalsIgnoreCase(candidate.method()) ? 0.15 : -0.10;
+            boost += signals.method().equalsIgnoreCase(candidate.method()) ? 0.15 : -0.10;
         }
         if (endpoint != null) {
-            if (signals.controllerNames().contains(endpoint.controllerName())) score += 0.15;
-            if (exactNameHit(query, endpoint)) score += 0.20;
+            if (signals.controllerNames().contains(endpoint.controllerName())) boost += 0.15;
+            if (exactNameHit(query, endpoint)) boost += 0.20;
             if (!endpoint.requestBodyFields().isEmpty()
                     || endpoint.requestBodyType() == null) {
-                score += 0.03; // documentation completeness
+                boost += 0.03; // documentation completeness
             }
+        }
+        score += Math.min(boost, MAX_BOOST);
+        if (relevance <= 0.0) {
+            // Boosts alone must never pass min-score: an endpoint with no
+            // keyword or vector relevance is not a match, however many
+            // metadata signals fire.
+            double minScore = properties.retrieval().minScore();
+            score = Math.min(score, Math.max(0.0, minScore - 0.001));
         }
         return clamp(score);
     }
 
-    /** A param/field name appearing verbatim in the question. */
+    /**
+     * A param/field name appearing as a whole word in the question.
+     * Word boundaries matter: {@code id} inside {@code identity} (or
+     * {@code user} inside {@code username} when the field is
+     * {@code user}) is not an exact-name hit.
+     */
     private boolean exactNameHit(String query, ApiEndpointMetadata endpoint) {
-        String lower = query.toLowerCase(Locale.ROOT);
+        if (query == null) return false;
         List<String> names = new ArrayList<>();
         names.addAll(endpoint.pathParams());
         names.addAll(endpoint.requiredQueryParams());
         names.addAll(endpoint.optionalQueryParams());
         endpoint.requestBodyFields().forEach(field -> names.add(field.name()));
         return names.stream()
-                .filter(name -> name.length() >= 3)
-                .anyMatch(name -> lower.contains(name.toLowerCase(Locale.ROOT)));
+                .filter(name -> name != null && name.length() >= 3)
+                .anyMatch(name -> Pattern.compile(
+                                "(?<![A-Za-z0-9_])" + Pattern.quote(name)
+                                        + "(?![A-Za-z0-9_])",
+                                Pattern.CASE_INSENSITIVE)
+                        .matcher(query).find());
     }
 
     /** One slot per service+method+path, keeping the best duplicate. */

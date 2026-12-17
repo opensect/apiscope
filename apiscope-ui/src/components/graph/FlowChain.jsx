@@ -1,5 +1,13 @@
 import { AlertTriangle, Database } from 'lucide-react'
-import { FLOW_LAYER_COLORS, formatMs, truncateLabel } from './graphUtils'
+import { formatMs, truncateLabel } from './graphUtils'
+
+const LAYER_BG = {
+  CONTROLLER: 'bg-violet-500',
+  SERVICE: 'bg-blue-500',
+  REPOSITORY: 'bg-amber-500',
+  COMPONENT: 'bg-slate-400',
+  SQL: 'bg-emerald-500',
+}
 
 function shortClass(className) {
   if (!className) return 'Unknown'
@@ -21,7 +29,7 @@ export default function FlowChain({ steps, replayCount, running, selectedId, onS
         const active = index < replayCount
         const isLatest = running && index === steps.length - 1
         const failed = step.status === 'ERROR'
-        const color = failed ? '#ef4444' : (FLOW_LAYER_COLORS[step.layer] ?? FLOW_LAYER_COLORS.COMPONENT)
+        const colorClass = failed ? 'bg-red-500' : (LAYER_BG[step.layer] ?? LAYER_BG.COMPONENT)
         const sqlQueries = step.sqlQueries ?? []
         return (
           <li key={id} className="relative flex gap-3 pb-3">
@@ -51,13 +59,11 @@ export default function FlowChain({ steps, replayCount, running, selectedId, onS
                 {isLatest && (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-0 animate-ping rounded-full opacity-40"
-                    style={{ backgroundColor: color }}
+                    className={`absolute inset-0 animate-ping rounded-full opacity-40 ${colorClass}`}
                   />
                 )}
                 <span
-                  className="relative flex h-9 w-9 items-center justify-center rounded-full border-2 text-sm font-bold text-white"
-                  style={{ backgroundColor: color, borderColor: 'rgba(255,255,255,0.35)' }}
+                  className={`relative flex h-9 w-9 items-center justify-center rounded-full border-2 border-white/35 text-sm font-bold text-white ${colorClass}`}
                 >
                   {index + 1}
                 </span>

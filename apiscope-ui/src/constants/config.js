@@ -18,6 +18,34 @@ export const LIMITS = {
   flowInactivityTimeoutMs: 30_000,
   /** Per-request timeout for metrics warm-up calls. */
   warmupRequestTimeoutMs: 5_000,
+  /** Warm-up calls in flight at once (never the whole list at once). */
+  warmupConcurrency: 5,
+  /** Metrics badge requests in flight at once (shared cache queue). */
+  metricsConcurrency: 6,
+  /** Give up on one metrics badge request after this long. */
+  metricsRequestTimeoutMs: 8_000,
+  /** Consecutive status failures before the backend reads unreachable. */
+  statusFailureThreshold: 3,
+  /** Give up loading the endpoint list after this long. */
+  endpointsRequestTimeoutMs: 15_000,
+  /** Chat stream: give up after this long with no token/activity. */
+  chatInactivityTimeoutMs: 120_000,
+  /** Give up starting a flow trace / loading a trace after this long. */
+  traceRequestTimeoutMs: 30_000,
+  /** Give up on a graph request after this long. */
+  graphRequestTimeoutMs: 30_000,
+  /** Give up listing LLM models after this long. */
+  modelsRequestTimeoutMs: 30_000,
+  /** API Testing send: the target endpoint may legitimately be slow. */
+  testingExecuteTimeoutMs: 90_000,
+  /** Mock-data generation waits on the LLM, so it gets longer. */
+  mockDataTimeoutMs: 120_000,
+  /** Reindex embeds everything; allow several minutes before giving up. */
+  reindexTimeoutMs: 300_000,
+  /** Try It calls the host endpoint directly; allow slow endpoints. */
+  tryItTimeoutMs: 60_000,
+  /** Endpoint sub-nodes drawn per expanded topology service. */
+  maxExpandedEndpointNodes: 60,
   /** Past chat turns (user + assistant pairs) sent as history. */
   chatHistoryTurns: 4,
   /** Per-message character cap when sending chat history. */

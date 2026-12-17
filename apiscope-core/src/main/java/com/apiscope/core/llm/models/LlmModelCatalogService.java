@@ -87,10 +87,13 @@ public class LlmModelCatalogService {
 
         String configuredChat = chatSide ? settings.chat().model() : null;
         String configuredEmbedding = embeddingSide ? settings.embedding().model() : null;
-        List<LlmModelInfo> marked = models.stream()
+        List<LlmModelInfo> marked = (models == null ? List.<LlmModelInfo>of() : models)
+                .stream()
+                .filter(model -> model != null && model.id() != null
+                        && !model.id().isBlank())
                 .map(model -> model.withConfigured(
-                        model.id().equals(configuredChat),
-                        model.id().equals(configuredEmbedding)))
+                        sameModel(model.id(), configuredChat),
+                        sameModel(model.id(), configuredEmbedding)))
                 .sorted(MODEL_ORDER)
                 .toList();
         return new LlmModelsResponse(provider, configuredChat, configuredEmbedding, marked);
@@ -115,7 +118,8 @@ public class LlmModelCatalogService {
 
     private LlmProviderDefinition definitionFor(String provider) {
         return definitions.stream()
-                .filter(definition -> provider.equals(definition.provider()))
+                .filter(definition -> definition != null
+                        && provider.equals(definition.provider()))
                 .findFirst()
                 .orElseThrow(() -> new ModelCatalogException(
                         ModelCatalogException.Kind.NOT_CONFIGURED,
@@ -125,7 +129,8 @@ public class LlmModelCatalogService {
 
     private LlmModelCatalog catalogFor(String provider) {
         return catalogs.stream()
-                .filter(catalog -> provider.equals(catalog.provider()))
+                .filter(catalog -> catalog != null
+                        && provider.equals(catalog.provider()))
                 .findFirst()
                 .orElseThrow(() -> new ModelCatalogException(
                         ModelCatalogException.Kind.NOT_CONFIGURED,
@@ -143,11 +148,42 @@ public class LlmModelCatalogService {
             return settings.embedding().apiKey();
         }
         String fromEnv = env.apply(definition.apiKeyEnvVar());
-        return fromEnv == null || fromEnv.isBlank() ? null : fromEnv.trim();
+        if (fromEnv != null && !fromEnv.isBlank()) return fromEnv.trim();
+        // Honour apiscope.llm.api-key even for a provider that is not the
+        // selected one, as the not-configured message promises.
+        String fromProperties = properties.llm() == null
+                ? null : properties.llm().apiKey();
+        return fromProperties == null || fromProperties.isBlank()
+                ? null : fromProperties.trim();
+    }
+
+    /**
+     * Model-id equality across provider spellings: Gemini's {@code models/}
+     * resource prefix and Ollama's implicit {@code :latest} tag are
+     * ignored on both sides, so configuring {@code llama3.2} still marks
+     * the listed {@code llama3.2:latest} (and vice versa).
+     */
+    static boolean sameModel(String first, String second) {
+        if (first == null || second == null) return false;
+        return normaliseModel(first).equals(normaliseModel(second));
+    }
+
+    private static String normaliseModel(String model) {
+        String normalised = model.trim().toLowerCase(Locale.ROOT);
+        if (normalised.startsWith("models/")) {
+            normalised = normalised.substring("models/".length());
+        }
+        if (normalised.endsWith(":latest")) {
+            normalised = normalised.substring(
+                    0, normalised.length() - ":latest".length());
+        }
+        return normalised;
     }
 
     private String knownProviders() {
         List<String> names = definitions.stream()
+                .filter(definition -> definition != null
+                        && definition.provider() != null)
                 .map(LlmProviderDefinition::provider).toList();
         return names.isEmpty() ? "a provider from the APIScope starter"
                 : String.join(", ", names);

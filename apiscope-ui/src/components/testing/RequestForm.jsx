@@ -20,6 +20,7 @@ export default function RequestForm({
   endpoint, pathParams, setPathParam, queryParams, setQueryParam,
   cookieParams, setCookieParam,
   headerRows, updateHeaderRow, addHeaderRow, removeHeaderRow, body, setBody,
+  disabled = false,
 }) {
   const uid = useId()
   const needsBody = BODY_METHODS.has(endpoint.httpMethod)
@@ -42,7 +43,8 @@ export default function RequestForm({
   )
 
   return (
-    <div className="flex flex-col gap-5">
+    <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-5 border-0 p-0 m-0">
+      <legend className="sr-only">Test request inputs</legend>
       <div>
         <p className="flex flex-wrap items-center gap-2.5">
           <MethodBadge method={endpoint.httpMethod} size="lg" />
@@ -122,6 +124,8 @@ export default function RequestForm({
               </label>
               <input
                 id={`${uid}-header-value-${row.id}`}
+                type={isSecretName(row.name) ? 'password' : 'text'}
+                autoComplete="off"
                 value={row.value}
                 onChange={(event) => updateHeaderRow(row.id, { value: event.target.value })}
                 placeholder="value"
@@ -224,6 +228,6 @@ export default function RequestForm({
           )}
         </div>
       )}
-    </div>
+    </fieldset>
   )
 }

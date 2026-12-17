@@ -11,7 +11,25 @@ import org.springframework.http.HttpStatus;
  */
 final class DownstreamErrors {
 
+    /** Cap on downstream error detail echoed to our caller. */
+    private static final int MAX_DETAIL_CHARS = 500;
+
     private DownstreamErrors() {
+    }
+
+    /**
+     * Downstream error bodies are echoed only in capped form: an unbounded
+     * downstream body (HTML error page, stack trace) must not be reflected
+     * wholesale to our caller.
+     */
+    static String capDetail(String detail) {
+        if (detail == null) {
+            return null;
+        }
+        String trimmed = detail.trim();
+        return trimmed.length() <= MAX_DETAIL_CHARS
+                ? trimmed
+                : trimmed.substring(0, MAX_DETAIL_CHARS) + "... (truncated)";
     }
 
     /** Downstream answered: 4xx passes through, anything else is unavailable. */
@@ -23,7 +41,8 @@ final class DownstreamErrors {
                     status == null ? HttpStatus.BAD_REQUEST : status,
                     "Downstream billing service rejected the request ("
                             + statusCode + ") via " + technique
-                            + (detail == null || detail.isBlank() ? "" : ": " + detail));
+                            + (detail == null || detail.isBlank() ? ""
+                                    : ": " + capDetail(detail)));
         }
         return unavailable(technique,
                 "Downstream billing service returned " + statusCode, cause);

@@ -10,6 +10,7 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.OpenAiEmbeddingModel;
 import org.springframework.ai.openai.OpenAiEmbeddingOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.core.env.Environment;
 
 /**
  * Shared construction for providers reached through an OpenAI-compatible
@@ -26,9 +27,9 @@ final class OpenAiCompatibleModels {
 
     private OpenAiCompatibleModels() {}
 
-    static LlmPort chatLlmPort(LlmSettings.Side side) {
+    static LlmPort chatLlmPort(LlmSettings.Side side, Environment environment) {
         OpenAiChatModel chatModel = OpenAiChatModel.builder()
-                .openAiApi(openAiApi(side))
+                .openAiApi(openAiApi(side, environment))
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(side.model())
                         .build())
@@ -36,9 +37,10 @@ final class OpenAiCompatibleModels {
         return new LlmAdapter(chatModel);
     }
 
-    static ApiscopeEmbeddingModel embeddingModel(LlmSettings.Side side) {
+    static ApiscopeEmbeddingModel embeddingModel(LlmSettings.Side side,
+                                                 Environment environment) {
         OpenAiEmbeddingModel embeddingModel = new OpenAiEmbeddingModel(
-                openAiApi(side),
+                openAiApi(side, environment),
                 MetadataMode.EMBED,
                 OpenAiEmbeddingOptions.builder()
                         .model(side.model())
@@ -56,16 +58,21 @@ final class OpenAiCompatibleModels {
      * {@code /v1/...} defaults. Without this, Groq/Gemini URLs would
      * double the version segment and every call would 404.
      */
-    static OpenAiApi openAiApi(LlmSettings.Side side) {
+    static OpenAiApi openAiApi(LlmSettings.Side side, Environment environment) {
         String baseUrl = side.baseUrl().replaceAll("/+$", "");
         boolean versioned = baseUrl.endsWith("/v1")
                 || baseUrl.endsWith("/openai")
                 || baseUrl.contains("/v1beta/openai");
-        return OpenAiApi.builder()
+        OpenAiApi.Builder builder = OpenAiApi.builder()
                 .baseUrl(baseUrl)
                 .apiKey(side.apiKey())
                 .completionsPath(versioned ? "/chat/completions" : "/v1/chat/completions")
                 .embeddingsPath(versioned ? "/embeddings" : "/v1/embeddings")
-                .build();
+                .restClientBuilder(LlmHttpClients.restClientBuilder(environment));
+        if (LlmHttpClients.webClientPresent()) {
+            builder.webClientBuilder(
+                    LlmHttpClients.webClientBuilder(environment));
+        }
+        return builder.build();
     }
 }

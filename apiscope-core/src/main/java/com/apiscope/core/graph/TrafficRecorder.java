@@ -1,8 +1,7 @@
 package com.apiscope.core.graph;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
+import java.util.LinkedList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -64,7 +63,7 @@ public class TrafficRecorder {
     private static final class Series {
         final String method;
         final String path;
-        final Deque<Bucket> buckets = new ArrayDeque<>();
+        final LinkedList<Bucket> buckets = new LinkedList<>();
 
         Series(String method, String path) {
             this.method = method;
@@ -87,6 +86,9 @@ public class TrafficRecorder {
             synchronized (lock) {
                 Series series = seriesByKey.get(key);
                 if (series == null) {
+                    // Idle series expire after the retention window, so the
+                    // cap is not held forever by the first endpoints seen.
+                    expireIdleSeries(bucketStart);
                     if (seriesByKey.size() >= maxEndpoints) {
                         truncated = true;
                         return;
@@ -123,13 +125,37 @@ public class TrafficRecorder {
             return bucket;
         }
         // Same bucket, or an out-of-order/clock-skewed timestamp: find the
-        // existing bucket if it is still retained, else ignore the sample.
-        for (var iterator = series.buckets.descendingIterator(); iterator.hasNext(); ) {
-            Bucket bucket = iterator.next();
+        // existing bucket, insert a missing one in time order when it is
+        // still inside the retention window, else ignore the sample.
+        long oldestKept = last.startEpochMs - (long) (retentionBuckets - 1) * bucketMs;
+        if (bucketStart < oldestKept) return null;
+        int index = series.buckets.size();
+        while (index > 0) {
+            Bucket bucket = series.buckets.get(index - 1);
             if (bucket.startEpochMs == bucketStart) return bucket;
             if (bucket.startEpochMs < bucketStart) break;
+            index--;
         }
-        return null;
+        Bucket inserted = new Bucket(bucketStart);
+        series.buckets.add(index, inserted);
+        while (series.buckets.size() > retentionBuckets) {
+            series.buckets.pollFirst();
+        }
+        return series.buckets.contains(inserted) ? inserted : null;
+    }
+
+    /**
+     * Drops series whose newest bucket is older than the retention
+     * window relative to {@code referenceBucketStart}. Caller holds lock.
+     */
+    private void expireIdleSeries(long referenceBucketStart) {
+        long oldestKept = referenceBucketStart
+                - (long) (retentionBuckets - 1) * bucketMs;
+        seriesByKey.values().removeIf(series -> {
+            Bucket last = series.buckets.peekLast();
+            return last == null || last.startEpochMs < oldestKept;
+        });
+        if (seriesByKey.size() < maxEndpoints) truncated = false;
     }
 
     /** Reservoir sampling so p95 stays representative past the cap. */
@@ -156,13 +182,26 @@ public class TrafficRecorder {
                 Math.floorDiv(nowMs - windowMs, bucketMs) * bucketMs;
         List<TrafficResponse.Endpoint> endpoints = new ArrayList<>();
         boolean wasTruncated;
+        List<SeriesCopy> copies = new ArrayList<>();
         synchronized (lock) {
+            expireIdleSeries(Math.floorDiv(nowMs, bucketMs) * bucketMs);
             wasTruncated = truncated;
+            // Copy under the lock; summarise (including the p95 sort)
+            // outside it so recording is never blocked by a snapshot.
             for (Series series : seriesByKey.values()) {
-                TrafficResponse.Endpoint endpoint =
-                        summarise(series, cutoffBucketStart);
-                if (endpoint != null) endpoints.add(endpoint);
+                List<BucketCopy> buckets = new ArrayList<>(series.buckets.size());
+                for (Bucket bucket : series.buckets) {
+                    buckets.add(new BucketCopy(bucket.startEpochMs,
+                            bucket.requests, bucket.errors, bucket.sumMs,
+                            List.copyOf(bucket.samples)));
+                }
+                copies.add(new SeriesCopy(series.method, series.path, buckets));
             }
+        }
+        for (SeriesCopy series : copies) {
+            TrafficResponse.Endpoint endpoint =
+                    summarise(series, cutoffBucketStart);
+            if (endpoint != null) endpoints.add(endpoint);
         }
         endpoints.sort((a, b) -> {
             int byTotal = Long.compare(b.totalRequests(), a.totalRequests());
@@ -173,26 +212,32 @@ public class TrafficRecorder {
         return new Snapshot(List.copyOf(endpoints), wasTruncated);
     }
 
-    private TrafficResponse.Endpoint summarise(Series series, long cutoffBucketStart) {
+    private record BucketCopy(long startEpochMs, long requests, long errors,
+                              long sumMs, List<Long> samples) {}
+
+    private record SeriesCopy(String method, String path,
+                              List<BucketCopy> buckets) {}
+
+    private TrafficResponse.Endpoint summarise(SeriesCopy series, long cutoffBucketStart) {
         long total = 0;
         long errors = 0;
         long sumMs = 0;
         List<Long> samples = new ArrayList<>();
         List<TrafficResponse.Bucket> buckets = new ArrayList<>();
-        for (Bucket bucket : series.buckets) {
-            if (bucket.startEpochMs < cutoffBucketStart) continue;
-            total += bucket.requests;
-            errors += bucket.errors;
-            sumMs += bucket.sumMs;
-            samples.addAll(bucket.samples);
+        for (BucketCopy bucket : series.buckets()) {
+            if (bucket.startEpochMs() < cutoffBucketStart) continue;
+            total += bucket.requests();
+            errors += bucket.errors();
+            sumMs += bucket.sumMs();
+            samples.addAll(bucket.samples());
             buckets.add(new TrafficResponse.Bucket(
-                    bucket.startEpochMs, bucket.requests, bucket.errors,
-                    bucket.requests == 0 ? 0.0
-                            : round1((double) bucket.sumMs / bucket.requests)));
+                    bucket.startEpochMs(), bucket.requests(), bucket.errors(),
+                    bucket.requests() == 0 ? 0.0
+                            : round1((double) bucket.sumMs() / bucket.requests())));
         }
         if (total == 0) return null;
         return new TrafficResponse.Endpoint(
-                series.method, series.path, total, errors,
+                series.method(), series.path(), total, errors,
                 round4((double) errors / total),
                 round1((double) sumMs / total),
                 round1(p95(samples)),

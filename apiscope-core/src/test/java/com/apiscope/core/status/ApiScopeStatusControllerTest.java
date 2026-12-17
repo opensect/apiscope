@@ -150,4 +150,15 @@ class ApiScopeStatusControllerTest extends ApiScopeStatusTestSupport {
         assertThat(body.adminTokenRequired()).isFalse();
     }
 
+
+    @Test
+    void status_survivesBrokenProviderInfoBean() {
+        providerInfoThrows = true;
+
+        var response = body(ingest(false, true, 3, null, INDEXED_AT, false),
+                true, true, null, 3);
+
+        assertThat(response.llm().provider()).isEqualTo("host");
+    }
+
 }

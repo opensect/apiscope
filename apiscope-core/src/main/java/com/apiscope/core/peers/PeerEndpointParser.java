@@ -35,7 +35,6 @@ final class PeerEndpointParser {
     private static final int MAX_NAME_LENGTH = 200;
     private static final int MAX_TYPE_LENGTH = 500;
     private static final int MAX_DESCRIPTION_LENGTH = 2000;
-    private static final int MAX_SERVICE_LENGTH = 100;
     private static final Set<String> METHODS = Set.of(
             "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
             "TRACE", "ANY");
@@ -80,7 +79,10 @@ final class PeerEndpointParser {
         method = method.trim().toUpperCase(Locale.ROOT);
         if (!METHODS.contains(method) || !isValidPath(path)) return null;
         AtomicInteger fieldBudget = new AtomicInteger(MAX_FIELDS_PER_ENDPOINT);
-        String serviceName = text(node, "serviceName", MAX_SERVICE_LENGTH);
+        // Service identity is never taken from the payload: a peer could
+        // otherwise impersonate this service (or another peer) and have
+        // its endpoints merged into / deduplicated against theirs. The
+        // operator-configured label (or peer-N) is the identity.
         return new ApiEndpointMetadata(
                 path,
                 method,
@@ -96,8 +98,7 @@ final class PeerEndpointParser {
                 text(node, "responseType", MAX_TYPE_LENGTH),
                 node.path("deprecated").asBoolean(false),
                 node.path("authRequired").asBoolean(false),
-                serviceName == null || serviceName.isBlank()
-                        ? peer.fallbackServiceName() : serviceName.trim(),
+                peer.fallbackServiceName(),
                 stringList(node, "consumes"),
                 stringList(node, "produces"),
                 params(node.path("headerParams")),

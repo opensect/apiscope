@@ -54,4 +54,31 @@ class ClientIpResolverTest {
         assertThat(resolver.resolve(request("", null))).isEmpty();
         assertThat(resolver.isLoopbackClient(null)).isFalse();
     }
+
+    @Test
+    void allTrustedChainFailsClosed() {
+        ClientIpResolver resolver =
+                new ClientIpResolver(List.of("127.0.0.1", "10.0.0.1"));
+
+        // Every hop is a trusted proxy: the real client is absent, so the
+        // leftmost proxy must not be mistaken for a loopback client.
+        assertThat(resolver.resolve(request("10.0.0.1", "127.0.0.1"))).isEmpty();
+        assertThat(resolver.isLoopbackClient(request("10.0.0.1", "127.0.0.1")))
+                .isFalse();
+    }
+
+    @Test
+    void addressFormsNormalisedForTrustedComparison() {
+        ClientIpResolver resolver = new ClientIpResolver(List.of("10.0.0.1", "::1"));
+
+        assertThat(resolver.resolve(
+                request("::ffff:10.0.0.1", "203.0.113.10"))).contains("203.0.113.10");
+        assertThat(resolver.resolve(
+                request("10.0.0.1", "203.0.113.10:1234"))).contains("203.0.113.10");
+        assertThat(resolver.isLoopbackClient(request("::ffff:127.0.0.1", null)))
+                .isTrue();
+        assertThat(resolver.isLoopbackClient(
+                request("0:0:0:0:0:0:0:1", null))).isTrue();
+    }
+
 }

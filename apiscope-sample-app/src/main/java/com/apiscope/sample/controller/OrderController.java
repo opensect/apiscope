@@ -1,7 +1,13 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
+import com.apiscope.sample.entity.Payment;
 import com.apiscope.sample.entity.SalesOrder;
+import com.apiscope.sample.repository.dao.PaymentRecordDao;
+import com.apiscope.sample.repository.dao.ProductCatalogDao;
 import com.apiscope.sample.repository.dao.SalesOrderDao;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -20,17 +26,24 @@ import java.util.stream.Collectors;
 public class OrderController {
 
     private final SalesOrderDao salesOrderDao;
+    private final ProductCatalogDao productCatalogDao;
+    private final PaymentRecordDao paymentRecordDao;
 
-    public OrderController(SalesOrderDao salesOrderDao) {
+    public OrderController(SalesOrderDao salesOrderDao,
+                           ProductCatalogDao productCatalogDao,
+                           PaymentRecordDao paymentRecordDao) {
         this.salesOrderDao = salesOrderDao;
+        this.productCatalogDao = productCatalogDao;
+        this.paymentRecordDao = paymentRecordDao;
     }
 
     @PostMapping
-    public ResponseEntity<Map<String, Object>> createOrder(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createOrder(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "orderId",           UUID.randomUUID().toString(),
                 "status",            "PENDING",
-                "estimatedDelivery", "2026-05-15"
+                "estimatedDelivery", java.time.LocalDate.now().plusDays(3).toString()
         ));
     }
 
@@ -75,15 +88,18 @@ public class OrderController {
      * cancel on an already-cancelled order is idempotent (200,
      * refundInitiated=false); SHIPPED/DELIVERED orders return 409.
      */
+    @Transactional
     @PostMapping("/{orderId}/cancel")
     public ResponseEntity<Map<String, Object>> cancelOrder(
             @PathVariable String orderId,
             @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         java.util.Optional<SalesOrder> existing = salesOrderDao.findByOrderRef(orderId);
         if (existing.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
-        String status = existing.get().getStatus();
+        SalesOrder order = existing.get();
+        String status = order.getStatus();
         if ("CANCELLED".equals(status)) {
             return ResponseEntity.ok(cancelBody(orderId, "CANCELLED", false));
         }
@@ -100,7 +116,41 @@ public class OrderController {
             }
             return cancelConflict(orderId, current);
         }
-        return ResponseEntity.ok(cancelBody(orderId, "CANCELLED", true));
+        // Cancelling must undo what checkout did: put the reserved stock
+        // back and mark the payment refunded. refundInitiated is true
+        // only when a payment actually existed to refund — it used to be
+        // a bare claim with no refund or restock behind it.
+        int restocked = restock(order);
+        boolean refundInitiated = refundPayments(orderId);
+        Map<String, Object> body = cancelBody(orderId, "CANCELLED", refundInitiated);
+        body.put("restockedQuantity", restocked);
+        body.put("refundStatus", refundInitiated ? "REFUNDED" : "NO_PAYMENT_FOUND");
+        return ResponseEntity.ok(body);
+    }
+
+    private int restock(SalesOrder order) {
+        if (order.getProductId() == null || order.getQuantity() == null
+                || order.getQuantity() <= 0) {
+            return 0;
+        }
+        return productCatalogDao.findById(order.getProductId())
+                .map(product -> productCatalogDao.adjustStockBySku(
+                        product.getSku(), order.getQuantity()) == 1
+                        ? order.getQuantity() : 0)
+                .orElse(0);
+    }
+
+    private boolean refundPayments(String orderId) {
+        boolean refunded = false;
+        for (Payment payment : paymentRecordDao.findByOrderRef(orderId)) {
+            if ("AUTHORISED".equals(payment.getStatus())
+                    || "CAPTURED".equals(payment.getStatus())) {
+                payment.setStatus("REFUNDED");
+                paymentRecordDao.save(payment);
+                refunded = true;
+            }
+        }
+        return refunded;
     }
 
     private Map<String, Object> cancelBody(String orderId, String status, boolean refundInitiated) {
@@ -126,14 +176,16 @@ public class OrderController {
     @PutMapping("/{orderId}/shipping-address")
     public ResponseEntity<Map<String, Object>> updateShippingAddress(
             @PathVariable String orderId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("orderId", orderId, "addressUpdated", true));
     }
 
     @PostMapping("/{orderId}/return")
     public ResponseEntity<Map<String, Object>> initiateReturn(
             @PathVariable String orderId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "returnId",    UUID.randomUUID().toString(),
                 "orderId",     orderId,
@@ -158,7 +210,8 @@ public class OrderController {
     @PostMapping("/{orderId}/apply-coupon")
     public ResponseEntity<Map<String, Object>> applyCoupon(
             @PathVariable String orderId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("orderId", orderId, "discount", 10.00, "newTotal", 49.98));
     }
 
@@ -167,7 +220,7 @@ public class OrderController {
         return ResponseEntity.ok(Map.of(
                 "orderId",      orderId,
                 "invoiceUrl",   "https://invoices.example.com/INV-" + orderId + ".pdf",
-                "generatedAt",  "2026-04-29T12:00:00Z"
+                "generatedAt",  java.time.Instant.now().toString()
         ));
     }
 

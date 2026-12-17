@@ -6,7 +6,7 @@ import { providerLabel } from '../constants/providers'
  * and the plain-English mock outcome notice. No state lives here.
  */
 
-export const asText = (value) =>
+const asText = (value) =>
   value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value)
 
 /** Placeholder value for one request-body field type. */

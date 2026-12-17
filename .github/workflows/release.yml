@@ -23,6 +23,18 @@ jobs:
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
 
+      # The GitHub release tag must match the POM version, otherwise the
+      # wrong version gets signed and uploaded under a misleading tag.
+      - name: Verify tag matches POM version
+        run: |
+          POM_VERSION=$(mvn -q -DforceStdout help:evaluate -Dexpression=project.version)
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          echo "POM version: $POM_VERSION, release tag: $GITHUB_REF_NAME"
+          if [ "$POM_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Release tag $GITHUB_REF_NAME does not match POM version $POM_VERSION. Bump the POM (mvn versions:set) or fix the tag."
+            exit 1
+          fi
+
       - name: Configure Maven settings
         uses: s4u/maven-settings-action@v3.0.0
         with:
@@ -33,7 +45,18 @@ jobs:
               "password": "${{ secrets.MAVEN_CENTRAL_TOKEN }}"
             }]
 
-      - name: Deploy to Maven Central
+      # Only the parent POM and the starter are deployed: apiscope-core and
+      # apiscope-flow are shaded into the starter JAR (their classes ship
+      # inside it and the dependency-reduced POM drops them as
+      # dependencies), and the sample app is never published. Those modules
+      # skip deploy/signing in their own POMs; the parent must publish
+      # because the starter POM inherits from it.
+      #
+      # autoPublish=false (parent POM): this step only UPLOADS a deployment
+      # bundle. A human must then review and publish it in the Maven
+      # Central Portal (https://central.sonatype.com/publishing) before
+      # anything becomes available to users.
+      - name: Deploy to Maven Central (upload only, publish manually in Portal)
         env:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
         run: mvn clean deploy -P release -B --no-transfer-progress

@@ -1,5 +1,5 @@
+import { apiClient } from './client'
 import { STATUS_URL } from '../constants/apiUrls'
-import { extractServerMessage } from '../utils/errors'
 
 const INDEX_STATES = new Set(['ready', 'indexing', 'failed', 'empty', 'unavailable'])
 const PROVIDERS = new Set(['ollama', 'openai', 'groq', 'gemini', 'host'])
@@ -114,41 +114,19 @@ function normalizeStatus(raw) {
 
 /**
  * Fetches GET /apiscope/api/status.
- * Throws an Error with .status (HTTP failures) or .kind === 'network'.
+ * Throws an Error with .status (HTTP failures) or .kind 'network'.
+ * The caller (StatusProvider) owns the timeout/abort signal.
  *
  * @param {AbortSignal} [signal]
  */
 export async function fetchStatus(signal) {
-  let response
-  try {
-    response = await fetch(STATUS_URL, { signal, headers: { Accept: 'application/json' } })
-  } catch (err) {
-    if (err?.name === 'AbortError') throw err
-    const error = new Error('The status check could not reach the backend.')
-    error.kind = 'network'
-    error.cause = err
-    throw error
-  }
-
-  const text = await response.text()
-  let data = null
-  if (text) {
-    try {
-      data = JSON.parse(text)
-    } catch {
-      data = text
-    }
-  }
-
-  if (!response.ok) {
-    const error = new Error(extractServerMessage(data) ?? `HTTP ${response.status}`)
-    error.status = response.status
-    error.data = data
-    throw error
-  }
+  const { data, status } = await apiClient(STATUS_URL, {
+    signal,
+    headers: { Accept: 'application/json' },
+  })
   if (!data || typeof data !== 'object') {
     const error = new Error('The status endpoint returned an unexpected response.')
-    error.status = response.status
+    error.status = status
     error.data = data
     throw error
   }

@@ -21,6 +21,9 @@ public interface SalesOrderDao extends JpaRepository<SalesOrder, Long> {
     /** All orders placed by a specific customer. */
     List<SalesOrder> findByCustomerId(Long customerId);
 
+    /** Orders placed by any of these customers (cohort retention). */
+    List<SalesOrder> findByCustomerIdIn(java.util.Collection<Long> customerIds);
+
     /** Orders filtered by lifecycle status (CONFIRMED / SHIPPED / DELIVERED / CANCELLED). */
     List<SalesOrder> findByStatus(String status);
 

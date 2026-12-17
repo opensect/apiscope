@@ -1,5 +1,6 @@
 package com.apiscope.core.config;
 
+import com.apiscope.core.security.RequestPaths;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -37,7 +38,9 @@ public class ApiScopeSecurityHeadersFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain)
             throws ServletException, IOException {
-        String path = pathWithinApp(request);
+        // Decoded lookup path (same path Spring routes on): an encoded
+        // or semicolon-suffixed variant must not evade the headers.
+        String path = RequestPaths.pathWithinApp(request);
         if (isApiScopePath(path)) {
             setIfAbsent(response, "Content-Security-Policy", CONTENT_SECURITY_POLICY);
             setIfAbsent(response, "X-Content-Type-Options", "nosniff");
@@ -57,16 +60,6 @@ public class ApiScopeSecurityHeadersFilter extends OncePerRequestFilter {
     private boolean isApiScopePath(String path) {
         return path.equals("/apiscope") || path.startsWith("/apiscope/")
                 || path.equals("/agentic-docs") || path.startsWith("/agentic-docs/");
-    }
-
-    private String pathWithinApp(HttpServletRequest request) {
-        String uri = request.getRequestURI();
-        String contextPath = request.getContextPath();
-        if (uri == null) return "";
-        if (contextPath != null && !contextPath.isEmpty() && uri.startsWith(contextPath)) {
-            return uri.substring(contextPath.length());
-        }
-        return uri;
     }
 
     private void setIfAbsent(HttpServletResponse response, String name, String value) {

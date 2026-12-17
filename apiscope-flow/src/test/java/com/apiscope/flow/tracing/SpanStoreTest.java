@@ -54,6 +54,16 @@ class SpanStoreTest {
     }
 
     @Test
+    void nullTraceOrSpanIdRejectedOnAdd() {
+        SpanStore store = new SpanStore(1000);
+        store.add(span(null, "0000000000000001", 10));
+        store.add(span(TraceParent.newTraceId(), null, 10));
+        store.add(null);
+        assertThat(store.size()).isZero();
+        assertThat(store.byTraceId(null)).isEmpty();
+    }
+
+    @Test
     void samplingRatioIsDeterministic() {
         TracingProperties half = new TracingProperties(
                 true, null, java.util.List.of(), null, 0.5, 1000, 2);

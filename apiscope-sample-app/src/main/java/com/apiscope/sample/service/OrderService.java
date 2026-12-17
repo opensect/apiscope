@@ -142,7 +142,8 @@ public class OrderService {
         String paymentMethodId = (String) validated.get("paymentMethodId");
         int    quantity        = (int)    validated.get("quantity");
         double total           = (double) validated.get("total");
-        String orderId         = "ORD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        String orderId         = "ORD-" + UUID.randomUUID().toString()
+                .replace("-", "").substring(0, 12).toUpperCase();
 
         // Step 2 — check &amp; reserve inventory
         inventoryService.checkAvailability(productId, quantity);

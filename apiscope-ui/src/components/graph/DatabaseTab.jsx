@@ -17,13 +17,13 @@ const LEGEND = [{ label: 'Table', color: kindColor('table'), shape: 'rect' }]
  * table shows its columns, relations and linked endpoints. When the
  * backend has no schema to show, the reason it gave is displayed.
  */
-export default function DatabaseTab({ onOpenEndpoint }) {
+export default function DatabaseTab({ active = true, onOpenEndpoint }) {
   const { data, loading, refreshing, error, reload } = useGraphResource(
     (signal) => fetchDatabase(signal),
     'database',
-    { keepPrevious: true },
+    { keepPrevious: true, active },
   )
-  const now = useNow()
+  const now = useNow(5000, active)
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState(null)
   const [focusRequest, setFocusRequest] = useState(null)
@@ -82,6 +82,13 @@ export default function DatabaseTab({ onOpenEndpoint }) {
   }, [tables, tableByKey])
 
   const selected = selectedId ? tables.find((table) => table.id === selectedId) : null
+  const missingRelationCount = tables.reduce(
+    (count, table) =>
+      count +
+      table.relations.filter((relation) => !tableByKey.has(relation.targetTable))
+        .length,
+    0,
+  )
 
   const jumpToTable = (targetTable) => {
     const table = tableByKey.get(targetTable)
@@ -121,6 +128,15 @@ export default function DatabaseTab({ onOpenEndpoint }) {
         <GraphErrorNotice error={error} what="refresh the database schema" onRetry={reload} />
       )}
       {data && <GraphWarnings warnings={data.warnings} truncated={data.truncated} />}
+      {missingRelationCount > 0 && (
+        <GraphWarnings
+          warnings={[
+            `${missingRelationCount} relation${missingRelationCount === 1 ? '' : 's'} point to tables ` +
+              'that are not in the shown schema, so no edge is drawn for ' +
+              'them. They are listed (disabled) in each table’s detail.',
+          ]}
+        />
+      )}
 
       {data && data.available === false && (
         <StatePanel icon={Database} title="No database schema available">
@@ -143,6 +159,7 @@ export default function DatabaseTab({ onOpenEndpoint }) {
       {data && data.available !== false && tables.length > 0 && (
         <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px]">
           <GraphCanvas
+            active={active}
             nodes={canvasNodes}
             edges={canvasEdges}
             selectedId={selectedId}
@@ -158,6 +175,7 @@ export default function DatabaseTab({ onOpenEndpoint }) {
             {selected ? (
               <TableDetail
                 table={selected}
+                knownTables={tableByKey}
                 onSelectTable={jumpToTable}
                 onOpenEndpoint={onOpenEndpoint}
                 onClose={() => setSelectedId(null)}

@@ -33,6 +33,21 @@ public class PaymentRepository {
      * @return validation result with masked card details
      */
     public Map<String, Object> validatePaymentMethod(String paymentMethodId) {
+        // The gateway is simulated, but not everything is valid: blank,
+        // whitespace-bearing or absurdly long ids are rejected the way a
+        // real gateway rejects a malformed stored-method reference.
+        if (paymentMethodId == null || paymentMethodId.isBlank()
+                || paymentMethodId.length() > 128
+                || paymentMethodId.chars().anyMatch(Character::isWhitespace)) {
+            return Map.of(
+                    "paymentMethodId", paymentMethodId == null ? "" : paymentMethodId,
+                    "valid",           false,
+                    "type",            "UNKNOWN",
+                    "maskedNumber",    "",
+                    "expiryMonth",     0,
+                    "expiryYear",      0
+            );
+        }
         simulateLatency(25);
         return Map.of(
                 "paymentMethodId", paymentMethodId,
@@ -57,7 +72,8 @@ public class PaymentRepository {
      */
     public Map<String, Object> createPaymentRecord(String orderId, double amount,
                                                    String paymentMethodId, String authCode) {
-        String paymentRef = "PAY-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        String paymentRef = "PAY-" + UUID.randomUUID().toString()
+                .replace("-", "").substring(0, 12).toUpperCase();
 
         Payment payment = new Payment();
         payment.setPaymentRef(paymentRef);

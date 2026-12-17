@@ -5,13 +5,22 @@ import { Check, Copy, XCircle } from 'lucide-react'
  * Copy-to-clipboard with visible feedback, including failure.
  * Falls back to a temporary textarea because navigator.clipboard is only
  * available in secure contexts — this UI is often served over plain HTTP
- * on a LAN address, where the Clipboard API does not exist.
+ * on a LAN address, where the Clipboard API does not exist. The textarea
+ * is always removed and focus restored, even when copying throws.
  */
 export default function CopyButton({ text, label = 'Copy', className = '' }) {
   const [state, setState] = useState('idle') // idle | copied | failed
   const timerRef = useRef(null)
+  const buttonRef = useRef(null)
+  const mountedRef = useRef(true)
 
-  useEffect(() => () => clearTimeout(timerRef.current), [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearTimeout(timerRef.current)
+    }
+  }, [])
 
   const copy = async () => {
     let ok = false
@@ -25,20 +34,28 @@ export default function CopyButton({ text, label = 'Copy', className = '' }) {
         textarea.style.position = 'fixed'
         textarea.style.opacity = '0'
         document.body.appendChild(textarea)
-        textarea.select()
-        ok = document.execCommand('copy')
-        document.body.removeChild(textarea)
+        try {
+          textarea.select()
+          ok = document.execCommand('copy')
+        } finally {
+          textarea.remove()
+          buttonRef.current?.focus()
+        }
       }
     } catch {
       ok = false
     }
+    if (!mountedRef.current) return
     setState(ok ? 'copied' : 'failed')
     clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => setState('idle'), 2000)
+    timerRef.current = setTimeout(() => {
+      if (mountedRef.current) setState('idle')
+    }, 2000)
   }
 
   return (
     <button
+      ref={buttonRef}
       type="button"
       onClick={copy}
       aria-label={state === 'failed' ? 'Copy failed — select the text and copy it manually' : label}

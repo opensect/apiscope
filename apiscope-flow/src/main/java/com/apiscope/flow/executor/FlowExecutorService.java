@@ -14,7 +14,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
 import java.io.InputStream;
@@ -51,12 +50,12 @@ import java.util.concurrent.Semaphore;
  * response body is streamed with a {@link #MAX_RESPONSE_BYTES} cap instead of
  * being loaded whole into memory.
  */
-@Service
 public class FlowExecutorService {
 
     private static final Logger log = LoggerFactory.getLogger(FlowExecutorService.class);
 
-    private static final Set<String> BODY_METHODS = Set.of("POST", "PUT", "PATCH");
+    private static final Set<String> BODY_METHODS =
+            Set.of("POST", "PUT", "PATCH", "DELETE");
 
     /** Maximum simultaneous traced executions; excess requests fail fast. */
     private static final int MAX_CONCURRENT_EXECUTIONS = 8;
@@ -96,23 +95,15 @@ public class FlowExecutorService {
               .start(() -> execute(traceId, request, targetUri));
     }
 
-    /**
-     * Starts execution on a virtual thread, building (and validating) the
-     * target URI asynchronously. Prefer
-     * {@link #executeAsync(String, FlowRequest, URI)} so validation failures
-     * surface synchronously to the caller.
-     */
-    public void executeAsync(String traceId, FlowRequest request) {
-        Thread.ofVirtual()
-              .name("flow-tracer-" + traceId)
-              .start(() -> execute(traceId, request, null));
-    }
-
     // ── Private ───────────────────────────────────────────────────────────────
 
     private void execute(String traceId, FlowRequest request, URI prebuiltUri) {
         long start = System.currentTimeMillis();
         boolean permitAcquired = false;
+        TracingService tracing = null;
+        TraceContext clientContext = null;
+        String methodForSpan = null;
+        URI targetForSpan = null;
 
         try {
             if (!executionPermits.tryAcquire()) {
@@ -127,18 +118,20 @@ public class FlowExecutorService {
                 throw new IllegalArgumentException("httpMethod is required");
             }
             String method = request.httpMethod().trim().toUpperCase(Locale.ROOT);
+            validateBodyAndAuth(method, request);
             URI targetUri = prebuiltUri != null ? prebuiltUri : urlBuilder.build(request);
-            log.debug("Flow [{}] → {} {}", traceId, method, targetUri);
+            // Path only: the full URI's query can carry secrets.
+            log.debug("Flow [{}] → {} {}", traceId, method, targetUri.getPath());
 
             // Propagate W3C trace context so downstream services join
             // this trace; the client span is recorded after the call.
-            TracingService tracing = tracingServiceProvider.getIfAvailable();
-            TraceContext clientContext = null;
+            tracing = tracingServiceProvider.getIfAvailable();
+            methodForSpan = method;
+            targetForSpan = targetUri;
             RestClient.RequestBodySpec spec = restClient
                     .method(HttpMethod.valueOf(method))
                     .uri(targetUri)
-                    .header(FlowAspect.TRACE_HEADER, traceId)
-                    .header("Content-Type", "application/json");
+                    .header(FlowAspect.TRACE_HEADER, traceId);
             if (tracing != null && TraceParent.isValidTraceId(traceId)) {
                 clientContext = new TraceContext(traceId, TraceParent.newSpanId(), null,
                         tracing.isSampled(traceId), null);
@@ -149,10 +142,12 @@ public class FlowExecutorService {
                 spec = spec.header("Authorization", request.authorizationHeader());
             }
 
-            if (BODY_METHODS.contains(method)) {
-                String rawBody = (request.body() != null && !request.body().isBlank())
-                        ? request.body() : "{}";
-                spec = spec.body(rawBody);
+            // Body semantics match API Testing: a body is sent exactly
+            // as supplied (DELETE included); an empty body sends no
+            // body and no Content-Type instead of inventing "{}".
+            if (request.body() != null && !request.body().isEmpty()) {
+                spec = spec.header("Content-Type", "application/json")
+                        .body(request.body());
             }
 
             // exchange() (unlike retrieve()) never throws for 4xx/5xx and lets
@@ -193,6 +188,18 @@ public class FlowExecutorService {
             // a terminal SSE event and cleanup, or the client hangs and the
             // registry/step-counter entries leak.
             log.warn("Flow [{}] executor error: {}", traceId, ex.toString());
+            // Transport failures still get a client span (error status),
+            // like the RestTemplate/WebClient interceptors record.
+            if (tracing != null && clientContext != null) {
+                try {
+                    tracing.recordClientSpan(clientContext, methodForSpan,
+                            TargetAuthority.of(targetForSpan), 0,
+                            ex.getClass().getSimpleName(), start,
+                            System.currentTimeMillis());
+                } catch (Throwable ignored) {
+                    // Span recording must not mask the real error.
+                }
+            }
             pushErrorQuietly(traceId, errorMessageOf(ex));
             if (ex instanceof VirtualMachineError fatal) {
                 throw fatal;
@@ -208,6 +215,37 @@ public class FlowExecutorService {
             // failed traces cannot leak entries. Idempotent after the success
             // path already read-and-cleared it.
             clearStepCountQuietly(traceId);
+        }
+    }
+
+    /**
+     * Reject inputs that would otherwise be silently dropped or smuggled:
+     * a body on a method that cannot carry one here (GET/HEAD/OPTIONS —
+     * the JDK client would silently turn GET-with-body into POST), and
+     * an Authorization value with line breaks/control chars or absurd
+     * length (header injection).
+     */
+    public static void validateBodyAndAuth(String method, FlowRequest request) {
+        boolean hasBody = request.body() != null && !request.body().isEmpty();
+        if (hasBody && !BODY_METHODS.contains(method)) {
+            throw new IllegalArgumentException(method
+                    + " requests cannot carry a body in Flow Tracer; "
+                    + "remove the body or use POST/PUT/PATCH/DELETE.");
+        }
+        String auth = request.authorizationHeader();
+        if (auth != null && !auth.isBlank()) {
+            if (auth.length() > 8192) {
+                throw new IllegalArgumentException(
+                        "Authorization header is too long (max 8192 characters).");
+            }
+            for (int i = 0; i < auth.length(); i++) {
+                char c = auth.charAt(i);
+                if (c < 0x20 || c == 0x7F) {
+                    throw new IllegalArgumentException(
+                            "Authorization header must not contain line breaks "
+                                    + "or control characters.");
+                }
+            }
         }
     }
 

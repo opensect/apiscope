@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import com.apiscope.sample.entity.Product;
 import com.apiscope.sample.repository.dao.ProductCatalogDao;
 import org.springframework.http.ResponseEntity;
@@ -26,44 +28,63 @@ public class ProductController {
     }
 
     @PostMapping
-    public ResponseEntity<Map<String, Object>> createProduct(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createProduct(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         if (request == null) {
             return badRequest("request body is required");
         }
         // Explicit type/range checks: wrong JSON types, explicit nulls, and
-        // negative prices/stock are 400s, not ClassCastExceptions or corrupt rows.
+        // negative prices/stock are 400s, not ClassCastExceptions or corrupt
+        // rows. name and sku are required — an empty body used to create a
+        // nameless "New Product" with a random SKU and answer 201.
         String sku;
         String name;
         String category;
         String warehouseId;
         Double price;
+        Double salePrice;
         Integer stock;
         try {
-            sku         = optionalString(request, "sku");
-            name        = optionalString(request, "name");
-            category    = optionalString(request, "category");
-            warehouseId = optionalString(request, "warehouseId");
+            sku         = requiredString(request, "sku", 64);
+            name        = requiredString(request, "name", 200);
+            category    = optionalString(request, "category", 100);
+            warehouseId = optionalString(request, "warehouseId", 64);
             price       = optionalPrice(request, "price");
+            salePrice   = optionalPrice(request, "salePrice");
             stock       = optionalNonNegativeInt(request, "stockQuantity");
+            if (salePrice != null && salePrice > (price != null ? price : 0.0)) {
+                throw new IllegalArgumentException(
+                        "salePrice must not be greater than price");
+            }
         } catch (IllegalArgumentException e) {
             return badRequest(e.getMessage());
         }
+        if (productCatalogDao.existsBySku(sku)) {
+            Map<String, Object> body = new HashMap<>();
+            body.put("error", "A product with sku '" + sku + "' already exists");
+            body.put("sku", sku);
+            return ResponseEntity.status(409).body(body);
+        }
 
         Product p = new Product();
-        p.setSku(sku != null ? sku : "SKU-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase());
-        p.setName(name != null ? name : "New Product");
+        p.setSku(sku);
+        p.setName(name);
         p.setCategory(category != null ? category : "Uncategorised");
         p.setPrice(price != null ? price : 0.0);
+        p.setSalePrice(salePrice);
         p.setStockQuantity(stock != null ? stock : 0);
         p.setWarehouseId(warehouseId != null ? warehouseId : "WH-EAST-01");
         p.setReorderLevel(10);
         p.setStatus("DRAFT");
         productCatalogDao.save(p);
-        return ResponseEntity.status(201).body(Map.of(
-                "productId", p.getId(),
-                "sku",       p.getSku(),
-                "status",    "DRAFT"
-        ));
+        Map<String, Object> created = new HashMap<>();
+        created.put("productId", p.getId());
+        created.put("sku", p.getSku());
+        created.put("name", p.getName());
+        created.put("price", p.getPrice());
+        created.put("salePrice", p.getSalePrice());
+        created.put("status", "DRAFT");
+        return ResponseEntity.status(201).body(created);
     }
 
     @GetMapping("/{productId}")
@@ -76,7 +97,8 @@ public class ProductController {
     @PutMapping("/{productId}")
     public ResponseEntity<Map<String, Object>> updateProduct(
             @PathVariable Long productId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         if (request == null) {
             return badRequest("request body is required");
         }
@@ -84,11 +106,14 @@ public class ProductController {
         String category;
         Double price;
         try {
-            name     = optionalString(request, "name");
-            category = optionalString(request, "category");
+            name     = optionalString(request, "name", 200);
+            category = optionalString(request, "category", 100);
             price    = optionalPrice(request, "price");
         } catch (IllegalArgumentException e) {
             return badRequest(e.getMessage());
+        }
+        if (name == null && category == null && price == null) {
+            return badRequest("nothing to update: send name, category or price");
         }
         // One atomic UPDATE (null parameter = leave unchanged): concurrent
         // updates to different fields no longer overwrite each other.
@@ -121,13 +146,41 @@ public class ProductController {
             @RequestParam(required = false) String category,
             @RequestParam(required = false) Double minPrice,
             @RequestParam(required = false) Double maxPrice,
-            @RequestParam(defaultValue = "true") boolean inStock,
+            @RequestParam(required = false) Boolean inStock,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "relevance") String sortBy) {
 
-        if (page < 0 || size < 1) {
-            return badRequest("page must be >= 0 and size must be >= 1");
+        if (page < 0 || size < 1 || size > 100) {
+            return badRequest("page must be >= 0 and size must be between 1 and 100");
+        }
+        // sortBy is honoured, not ignored: unknown values are a 400 so a
+        // typo does not silently return relevance order.
+        java.util.Comparator<Product> comparator = switch (
+                sortBy == null ? "relevance" : sortBy.trim().toLowerCase()) {
+            case "relevance" -> null;
+            case "price-asc" -> java.util.Comparator.comparing(
+                    Product::getPrice,
+                    java.util.Comparator.nullsLast(Double::compareTo));
+            case "price-desc" -> java.util.Comparator.comparing(
+                    Product::getPrice,
+                    java.util.Comparator.nullsLast(
+                            java.util.Comparator.<Double>reverseOrder()));
+            case "name" -> java.util.Comparator.comparing(
+                    Product::getName,
+                    java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER));
+            case "newest" -> java.util.Comparator.comparing(
+                    Product::getId,
+                    java.util.Comparator.nullsLast(
+                            java.util.Comparator.<Long>reverseOrder()));
+            default -> null;
+        };
+        boolean knownSort = sortBy == null || java.util.Set.of(
+                "relevance", "price-asc", "price-desc", "name", "newest")
+                .contains(sortBy.trim().toLowerCase());
+        if (!knownSort) {
+            return badRequest("sortBy must be one of relevance, price-asc, "
+                    + "price-desc, name, newest");
         }
         List<Product> base = (category != null && !category.isBlank())
                 ? productCatalogDao.findByCategory(category)
@@ -141,8 +194,15 @@ public class ProductController {
                         || (p.getSku() != null && p.getSku().toLowerCase().contains(q.toLowerCase())))
                 .filter(p -> minPrice == null || (p.getPrice() != null && p.getPrice() >= minPrice))
                 .filter(p -> maxPrice == null || (p.getPrice() != null && p.getPrice() <= maxPrice))
-                .filter(p -> !inStock || (p.getStockQuantity() != null && p.getStockQuantity() > 0))
+                // inStock filters only when the caller actually sent it;
+                // absent means "all", not "in stock only".
+                .filter(p -> inStock == null
+                        || inStock == (p.getStockQuantity() != null
+                                && p.getStockQuantity() > 0))
                 .collect(Collectors.toList());
+        if (comparator != null) {
+            matching.sort(comparator);
+        }
         List<Map<String, Object>> results = matching.stream()
                 .skip((long) page * size)
                 .limit(size)
@@ -155,7 +215,8 @@ public class ProductController {
     @PatchMapping("/{productId}/stock")
     public ResponseEntity<Map<String, Object>> updateStock(
             @PathVariable Long productId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         if (request == null || !request.containsKey("stockQuantity")) {
             return badRequest("stockQuantity is required and must be a whole number >= 0");
         }
@@ -189,7 +250,8 @@ public class ProductController {
     @PostMapping("/{productId}/reviews")
     public ResponseEntity<Map<String, Object>> addReview(
             @PathVariable Long productId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "reviewId",  UUID.randomUUID().toString(),
                 "productId", productId,
@@ -215,7 +277,8 @@ public class ProductController {
     @PutMapping("/{productId}/pricing")
     public ResponseEntity<Map<String, Object>> updatePricing(
             @PathVariable Long productId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         if (request == null || !request.containsKey("price")) {
             return badRequest("price is required and must be a number >= 0");
         }
@@ -227,8 +290,12 @@ public class ProductController {
         } catch (IllegalArgumentException e) {
             return badRequest(e.getMessage());
         }
-        // Atomic UPDATE: no read-modify-write race with concurrent price changes.
-        int updated = productCatalogDao.updatePrice(productId, newPrice);
+        if (salePrice != null && salePrice > newPrice) {
+            return badRequest("salePrice must not be greater than price");
+        }
+        // Atomic UPDATE: no read-modify-write race with concurrent price
+        // changes. salePrice is persisted (it used to be echoed only).
+        int updated = productCatalogDao.updatePrice(productId, newPrice, salePrice);
         if (updated == 0) {
             return ResponseEntity.notFound().build();
         }
@@ -246,6 +313,11 @@ public class ProductController {
     // field is present but has the wrong type, is null, or is out of range.
 
     private String optionalString(Map<String, Object> request, String field) {
+        return optionalString(request, field, 255);
+    }
+
+    private String optionalString(Map<String, Object> request, String field,
+                                  int maxLength) {
         if (!request.containsKey(field)) {
             return null;
         }
@@ -253,7 +325,20 @@ public class ProductController {
         if (!(value instanceof String s) || s.isBlank()) {
             throw new IllegalArgumentException(field + " must be a non-blank string");
         }
-        return s;
+        if (s.trim().length() > maxLength) {
+            throw new IllegalArgumentException(
+                    field + " must be at most " + maxLength + " characters");
+        }
+        return s.trim();
+    }
+
+    private String requiredString(Map<String, Object> request, String field,
+                                  int maxLength) {
+        String value = optionalString(request, field, maxLength);
+        if (value == null) {
+            throw new IllegalArgumentException(field + " is required");
+        }
+        return value;
     }
 
     private Double optionalPrice(Map<String, Object> request, String field) {
@@ -293,6 +378,7 @@ public class ProductController {
         m.put("name",          p.getName());
         m.put("category",      p.getCategory());
         m.put("price",         p.getPrice());
+        m.put("salePrice",     p.getSalePrice());
         m.put("stockQuantity", p.getStockQuantity());
         m.put("warehouseId",   p.getWarehouseId());
         m.put("status",        p.getStatus());

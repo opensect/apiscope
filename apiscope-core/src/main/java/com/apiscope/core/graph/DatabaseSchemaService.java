@@ -49,7 +49,10 @@ public class DatabaseSchemaService {
                     + "Add Spring Data JPA (or another JPA provider) "
                     + "to enable this view.";
 
-    private final Supplier<Object> metamodelSupplier;
+    /** Metamodel plus an optional permanent warning (multiple factories). */
+    record MetamodelLookup(Object metamodel, String warning) {}
+
+    private final Supplier<MetamodelLookup> metamodelSupplier;
     private final BeanGraphService beanGraphService;
     private final ApiScopeProperties properties;
 
@@ -59,52 +62,69 @@ public class DatabaseSchemaService {
     public DatabaseSchemaService(ApplicationContext context,
                                  BeanGraphService beanGraphService,
                                  ApiScopeProperties properties) {
-        this(() -> findMetamodel(context), beanGraphService, properties);
+        this.metamodelSupplier = () -> findMetamodel(context);
+        this.beanGraphService = beanGraphService;
+        this.properties = properties;
     }
 
     /** Seam for tests: supply a (fake) metamodel, or null for "no JPA". */
     DatabaseSchemaService(Supplier<Object> metamodelSupplier,
                           BeanGraphService beanGraphService,
                           ApiScopeProperties properties) {
-        this.metamodelSupplier = metamodelSupplier;
+        this.metamodelSupplier = () -> new MetamodelLookup(
+                metamodelSupplier == null ? null : metamodelSupplier.get(), null);
         this.beanGraphService = beanGraphService;
         this.properties = properties;
     }
 
-    /** The database schema; computed once, then cached. Never throws. */
+    /**
+     * The database schema. Only a successful, complete result is cached;
+     * no-JPA, failures and failed endpoint linking are recomputed on the
+     * next request (a factory bean may appear, or the scan may finish).
+     * Never throws.
+     */
     public DatabaseSchemaResponse schema() {
         DatabaseSchemaResponse local = cached;
         if (local != null) return local;
         synchronized (this) {
-            if (cached == null) cached = compute();
-            return cached;
+            if (cached != null) return cached;
+            Computed computed = compute();
+            if (computed.cacheable()) cached = computed.response();
+            return computed.response();
         }
     }
 
-    private DatabaseSchemaResponse compute() {
+    private record Computed(DatabaseSchemaResponse response, boolean cacheable) {}
+
+    private Computed compute() {
         List<String> warnings = new ArrayList<>();
         try {
-            Object metamodel = metamodelSupplier.get();
+            MetamodelLookup lookup = metamodelSupplier.get();
+            Object metamodel = lookup == null ? null : lookup.metamodel();
+            if (lookup != null && lookup.warning() != null) {
+                warn(warnings, lookup.warning());
+            }
             if (metamodel == null) {
-                return new DatabaseSchemaResponse(false, NO_JPA_REASON,
-                        System.currentTimeMillis(), List.of(), false, warnings);
+                return new Computed(new DatabaseSchemaResponse(false, NO_JPA_REASON,
+                        System.currentTimeMillis(), List.of(), false, warnings),
+                        false);
             }
             JpaMetamodelExtractor.Result extracted = JpaMetamodelExtractor.extract(
                     metamodel, properties.graph().maxNodes(),
                     warning -> warn(warnings, warning));
-            List<DatabaseSchemaResponse.Table> tables =
-                    linkEndpoints(extracted.tables(), warnings);
-            return new DatabaseSchemaResponse(true, null,
-                    System.currentTimeMillis(), tables,
-                    extracted.truncated(), warnings);
+            LinkResult linked = linkEndpoints(extracted.tables(), warnings);
+            return new Computed(new DatabaseSchemaResponse(true, null,
+                    System.currentTimeMillis(), linked.tables(),
+                    extracted.truncated(), warnings), linked.complete());
         } catch (Throwable ex) {
             log.debug("[APIScope] Database schema failed", ex);
             warn(warnings, "The database schema could not be read ("
                     + ex.getClass().getSimpleName() + ").");
-            return new DatabaseSchemaResponse(false,
+            return new Computed(new DatabaseSchemaResponse(false,
                     "The JPA metamodel could not be read, so no database "
                             + "schema can be shown.",
-                    System.currentTimeMillis(), List.of(), false, warnings);
+                    System.currentTimeMillis(), List.of(), false, warnings),
+                    false);
         }
     }
 
@@ -114,33 +134,47 @@ public class DatabaseSchemaService {
      * is on the classpath at all), then its {@code getMetamodel()}.
      * Returns null when there is no JPA — a normal state, not an error.
      */
-    private static Object findMetamodel(ApplicationContext context) {
+    private static MetamodelLookup findMetamodel(ApplicationContext context) {
         try {
             Class<?> emfType = Class.forName("jakarta.persistence.EntityManagerFactory");
             Map<String, ?> factories = context.getBeansOfType(emfType);
+            String warning = factories.size() > 1
+                    ? "This application has " + factories.size()
+                            + " JPA EntityManagerFactory beans; only the first "
+                            + "one's database schema is shown."
+                    : null;
             for (Object factory : factories.values()) {
                 if (factory == null) continue;
                 try {
                     Object metamodel = emfType.getMethod("getMetamodel").invoke(factory);
-                    if (metamodel != null) return metamodel;
+                    if (metamodel != null) return new MetamodelLookup(metamodel, warning);
                 } catch (Throwable ignored) {
                     // Try the next factory bean.
                 }
             }
+            return new MetamodelLookup(null, warning);
         } catch (Throwable ignored) {
             // No JPA on the classpath, or no factory bean: honest empty.
         }
-        return null;
+        return new MetamodelLookup(null, null);
     }
 
     // ---- endpoint linking (inferred) -------------------------------------
 
-    private List<DatabaseSchemaResponse.Table> linkEndpoints(
+    private record LinkResult(List<DatabaseSchemaResponse.Table> tables,
+                              boolean complete) {}
+
+    private LinkResult linkEndpoints(
             List<DatabaseSchemaResponse.Table> tables, List<String> warnings) {
         try {
             Map<String, BeanCandidate> candidates = beanGraphService.candidates();
             BeanGraphResponse graph = beanGraphService.graph();
-            if (candidates.isEmpty() || tables.isEmpty()) return tables;
+            if (tables.isEmpty()) return new LinkResult(tables, true);
+            if (candidates.isEmpty()) {
+                // Cache only when the bean graph itself is settled; a
+                // transient graph (scan pending, failure) may link later.
+                return new LinkResult(tables, beanGraphService.snapshotCacheable());
+            }
 
             // Reverse adjacency: target bean -> beans that depend on it.
             Map<String, List<String>> dependents = new HashMap<>();
@@ -161,12 +195,12 @@ public class DatabaseSchemaService {
                 linked.add(table.withLinkedEndpoints(linkedEndpoints(
                         table, repositories, dependents, nodesById)));
             }
-            return linked;
+            return new LinkResult(linked, true);
         } catch (Throwable ex) {
             warn(warnings, "Endpoints could not be linked to tables ("
                     + ex.getClass().getSimpleName()
                     + "); tables are shown without linked endpoints.");
-            return tables;
+            return new LinkResult(tables, false);
         }
     }
 

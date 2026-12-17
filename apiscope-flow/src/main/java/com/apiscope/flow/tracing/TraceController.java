@@ -1,8 +1,9 @@
 package com.apiscope.flow.tracing;
 
+import com.apiscope.flow.guard.EnabledConditions;
 import com.apiscope.flow.guard.LoopbackAccessGuard;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,7 +36,7 @@ import java.util.Map;
  * up when tracing is disabled.
  */
 @RestController
-@ConditionalOnProperty(prefix = "apiscope.tracing", name = "enabled", havingValue = "true")
+@Conditional(EnabledConditions.TracingEnabled.class)
 @RequestMapping("/apiscope/api/flow")
 public class TraceController {
 
@@ -85,9 +86,16 @@ public class TraceController {
                                            required = false) String peerToken,
                                    HttpServletRequest httpRequest) {
         if (!isPeerCallerAllowed(peerToken, httpRequest)) {
+            boolean tokenConfigured = properties.peerToken() != null
+                    && !properties.peerToken().isBlank();
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", "Peer span access requires a loopback caller "
-                            + "or a valid " + PeerCollector.PEER_TOKEN_HEADER + " header."));
+                    .body(Map.of("error", tokenConfigured
+                            ? "Peer span access requires a valid "
+                                    + PeerCollector.PEER_TOKEN_HEADER
+                                    + " header (a peer token is configured, "
+                                    + "so loopback alone is not enough)."
+                            : "Peer span access requires a loopback caller "
+                                    + "(no peer token is configured)."));
         }
         if (!TraceParent.isValidTraceId(traceId)) {
             return ResponseEntity.badRequest()
@@ -104,11 +112,12 @@ public class TraceController {
      * loopback alone suffices only when no token is configured.
      */
     private boolean isPeerCallerAllowed(String providedToken, HttpServletRequest httpRequest) {
-        String configured = properties.peerToken();
+        String configured = properties.peerToken() == null
+                ? null : properties.peerToken().trim();
         boolean tokenConfigured = configured != null && !configured.isBlank();
         if (tokenConfigured && providedToken != null
                 && MessageDigest.isEqual(configured.getBytes(StandardCharsets.UTF_8),
-                        providedToken.getBytes(StandardCharsets.UTF_8))) {
+                        providedToken.trim().getBytes(StandardCharsets.UTF_8))) {
             return true;
         }
         return !tokenConfigured && loopbackGuard.isCallerAllowed(httpRequest);

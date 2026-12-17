@@ -2,6 +2,7 @@ import { CHAT_STREAM_URL } from '../constants/apiUrls'
 import { createSseParser } from './sse'
 import { extractServerMessage } from '../utils/errors'
 import { PROVIDER_NAMES_TEXT } from '../constants/providers'
+import { LIMITS } from '../constants/config'
 
 /**
  * Sends a question to POST /apiscope/api/chat/stream and streams the answer
@@ -27,10 +28,23 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
   const controller = new AbortController()
   let settled = false
   let receivedToken = false
+  let timedOut = false
+  // Inactivity timeout: reset on every chunk, so a slow-but-streaming
+  // answer is never cut off, but a hung provider does not spin forever.
+  let inactivityTimer = null
+  const armInactivityTimer = () => {
+    clearTimeout(inactivityTimer)
+    inactivityTimer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, LIMITS.chatInactivityTimeoutMs)
+  }
+  armInactivityTimer()
 
   const settle = (fn, arg) => {
     if (settled) return
     settled = true
+    clearTimeout(inactivityTimer)
     fn(arg)
   }
 
@@ -44,7 +58,14 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
   })
     .then(async (response) => {
       if (!response.ok) {
-        const serverMessage = extractServerMessage(await response.text().catch(() => ''))
+        const bodyText = await response.text().catch(() => '')
+        const serverMessage = extractServerMessage(bodyText)
+        let kind = null
+        try {
+          kind = JSON.parse(bodyText)?.kind ?? null
+        } catch {
+          // Plain-text error body; status alone decides the wording.
+        }
         if (response.status === 404) {
           fail(
             'AI Chat is not available',
@@ -52,13 +73,38 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
               'may not be enabled in this app, or the app is running an older version.' +
               (serverMessage ? ` Server said: ${serverMessage}` : ''),
           )
+        } else if (response.status === 401 || response.status === 403) {
+          fail(
+            'AI Chat is protected',
+            'The backend refused the chat request (' +
+              `${response.status} — not allowed). Chat needs a loopback caller, ` +
+              'the admin token, or a logged-in user — this is not a provider ' +
+              'problem. Open this page on the machine that runs the app ' +
+              '(localhost) or log in, then retry.' +
+              (serverMessage ? ` Server said: ${serverMessage}` : ''),
+          )
+        } else if (response.status === 429) {
+          fail(
+            'Too many questions at once',
+            'Chat is rate-limited and this question was turned away ' +
+              '(HTTP 429). Wait a little, then retry.' +
+              (serverMessage ? ` Server said: ${serverMessage}` : ''),
+          )
+        } else if (kind === 'llm-error' || response.status === 502) {
+          fail(
+            'The AI model could not answer',
+            (serverMessage
+              ? `${serverMessage} `
+              : 'The chat provider failed while answering. ') +
+              `Check the status above — the provider (${PROVIDER_NAMES_TEXT}) ` +
+              'may be stopped, unreachable, or its API key invalid — then retry.',
+          )
         } else {
           fail(
             'The AI could not answer',
             `The backend failed while answering (HTTP ${response.status}). ` +
               (serverMessage ? `Server said: ${serverMessage} ` : '') +
-              'Check the status above — a common cause is the chat provider ' +
-              `(${PROVIDER_NAMES_TEXT}) being stopped or not configured — then retry.`,
+              'Check the status above and the application logs, then retry.',
           )
         }
         return
@@ -98,11 +144,20 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
         } else if (eventName === 'done') {
           settle(onDone)
         } else if (eventName === 'error') {
-          const serverMessage = extractServerMessage(data) ?? (data.trim() || null)
+          // Backend sends JSON { error, kind } (kind 'llm-error').
+          let serverMessage = extractServerMessage(data)
+          let kind = null
+          try {
+            kind = JSON.parse(data)?.kind ?? null
+          } catch {
+            serverMessage = serverMessage ?? (data.trim() || null)
+          }
           fail(
-            'The AI could not answer',
+            kind === 'llm-error'
+              ? 'The AI model could not answer'
+              : 'The AI could not answer',
             (serverMessage
-              ? `Server said: ${serverMessage} `
+              ? `${serverMessage} `
               : 'The backend reported an error while generating the answer. ') +
               'Check the status above (index and providers), fix the cause, then retry.',
           )
@@ -114,6 +169,7 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
+        armInactivityTimer()
         parser.push(decoder.decode(value, { stream: true }))
         if (settled) {
           // 'done' or 'error' event arrived — stop reading the stream.
@@ -142,7 +198,14 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
       }
     })
     .catch((err) => {
-      if (err?.name === 'AbortError') {
+      if (timedOut) {
+        fail(
+          'The AI stopped responding',
+          `No answer text arrived for ${Math.round(LIMITS.chatInactivityTimeoutMs / 1000)} ` +
+            'seconds, so the question was given up on. The provider may be ' +
+            'hanging — check the status above and the application logs, then retry.',
+        )
+      } else if (err?.name === 'AbortError') {
         settle(onAbort)
       } else {
         fail(

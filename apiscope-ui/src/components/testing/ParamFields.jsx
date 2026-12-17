@@ -15,7 +15,7 @@ export function SecretBadge() {
 
 /** One labelled group of editable parameter inputs (path or query). */
 export default function ParamFields({
-  title, hint, names, values, onChange, prefix, required, requiredNames, uid,
+  title, hint, names, values, onChange, prefix, required, requiredNames, uid, disabled = false,
 }) {
   if (!names?.length) return null
   return (
@@ -42,10 +42,13 @@ export default function ParamFields({
             </label>
             <input
               id={`${uid}-${prefix}-${name}`}
+              type={isSecretName(name) ? 'password' : 'text'}
+              autoComplete="off"
+              disabled={disabled}
               value={values[name] ?? ''}
               onChange={(event) => onChange(name, event.target.value)}
               placeholder={name}
-              className="w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60"
+              className="w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60 disabled:opacity-60"
             />
           </div>
         ))}

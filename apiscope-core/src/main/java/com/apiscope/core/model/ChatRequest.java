@@ -30,7 +30,11 @@ public record ChatRequest(
 ) {
 
     public ChatRequest {
-        history = history == null ? List.of() : List.copyOf(history);
+        // Null turns are dropped instead of failing deserialization with
+        // an NPE (List.copyOf rejects null elements); a turn with a null
+        // role/content is rejected by validation below with a 400.
+        history = history == null ? List.of()
+                : history.stream().filter(java.util.Objects::nonNull).toList();
     }
 
     /** Compatibility constructor predating conversation history. */
@@ -40,6 +44,7 @@ public record ChatRequest(
 
     /** One previous turn. Roles are {@code user} or {@code assistant}. */
     public record HistoryMessage(
+            @NotBlank(message = "Role must be user or assistant")
             @Pattern(regexp = "user|assistant", message = "Role must be user or assistant")
             String role,
 

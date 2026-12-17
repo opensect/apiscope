@@ -31,61 +31,98 @@ class KeywordScorer {
             "in", "on", "is", "are", "what", "which", "show", "me", "give",
             "get", "list", "all", "with", "and", "or", "this", "that", "api");
 
-    private List<ApiEndpointMetadata> indexedEndpoints;
-    private List<Map<String, Double>> termFrequencies = List.of();
-    private Map<String, Double> inverseDocFrequency = Map.of();
-    private double averageDocLength;
+    /**
+     * Immutable index snapshot, swapped atomically when the endpoint set
+     * changes. Scoring reads one snapshot and runs entirely outside any
+     * lock, so concurrent chat requests never serialise on the scorer.
+     */
+    private record Index(List<ApiEndpointMetadata> endpoints,
+                         List<Map<String, Double>> termFrequencies,
+                         List<Double> docLengths,
+                         Map<String, Double> inverseDocFrequency,
+                         double averageDocLength) {}
+
+    private volatile Index index;
 
     /** Raw BM25 scores per endpoint (only positive scores), best first. */
-    synchronized Map<ApiEndpointMetadata, Double> score(
+    Map<ApiEndpointMetadata, Double> score(
             String query, List<ApiEndpointMetadata> endpoints) {
-        ensureIndex(endpoints);
+        List<ApiEndpointMetadata> safeEndpoints =
+                endpoints == null ? List.of() : endpoints;
+        Index snapshot = indexFor(safeEndpoints);
         List<String> terms = tokenize(query);
         Map<ApiEndpointMetadata, Double> scores = new LinkedHashMap<>();
-        if (terms.isEmpty() || endpoints.isEmpty()) return scores;
+        if (terms.isEmpty() || safeEndpoints.isEmpty()) return scores;
         List<Map.Entry<ApiEndpointMetadata, Double>> ranked = new ArrayList<>();
-        for (int i = 0; i < endpoints.size(); i++) {
-            double score = bm25(terms, termFrequencies.get(i));
-            if (score > 0) ranked.add(Map.entry(endpoints.get(i), score));
+        for (int i = 0; i < safeEndpoints.size(); i++) {
+            double score = bm25(terms, snapshot, i);
+            if (score > 0) ranked.add(Map.entry(safeEndpoints.get(i), score));
         }
         ranked.sort(Map.Entry.<ApiEndpointMetadata, Double>comparingByValue().reversed());
         ranked.forEach(entry -> scores.put(entry.getKey(), entry.getValue()));
         return scores;
     }
 
-    private double bm25(List<String> terms, Map<String, Double> frequencies) {
-        double docLength = frequencies.values().stream().mapToDouble(Double::doubleValue).sum();
+    private double bm25(List<String> terms, Index snapshot, int docIndex) {
+        Map<String, Double> frequencies = snapshot.termFrequencies().get(docIndex);
+        double docLength = snapshot.docLengths().get(docIndex);
         double score = 0;
         for (String term : terms) {
             double tf = frequencies.getOrDefault(term, 0.0);
             if (tf == 0) continue;
-            double idf = inverseDocFrequency.getOrDefault(term, 0.0);
+            double idf = snapshot.inverseDocFrequency().getOrDefault(term, 0.0);
             double denominator = tf + K1 * (1 - B + B * docLength
-                    / Math.max(averageDocLength, 1.0));
+                    / Math.max(snapshot.averageDocLength(), 1.0));
             score += idf * tf * (K1 + 1) / denominator;
         }
         return score;
     }
 
-    private void ensureIndex(List<ApiEndpointMetadata> endpoints) {
-        if (endpoints == indexedEndpoints) return;
+    /**
+     * Current snapshot for these endpoints, rebuilding (under a lock, so
+     * only one thread pays) when the endpoint set changed. Equality, not
+     * just identity, is checked: a repository returning a fresh but equal
+     * list per call must not trigger a rebuild per query.
+     */
+    private Index indexFor(List<ApiEndpointMetadata> endpoints) {
+        Index current = index;
+        if (current != null && (current.endpoints() == endpoints
+                || current.endpoints().equals(endpoints))) {
+            return current;
+        }
+        synchronized (this) {
+            current = index;
+            if (current != null && (current.endpoints() == endpoints
+                    || current.endpoints().equals(endpoints))) {
+                return current;
+            }
+            Index built = buildIndex(endpoints);
+            index = built;
+            return built;
+        }
+    }
+
+    private Index buildIndex(List<ApiEndpointMetadata> endpoints) {
         List<Map<String, Double>> frequencies = new ArrayList<>();
+        List<Double> docLengths = new ArrayList<>();
         Map<String, Integer> documentFrequency = new HashMap<>();
         double totalLength = 0;
         for (ApiEndpointMetadata endpoint : endpoints) {
             Map<String, Double> doc = documentTerms(endpoint);
-            frequencies.add(doc);
-            totalLength += doc.values().stream().mapToDouble(Double::doubleValue).sum();
+            double docLength = doc.values().stream()
+                    .mapToDouble(Double::doubleValue).sum();
+            frequencies.add(Map.copyOf(doc));
+            docLengths.add(docLength);
+            totalLength += docLength;
             doc.keySet().forEach(term -> documentFrequency.merge(term, 1, Integer::sum));
         }
         int n = endpoints.size();
         Map<String, Double> idf = new HashMap<>();
         documentFrequency.forEach((term, df) ->
                 idf.put(term, Math.log(1 + (n - df + 0.5) / (df + 0.5))));
-        this.termFrequencies = frequencies;
-        this.inverseDocFrequency = idf;
-        this.averageDocLength = n == 0 ? 0 : totalLength / n;
-        this.indexedEndpoints = endpoints;
+        return new Index(List.copyOf(endpoints), List.copyOf(frequencies),
+                List.copyOf(docLengths), Map.copyOf(idf),
+                n == 0 ? 0 : totalLength / n);
     }
 
     /** Weighted terms for one endpoint: path/params/fields weigh most. */

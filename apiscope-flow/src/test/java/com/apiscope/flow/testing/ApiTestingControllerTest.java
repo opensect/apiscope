@@ -22,6 +22,9 @@ class ApiTestingControllerTest {
         if ("/down".equals(request.path())) {
             throw new TestingExecutionException("connection", "Could not connect");
         }
+        if ("/busy".equals(request.path())) {
+            throw new TestingExecutionException("busy", "Too many test requests");
+        }
         return new TestingExecuteResponse(200, 3, Map.of(), "{}", false);
     };
 
@@ -96,5 +99,15 @@ class ApiTestingControllerTest {
                 request("GET", "/down"), caller("127.0.0.1"));
         assertThat(down.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
         assertThat(down.getBody().toString()).contains("connection");
+    }
+
+    @Test
+    void busyGets429WithKindField() {
+        ApiTestingController controller = new ApiTestingController(
+                executor, new MutatingAccessGuard("API testing", false, null, List.of()));
+        ResponseEntity<?> busy = controller.execute(
+                request("GET", "/busy"), caller("127.0.0.1"));
+        assertThat(busy.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(busy.getBody().toString()).contains("kind=busy");
     }
 }

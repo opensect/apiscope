@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchTrace } from '../api/traces'
 import { CONFIG_PROPERTIES } from '../constants/config'
 
@@ -27,10 +27,18 @@ function describeTraceError(err, traceId) {
       title: 'Trace view is loopback-only',
       message:
         'For safety, traces can only be viewed from the same machine the ' +
-        'app runs on (localhost). To allow remote access, set ' +
-        `${CONFIG_PROPERTIES.flowAllowRemoteAccess}=true in your ` +
-        'application configuration and restart — only do that on a ' +
-        'trusted network.',
+        'app runs on (localhost). The admin token, logging in, and ' +
+        `${CONFIG_PROPERTIES.flowAllowRemoteAccess} do not change this — ` +
+        'that setting only affects starting traces, not reading them. ' +
+        'Open this page on the machine that runs the app.',
+    }
+  }
+  if (err?.kind === 'timeout') {
+    return {
+      title: 'Trace load timed out',
+      message:
+        'The backend did not answer in time. It may be busy collecting ' +
+        'spans from peers — try again in a moment.',
     }
   }
   return {
@@ -51,21 +59,33 @@ export function useTrace() {
   const [error, setError] = useState(null)
   const [searchedId, setSearchedId] = useState('')
   const seqRef = useRef(0)
+  const abortRef = useRef(null)
+
+  useEffect(
+    () => () => {
+      seqRef.current += 1
+      abortRef.current?.abort()
+    },
+    [],
+  )
 
   const load = useCallback(async (rawTraceId) => {
     const traceId = (rawTraceId ?? '').trim()
     if (!traceId) return
     const seq = ++seqRef.current
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setSearchedId(traceId)
     setPhase('loading')
     setError(null)
     try {
-      const result = await fetchTrace(traceId)
+      const result = await fetchTrace(traceId, controller.signal)
       if (seqRef.current !== seq) return
       setTrace(result)
       setPhase('done')
     } catch (err) {
-      if (seqRef.current !== seq) return
+      if (seqRef.current !== seq || err?.name === 'AbortError') return
       setTrace(null)
       setError(describeTraceError(err, traceId))
       setPhase('error')

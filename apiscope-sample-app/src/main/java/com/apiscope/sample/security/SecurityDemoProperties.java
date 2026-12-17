@@ -15,4 +15,26 @@ public record SecurityDemoProperties(
         @DefaultValue("admin123") String adminPassword,
         @DefaultValue("user") String userUsername,
         @DefaultValue("user123") String userPassword) {
+
+    public SecurityDemoProperties {
+        adminUsername = requireNonBlank(adminUsername, "sample.security.admin-username");
+        adminPassword = requireNonBlank(adminPassword, "sample.security.admin-password");
+        userUsername = requireNonBlank(userUsername, "sample.security.user-username");
+        userPassword = requireNonBlank(userPassword, "sample.security.user-password");
+        if (adminUsername.equals(userUsername)) {
+            // InMemoryUserDetailsManager would silently keep only one of
+            // the two users, so the demo would behave confusingly.
+            throw new IllegalStateException("sample.security.admin-username and "
+                    + "sample.security.user-username must be different "
+                    + "(both are '" + adminUsername + "')");
+        }
+    }
+
+    private static String requireNonBlank(String value, String property) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException(property + " must not be blank "
+                    + "when the security-demo profile is active");
+        }
+        return value.trim();
+    }
 }

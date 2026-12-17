@@ -2,6 +2,7 @@ package com.apiscope.flow.testing;
 
 import com.apiscope.flow.guard.MutatingAccessGuard;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,6 +28,8 @@ import java.util.Map;
  * unreachable/timeout). Rate-limited like the other APIScope endpoints.</p>
  */
 @RestController
+@ConditionalOnProperty(prefix = "apiscope", name = "enabled",
+        havingValue = "true", matchIfMissing = true)
 @RequestMapping("/apiscope/api/testing")
 public class ApiTestingController {
 
@@ -51,15 +54,20 @@ public class ApiTestingController {
             return ResponseEntity.badRequest()
                     .body(Map.of("error", ex.getMessage() != null
                             ? ex.getMessage() : "Invalid test request."));
+        } catch (IllegalStateException ex) {
+            // Server coordinates not known yet etc.: same error shape.
+            Map<String, String> body = new LinkedHashMap<>();
+            body.put("error", "API testing is not ready yet — the app may "
+                    + "still be starting. Try again shortly.");
+            body.put("kind", "unavailable");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
         } catch (TestingExecutionException ex) {
-            if ("busy".equals(ex.kind())) {
-                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                        .body(Map.of("error", ex.getMessage()));
-            }
             Map<String, String> body = new LinkedHashMap<>();
             body.put("error", ex.getMessage());
             body.put("kind", ex.kind());
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(body);
+            HttpStatus status = "busy".equals(ex.kind())
+                    ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.BAD_GATEWAY;
+            return ResponseEntity.status(status).body(body);
         }
     }
 }

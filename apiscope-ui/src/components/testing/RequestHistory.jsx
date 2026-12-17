@@ -6,7 +6,7 @@ import MethodBadge from '../MethodBadge'
  * inputs into the form — it never re-sends automatically. Kept in memory
  * only; gone when the page reloads.
  */
-export default function RequestHistory({ history, onRestore, onClear }) {
+export default function RequestHistory({ history, onRestore, onClear, disabled = false }) {
   return (
     <section
       aria-label="Request history for this session"
@@ -18,6 +18,7 @@ export default function RequestHistory({ history, onRestore, onClear }) {
         {history.length > 0 && (
           <button
             type="button"
+            disabled={disabled}
             onClick={onClear}
             className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-300 transition-colors hover:bg-white/10 hover:text-red-300"
           >
@@ -29,7 +30,8 @@ export default function RequestHistory({ history, onRestore, onClear }) {
       {history.length === 0 ? (
         <p className="px-4 py-4 text-sm leading-relaxed text-slate-400">
           Requests you send in this session will appear here. Click one to
-          reload its inputs into the form.
+          reload its inputs into the form. Secret-looking values are never
+          kept in history.
         </p>
       ) : (
         <ul className="scrollbar-thin max-h-72 overflow-y-auto p-2">
@@ -37,6 +39,7 @@ export default function RequestHistory({ history, onRestore, onClear }) {
             <li key={entry.id}>
               <button
                 type="button"
+                disabled={disabled}
                 onClick={() => onRestore(entry)}
                 title="Reload this request's inputs into the form (does not send)"
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-white/5"

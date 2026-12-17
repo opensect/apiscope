@@ -7,11 +7,14 @@ import MethodBadge from './MethodBadge'
 
 function MarkdownCode({ children, className, node: _node, ...props }) {
   const code = String(children)
-  const isInline = !code.includes('\n')
+  // Fenced blocks carry a language class and/or a trailing newline.
+  // Inline code that merely contains a soft newline must stay a <code>
+  // (a <div> inside the surrounding <p> would be invalid HTML).
+  const isInline = !/language-/.test(className ?? '') && !code.endsWith('\n')
   if (isInline) {
     return (
       <code
-        className="rounded-md border border-line bg-ink-950 px-1.5 py-0.5 font-mono text-[13px] text-violet-200"
+        className="rounded-md border border-line bg-ink-950 px-1.5 py-0.5 font-mono text-[13px] whitespace-pre-wrap text-violet-200"
         {...props}
       >
         {children}
@@ -179,9 +182,9 @@ export default function MessageBubble({ msg, onRetry, retryDisabled, onSourceSel
               Sources — endpoints this answer is based on
             </p>
             <ul className="mt-2 flex flex-col gap-1.5">
-              {msg.sources.map((source) => (
+              {msg.sources.map((source, index) => (
                 <li
-                  key={`${source.serviceName ?? ''}-${source.method}-${source.path}`}
+                  key={`${source.serviceName ?? ''}-${source.method}-${source.path}-${index}`}
                   className="flex flex-wrap items-center gap-2"
                 >
                   <button
@@ -192,7 +195,7 @@ export default function MessageBubble({ msg, onRetry, retryDisabled, onSourceSel
                   >
                     <MethodBadge method={source.method} />
                     {source.serviceName && (
-                      <span className="shrink-0 rounded-md border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-sky-200">
+                      <span className="shrink-0 rounded-md border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-xs font-semibold text-sky-200">
                         {source.serviceName}
                       </span>
                     )}

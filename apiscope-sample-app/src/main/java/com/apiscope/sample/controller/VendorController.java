@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,7 +17,8 @@ import java.util.UUID;
 public class VendorController {
 
     @PostMapping
-    public ResponseEntity<Map<String, Object>> createVendor(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createVendor(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "vendorId", UUID.randomUUID().toString(),
                 "companyName", request.getOrDefault("companyName", ""),
@@ -38,19 +41,22 @@ public class VendorController {
     @PutMapping("/{vendorId}")
     public ResponseEntity<Map<String, Object>> updateVendor(
             @PathVariable String vendorId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("vendorId", vendorId, "updated", true));
     }
 
     @PostMapping("/{vendorId}/review")
     public ResponseEntity<Map<String, Object>> reviewVendor(
             @PathVariable String vendorId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("vendorId", vendorId, "status", request.getOrDefault("decision", "PENDING")));
     }
 
     @PostMapping("/purchase-orders")
-    public ResponseEntity<Map<String, Object>> createPurchaseOrder(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createPurchaseOrder(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "poId", "PO-" + System.currentTimeMillis(),
                 "vendorId", request.getOrDefault("vendorId", ""),
@@ -66,7 +72,7 @@ public class VendorController {
                 "status", "CONFIRMED",
                 "items", List.of(),
                 "totalCost", 15000.00,
-                "deliveryDate", "2026-05-15"
+                "deliveryDate", java.time.LocalDate.now().plusDays(7).toString()
         ));
     }
 
@@ -97,7 +103,8 @@ public class VendorController {
     @PostMapping("/{vendorId}/contracts")
     public ResponseEntity<Map<String, Object>> uploadContract(
             @PathVariable String vendorId,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "contractId", UUID.randomUUID().toString(),
                 "vendorId", vendorId,
@@ -107,7 +114,8 @@ public class VendorController {
     }
 
     @PostMapping("/invoices")
-    public ResponseEntity<Map<String, Object>> processInvoice(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> processInvoice(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "invoiceId", UUID.randomUUID().toString(),
                 "status", "APPROVED",

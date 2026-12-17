@@ -1,6 +1,7 @@
 # APIScope UI
 
-React 18 + Vite 5 + Tailwind CSS 4 + lucide-react + react-markdown.
+React 18 + Vite 5 + Tailwind CSS 4 + lucide-react + react-markdown +
+d3-force (graph layout only). Node 20+ (CI uses 24).
 No other runtime dependencies, and no external network requests (system
 font stack only) — this UI is embedded in a host Spring Boot app and must
 work offline / on a LAN.
@@ -21,7 +22,8 @@ work offline / on a LAN.
   inputs/outputs (consumes/produces, header/cookie params, body fields
   with required flags and constraints), live metrics,
   "Try it out", "Ask AI", metrics warm-up (with confirmation — it calls
-  every endpoint for real) and reindex.
+  endpoints for real, never DELETE, concurrency-capped and cancellable)
+  and reindex.
 - **API Testing** — pick a scanned endpoint, fill every input (path/query/
   cookie params, editable headers pre-filled from declared header params,
   JSON body pre-filled from the field structure
@@ -48,8 +50,18 @@ work offline / on a LAN.
   tracing state (enabled, service, peer count) when the backend reports
   it.
 
+- **Graph** — interactive SVG diagrams (d3-force layout): service
+  topology with animated traffic and error/latency heat, live request
+  flow (function-call graph that lights up during a traced execution,
+  with replay scrubbing), endpoint traffic heatmap/chart, Spring bean
+  dependency graph, and database schema linked to endpoints. Nodes/edges
+  are clickable and fetch live detail; a list fallback serves
+  keyboard/screen-reader access. Topology reads are loopback-guarded by
+  the backend; beans/database/traffic are open reads like the Explorer.
+
 Navigation is a sidebar on desktop and a top bar + bottom tab bar on
-narrow screens.
+narrow screens. Asset and API URLs are relative/context-path aware, so
+the UI works under a servlet context path (e.g. `/ctx/apiscope/`).
 
 ## System status
 
@@ -68,13 +80,16 @@ are handled defensively (shown as Unknown / host-configured).
 
 Reindex (`POST /apiscope/api/admin/reindex`) is one shared flow
 (`src/hooks/useReindex.js` + `src/components/ReindexControl.jsx`) used by
-AI Chat and API Explorer. Outcomes are explained in plain English: done,
-already running (409), failed (500, with the server message), unreachable,
-and admin-token-required (401, or known upfront from status). The admin
-token (`apiscope.admin-token`) is prompted for inline and sent as
-`X-ApiScope-Admin-Token`. When no admin token is configured
-(`adminTokenRequired: false`), the chat banner area and Explorer show an
-"Admin reindex is unprotected" warning (reindex still works).
+AI Chat and API Explorer. Reindex is protected by default: loopback
+callers just work, remote callers need the admin token or a login. The
+admin token (`apiscope.admin-token`) is prompted for inline and sent as
+`X-ApiScope-Admin-Token`. Outcomes are explained in plain English: done,
+already running (409), failed (with the server message), unreachable,
+and token-required. A "Remote admin is unprotected" warning appears only
+when remote admin is genuinely open
+(`apiscope.security.allow-remote-admin=true` with no admin token
+configured, per the status endpoint's protection state) — not merely
+because no token is set for local use.
 
 **Tokens are memory-only.** The bearer token (Explorer Try It / Flow
 Tracer / API Testing, one shared value) and the reindex admin token live
@@ -90,8 +105,15 @@ it works under a tight self-only CSP.
 ```bash
 npm install
 npm run dev     # Vite dev server; /apiscope/api and /api proxy to localhost:8080
+npm run lint    # eslint over src + config files; must report 0 problems
 npm run build   # outputs into the starter's static/apiscope folder
+cd .. && mvn install -DskipTests -pl apiscope-spring-boot-starter -am
+                # install the rebuilt bundle into the local Maven repo
+npm run preview # serve the production build (same API proxy as dev)
 ```
+
+CI fails if the committed bundle in the starter is stale relative to the
+UI source, so always commit the `npm run build` output with UI changes.
 
 Set `VITE_API_BASE_URL` (see `.env.example`) only when serving the UI
 from a different origin than the Spring Boot app.

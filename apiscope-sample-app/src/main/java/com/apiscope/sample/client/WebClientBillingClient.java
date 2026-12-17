@@ -4,6 +4,7 @@ import com.apiscope.sample.billing.CreateInvoiceRequest;
 import com.apiscope.sample.billing.InvoiceResponse;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.core.codec.DecodingException;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
@@ -34,25 +35,32 @@ public class WebClientBillingClient implements BillingDownstreamClient {
     }
 
     @Override
-    public InvoiceResponse createInvoice(CreateInvoiceRequest request,
-                                         ClientCallContext context) {
+    public DownstreamResult createInvoice(CreateInvoiceRequest request,
+                                          ClientCallContext context) {
         try {
-            InvoiceResponse body = webClient.post()
+            org.springframework.http.ResponseEntity<InvoiceResponse> response =
+                    webClient.post()
                     .uri("/api/v1/billing/invoices")
                     .contentType(MediaType.APPLICATION_JSON)
                     .accept(MediaType.APPLICATION_JSON)
                     .headers(headers -> applyContext(headers, context))
                     .bodyValue(request)
                     .retrieve()
-                    .bodyToMono(InvoiceResponse.class)
+                    .toEntity(InvoiceResponse.class)
                     .block(readTimeout);
-            return requireBody(body);
+            return result(response);
         } catch (WebClientResponseException ex) {
             throw DownstreamErrors.fromStatus(technique(),
                     ex.getStatusCode().value(), ex.getResponseBodyAsString(), ex);
         } catch (WebClientRequestException ex) {
             throw DownstreamErrors.unavailable(technique(),
                     "Downstream billing service unreachable", ex);
+        } catch (DecodingException ex) {
+            // Downstream answered 2xx with a body we cannot decode (wrong
+            // shape / not JSON): that is a downstream failure (502), not
+            // our 500.
+            throw DownstreamErrors.unavailable(technique(),
+                    "Downstream billing service returned an unreadable response", ex);
         } catch (IllegalStateException ex) {
             // Mono.block(timeout) expiry surfaces as IllegalStateException.
             throw DownstreamErrors.unavailable(technique(),
@@ -61,34 +69,43 @@ public class WebClientBillingClient implements BillingDownstreamClient {
     }
 
     @Override
-    public InvoiceResponse getInvoice(Long invoiceId, ClientCallContext context) {
+    public DownstreamResult getInvoice(Long invoiceId, ClientCallContext context) {
         try {
-            InvoiceResponse body = webClient.get()
+            org.springframework.http.ResponseEntity<InvoiceResponse> response =
+                    webClient.get()
                     .uri("/api/v1/billing/invoices/{id}", invoiceId)
                     .accept(MediaType.APPLICATION_JSON)
                     .headers(headers -> applyContext(headers, context))
                     .retrieve()
-                    .bodyToMono(InvoiceResponse.class)
+                    .toEntity(InvoiceResponse.class)
                     .block(readTimeout);
-            return requireBody(body);
+            return result(response);
         } catch (WebClientResponseException ex) {
             throw DownstreamErrors.fromStatus(technique(),
                     ex.getStatusCode().value(), ex.getResponseBodyAsString(), ex);
         } catch (WebClientRequestException ex) {
             throw DownstreamErrors.unavailable(technique(),
                     "Downstream billing service unreachable", ex);
+        } catch (DecodingException ex) {
+            throw DownstreamErrors.unavailable(technique(),
+                    "Downstream billing service returned an unreadable response", ex);
         } catch (IllegalStateException ex) {
             throw DownstreamErrors.unavailable(technique(),
                     "Downstream billing service timed out", ex);
         }
     }
 
-    private InvoiceResponse requireBody(InvoiceResponse body) {
-        if (body == null) {
+    private DownstreamResult result(
+            org.springframework.http.ResponseEntity<InvoiceResponse> response) {
+        if (response == null || response.getBody() == null) {
             throw DownstreamErrors.unavailable(technique(),
                     "Downstream billing service returned an empty body", null);
         }
-        return body;
+        java.net.URI location = response.getHeaders().getLocation();
+        return new DownstreamResult(response.getBody(),
+                response.getStatusCode().value(),
+                location == null ? null : location.toString(),
+                response.getHeaders().getFirst("X-Request-Id"));
     }
 
     private void applyContext(HttpHeaders headers, ClientCallContext context) {

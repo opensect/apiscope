@@ -77,8 +77,21 @@ public class ApiMetadataScanner implements EndpointRepository {
     @EventListener(ContextRefreshedEvent.class)
     @Order(1)
     public void onApplicationEvent(ContextRefreshedEvent event) {
-        if (!scanned.compareAndSet(false, true)) return;
+        if (scanned.get()) return;
+        try {
+            scan();
+        } catch (Throwable ex) {
+            // Never break host startup, and do not mark the scan done:
+            // a later context refresh retries instead of the failure
+            // poisoning the endpoint list for the life of the app.
+            log.warn("[APIScope] Endpoint scan failed ({}); APIScope will "
+                    + "retry on the next context refresh. The application "
+                    + "itself is unaffected.", ex.getClass().getSimpleName(), ex);
+        }
+    }
 
+    private synchronized void scan() {
+        if (scanned.get()) return;
         List<ApiEndpointMetadata> endpoints = handlerMapping.getHandlerMethods().entrySet().stream()
                 .filter(e -> isApiEndpoint(e.getValue()))
                 .flatMap(e -> toMetadata(e.getKey(), e.getValue()).stream())
@@ -93,6 +106,14 @@ public class ApiMetadataScanner implements EndpointRepository {
         this.scannedEndpoints = List.copyOf(endpoints);
         log.info("[APIScope] Scanned {} REST endpoints.", endpoints.size());
         eventPublisher.publishEvent(new ApiScanCompletedEvent(this, endpoints));
+        // Mark scanned only after scan + publish succeeded; a failure
+        // leaves the flag unset so a later refresh retries.
+        scanned.set(true);
+    }
+
+    @Override
+    public boolean scanCompleted() {
+        return scanned.get();
     }
 
     @Override

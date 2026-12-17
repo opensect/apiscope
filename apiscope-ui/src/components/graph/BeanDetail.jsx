@@ -13,11 +13,9 @@ function BeanList({ beans, onSelectBean, emptyText }) {
             onClick={() => onSelectBean(bean)}
             className="flex w-full items-center gap-2 rounded-lg border border-line bg-ink-900 px-2.5 py-2 text-left transition-colors hover:border-violet-500/40"
           >
-            <span
-              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/30"
-              style={{ backgroundColor: layerColor(bean.layer) }}
-              aria-hidden="true"
-            />
+            <svg viewBox="0 0 10 10" className="h-2.5 w-2.5 shrink-0" aria-hidden="true">
+              <circle cx="5" cy="5" r="4.5" fill={layerColor(bean.layer)} stroke="rgba(255,255,255,0.3)" />
+            </svg>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-semibold text-slate-100">
                 {bean.label ?? bean.id}
@@ -47,11 +45,9 @@ export default function BeanDetail({ bean, dependencies, dependents, onSelectBea
         <div className="flex gap-2">
           <dt className="w-24 shrink-0 text-slate-400">Layer</dt>
           <dd className="flex items-center gap-2 font-medium text-slate-100 capitalize">
-            <span
-              className="h-2.5 w-2.5 rounded-full border border-white/30"
-              style={{ backgroundColor: layerColor(bean.layer) }}
-              aria-hidden="true"
-            />
+            <svg viewBox="0 0 10 10" className="h-2.5 w-2.5" aria-hidden="true">
+              <circle cx="5" cy="5" r="4.5" fill={layerColor(bean.layer)} stroke="rgba(255,255,255,0.3)" />
+            </svg>
             {bean.layer ?? 'other'}
           </dd>
         </div>

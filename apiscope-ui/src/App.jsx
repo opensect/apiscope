@@ -1,14 +1,23 @@
-import { Suspense, lazy, useCallback, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react'
 import { MobileTabBar, MobileTopBar, Sidebar } from './components/AppShell'
 import StatusStrip from './components/StatusStrip'
 import AiChat from './components/AiChat'
 import ApiExplorer from './components/ApiExplorer'
 import FlowTracer from './components/FlowTracer'
 import ApiTester from './components/ApiTester'
-// The Graph view (and d3-force) load on first visit only, so the initial
-// bundle every other view pays for stays lean.
-const GraphView = lazy(() => import('./components/graph/GraphView'))
+import ErrorBoundary from './components/ErrorBoundary'
 
+/**
+ * App shell. Every view stays mounted (hidden) once visited — Explorer,
+ * Flow Tracer and Distributed Trace included — so warm-up results,
+ * traces, forms and the conversation survive tab switches. Hidden
+ * views receive active=false and pause their polling/tickers/simulation.
+ * Each view sits in its own error boundary inside the providers.
+ *
+ * The Graph view (and d3-force) loads on first visit only, so the
+ * initial bundle every other view pays for stays lean; a failed chunk
+ * load can be retried (fresh lazy import per attempt).
+ */
 export default function App() {
   const [tab, setTab] = useState('explorer')
   // { text, nonce } — the nonce makes asking about the same endpoint twice
@@ -18,9 +27,15 @@ export default function App() {
   // Cross-view navigation from chat source chips: { method, path, nonce }
   const [explorerFocus, setExplorerFocus] = useState(null)
   const [testingPrefill, setTestingPrefill] = useState(null)
-  // Graph mounts lazily on first visit, then stays mounted (hidden) so
-  // its tabs keep their state when jumping to the Explorer and back.
   const [graphVisited, setGraphVisited] = useState(false)
+  const [graphAttempt, setGraphAttempt] = useState(0)
+  const GraphView = useMemo(
+    () => lazy(() => import('./components/graph/GraphView')),
+    // graphAttempt intentionally recreates the lazy component so a
+    // failed chunk load is retried instead of replaying the rejection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [graphAttempt],
+  )
 
   const handleTab = useCallback((id) => {
     if (id === 'graph') setGraphVisited(true)
@@ -52,6 +67,9 @@ export default function App() {
     setTab('chat')
   }, [])
 
+  const viewClass = (id) =>
+    tab === id ? 'flex min-h-0 flex-1 flex-col' : 'hidden'
+
   return (
     <div className="flex h-dvh overflow-hidden bg-ink-900 text-slate-100">
       <a
@@ -66,42 +84,56 @@ export default function App() {
         <MobileTopBar onNewChat={handleNewChat} />
         <StatusStrip />
         <main id="apiscope-main" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {tab === 'explorer' && (
-            <ApiExplorer
-              onAskAI={handleAskAI}
-              focusEndpoint={explorerFocus}
-              onFocusConsumed={() => setExplorerFocus(null)}
-            />
-          )}
-          {/* Chat and API Testing stay mounted (hidden) so following a
-              source chip and coming back keeps the conversation, the
-              filled form and the session history. */}
-          <div className={tab === 'testing' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-            <ApiTester prefill={testingPrefill} />
+          <div className={viewClass('explorer')}>
+            <ErrorBoundary compact label="API Explorer">
+              <ApiExplorer
+                active={tab === 'explorer'}
+                onAskAI={handleAskAI}
+                focusEndpoint={explorerFocus}
+                onFocusConsumed={() => setExplorerFocus(null)}
+              />
+            </ErrorBoundary>
+          </div>
+          <div className={viewClass('testing')}>
+            <ErrorBoundary compact label="API Testing">
+              <ApiTester prefill={testingPrefill} />
+            </ErrorBoundary>
           </div>
           {graphVisited && (
-            <div className={tab === 'graph' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-              <Suspense
-                fallback={
-                  <p className="px-6 py-10 text-sm text-slate-300" role="status">
-                    Loading the Graph view…
-                  </p>
-                }
+            <div className={viewClass('graph')}>
+              <ErrorBoundary
+                compact
+                label="Graph"
+                onReset={() => setGraphAttempt((attempt) => attempt + 1)}
               >
-                <GraphView onOpenEndpoint={handleSourceSelect} />
-              </Suspense>
+                <Suspense
+                  fallback={
+                    <p className="px-6 py-10 text-sm text-slate-300" role="status">
+                      Loading the Graph view…
+                    </p>
+                  }
+                >
+                  <GraphView active={tab === 'graph'} onOpenEndpoint={handleSourceSelect} />
+                </Suspense>
+              </ErrorBoundary>
             </div>
           )}
-          {tab === 'flow' && <FlowTracer />}
-          <div className={tab === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-            <AiChat
-              key={chatResetKey}
-              pendingQuestion={pendingQuestion}
-              onPendingConsumed={() => setPendingQuestion(null)}
-              onNewChat={handleNewChat}
-              onSourceSelect={handleSourceSelect}
-              onSourceTest={handleSourceTest}
-            />
+          <div className={viewClass('flow')}>
+            <ErrorBoundary compact label="Flow Tracer">
+              <FlowTracer active={tab === 'flow'} />
+            </ErrorBoundary>
+          </div>
+          <div className={viewClass('chat')}>
+            <ErrorBoundary compact label="AI Chat">
+              <AiChat
+                key={chatResetKey}
+                pendingQuestion={pendingQuestion}
+                onPendingConsumed={() => setPendingQuestion(null)}
+                onNewChat={handleNewChat}
+                onSourceSelect={handleSourceSelect}
+                onSourceTest={handleSourceTest}
+              />
+            </ErrorBoundary>
           </div>
         </main>
         <MobileTabBar tab={tab} onTab={handleTab} />

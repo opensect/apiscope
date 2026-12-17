@@ -3,8 +3,9 @@ import { truncateLabel } from './graphUtils'
 /**
  * One node in the graph canvas. Shape carries meaning, not just colour:
  * services/beans/endpoints are circles, databases/tables are rounded
- * rectangles, external systems are diamonds. The node is focusable and
- * Enter/Space selects it, so the graph is usable without a mouse.
+ * rectangles, external systems are diamonds. Keyboard users get one
+ * canvas tab stop with arrow keys (plus the List view), not one tab
+ * stop per node.
  */
 export default function GraphNode({
   node,
@@ -35,7 +36,7 @@ export default function GraphNode({
     <g
       transform={`translate(${x}, ${y})`}
       opacity={opacity}
-      tabIndex={0}
+      tabIndex={-1}
       role="button"
       aria-label={node.ariaLabel ?? node.label}
       aria-pressed={selected}
@@ -80,7 +81,7 @@ export default function GraphNode({
         <text
           textAnchor="middle"
           dominantBaseline="central"
-          fontSize={Math.max(10, radius * 0.72)}
+          fontSize={Math.max(12, radius * 0.72)}
           fontWeight="700"
           fill="#ffffff"
           pointerEvents="none"
@@ -103,8 +104,8 @@ export default function GraphNode({
       )}
       {node.errors > 0 && (
         <g transform={`translate(${-radius * 0.85}, ${-radius * 0.85})`} pointerEvents="none">
-          <circle r={8} fill="#ef4444" stroke="#0f1117" strokeWidth={1.5} />
-          <text textAnchor="middle" dominantBaseline="central" fontSize={9} fontWeight="700" fill="#fff">
+          <circle r={10} fill="#ef4444" stroke="#0f1117" strokeWidth={1.5} />
+          <text textAnchor="middle" dominantBaseline="central" fontSize={12} fontWeight="700" fill="#fff">
             {node.errors > 99 ? '99+' : node.errors}
           </text>
         </g>
@@ -126,7 +127,7 @@ export default function GraphNode({
         <text
           y={radius + 29}
           textAnchor="middle"
-          fontSize={10.5}
+          fontSize={12}
           fill="#94a3b8"
           stroke="#0f1117"
           strokeWidth={3}

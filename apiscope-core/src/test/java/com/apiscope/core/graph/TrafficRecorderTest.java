@@ -105,4 +105,37 @@ class TrafficRecorderTest {
         assertThat(snapshot.endpoints().get(0).method()).isEqualTo("GET");
         assertThat(snapshot.endpoints().get(0).avgMs()).isEqualTo(0.0);
     }
+
+    @Test
+    void idleSeriesExpireSoCapIsNotHeldForever() {
+        // 10s buckets, keep 3, at most 2 endpoints.
+        TrafficRecorder recorder = new TrafficRecorder(10, 3, 2);
+        recorder.record("GET", "/api/a", 200, 10, T0);
+        recorder.record("GET", "/api/b", 200, 10, T0);
+        recorder.record("GET", "/api/c", 200, 10, T0);
+        assertThat(recorder.snapshot(60, T0).truncated()).isTrue();
+
+        // After the retention window the idle series expire and a new
+        // endpoint is tracked again.
+        long later = T0 + 10 * 10_000L;
+        recorder.record("GET", "/api/c", 200, 10, later);
+        var snapshot = recorder.snapshot(60, later);
+        assertThat(snapshot.truncated()).isFalse();
+        assertThat(snapshot.endpoints())
+                .extracting(e -> e.path()).containsExactly("/api/c");
+    }
+
+    @Test
+    void outOfOrderSampleInsertsMissingBucketInOrder() {
+        TrafficRecorder recorder = new TrafficRecorder(10, 180, 500);
+        recorder.record("GET", "/api/orders", 200, 100, T0 + 20_000);
+        recorder.record("GET", "/api/orders", 200, 100, T0); // out of order
+
+        var endpoint = recorder.snapshot(60, T0 + 20_000).endpoints().get(0);
+        assertThat(endpoint.totalRequests()).isEqualTo(2);
+        assertThat(endpoint.buckets()).hasSize(2);
+        assertThat(endpoint.buckets().get(0).startEpochMs()).isEqualTo(T0);
+        assertThat(endpoint.buckets().get(1).startEpochMs()).isEqualTo(T0 + 20_000);
+    }
+
 }

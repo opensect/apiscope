@@ -84,4 +84,16 @@ class LlmSettingsKeyResolutionTest {
         assertThat(settings.chat().toString()).doesNotContain("super-secret-value");
         assertThat(settings.toString()).doesNotContain("super-secret-value");
     }
+
+    @org.junit.jupiter.api.Test
+    void sideToStringStripsUrlUserinfo() {
+        var side = new LlmSettings.Side("gemini", "model",
+                "https://user:pass@example.com/v1", "secret-key",
+                true, true, "GEMINI_API_KEY", "dep", null);
+
+        org.assertj.core.api.Assertions.assertThat(side.toString())
+                .doesNotContain("user:pass", "secret-key")
+                .contains("***@example.com");
+    }
+
 }

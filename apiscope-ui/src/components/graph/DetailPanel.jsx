@@ -95,14 +95,22 @@ export function EndpointLinks({ endpoints, onOpenEndpoint, emptyText }) {
           {onOpenEndpoint && (
             <button
               type="button"
-              onClick={() => onOpenEndpoint({ method: endpoint.method, path: endpoint.path })}
+              onClick={() =>
+                onOpenEndpoint({
+                  method: endpoint.method,
+                  path: endpoint.path,
+                  serviceName: endpoint.serviceName ?? undefined,
+                })
+              }
               className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line-strong bg-ink-800 px-2 py-1 text-xs font-semibold text-slate-200 transition-colors hover:border-violet-500/50 hover:text-white"
             >
               <ExternalLink size={12} aria-hidden="true" /> Open in Explorer
             </button>
           )}
-          {(endpoint.controller || endpoint.viaRepository) && (
+          {(endpoint.serviceName || endpoint.controller || endpoint.viaRepository) && (
             <p className="w-full text-xs text-slate-400">
+              {endpoint.serviceName && <>Service: {endpoint.serviceName}</>}
+              {endpoint.serviceName && (endpoint.controller || endpoint.viaRepository) && ' · '}
               {endpoint.controller && <>Controller: {endpoint.controller}</>}
               {endpoint.controller && endpoint.viaRepository && ' · '}
               {endpoint.viaRepository && <>via {endpoint.viaRepository}</>}

@@ -32,6 +32,9 @@ import java.util.Optional;
 @RequestMapping("/apiscope/api/testing")
 public class MockDataController {
 
+    /** Matches the peer endpoint parser's path cap. */
+    static final int MAX_PATH_LENGTH = 1000;
+
     private final EndpointRepository endpointRepository;
     private final MockDataPort mockDataPort;
     private final ObjectProvider<AggregatedEndpointRepository> aggregatedProvider;
@@ -54,7 +57,10 @@ public class MockDataController {
     public ResponseEntity<?> mockData(@RequestBody(required = false) MockDataRequest request) {
         if (request != null && ((request.httpMethod() != null
                         && request.httpMethod().length() > 10)
-                || (request.path() != null && request.path().length() > 500)
+                // Peer parser accepts paths up to 1000 chars; the mock-data
+                // cap must not be stricter or peer endpoints with long
+                // paths could never generate mock data.
+                || (request.path() != null && request.path().length() > MAX_PATH_LENGTH)
                 || (request.serviceName() != null
                         && request.serviceName().length() > 100))) {
             return ResponseEntity.badRequest()

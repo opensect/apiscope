@@ -69,7 +69,8 @@ class MockResponseParserTest {
         assertThat(values).isPresent();
         assertThat(values.get().pathParams()).containsOnlyKeys("id");
         assertThat(values.get().queryParams()).isEmpty();
-        assertThat(values.get().headers()).containsOnlyKeys("X-Test");
+        // X-Test is not a declared header parameter: dropped.
+        assertThat(values.get().headers()).isEmpty();
         assertThat(values.get().body()).containsOnlyKeys("name", "password");
     }
 
@@ -95,4 +96,84 @@ class MockResponseParserTest {
         assertThat(values).isPresent();
         assertThat(values.get().body()).isNull();
     }
+
+    @Test
+    void headersAllowlistedToDeclaredPlusContentTypeAndAuthorization() {
+        var endpoint = new com.apiscope.core.scanner.ApiEndpointMetadata(
+                "/api/users/{id}", "POST", "UserController", "com.example.user",
+                "createUser", "Create a user",
+                java.util.List.of("id"), java.util.List.of(), java.util.List.of(),
+                null, java.util.List.of(), "UserResponse", false, false, null,
+                java.util.List.of(), java.util.List.of(),
+                java.util.List.of(new com.apiscope.core.scanner.ApiEndpointMetadata
+                        .ParamInfo("X-Tenant", true)),
+                java.util.List.of(), java.util.List.of());
+        Optional<Values> values = parser.parse("""
+                {"pathParams":{"id":"1"},"queryParams":{},
+                 "headers":{"X-Tenant":"acme","Content-Type":"application/json",
+                            "X-ApiScope-Peer-Token":"leak","Forwarded":"for=1.2.3.4",
+                            "X-Real-IP":"1.2.3.4","X-Original-URL":"/admin",
+                            "X-Custom":"nope"},
+                 "body":null}
+                """, endpoint);
+
+        assertThat(values).isPresent();
+        assertThat(values.get().headers())
+                .containsOnlyKeys("X-Tenant", "Content-Type");
+    }
+
+    @Test
+    void numericSecretLookingFieldsKeepNumericValues() {
+        var endpoint = new com.apiscope.core.scanner.ApiEndpointMetadata(
+                "/api/tokens", "POST", "TokenController", "com.example",
+                "create", "Create", java.util.List.of(), java.util.List.of(),
+                java.util.List.of(), "TokenRequest",
+                java.util.List.of(
+                        new com.apiscope.core.scanner.ApiEndpointMetadata
+                                .RequestBodyField("tokenCount", "int"),
+                        new com.apiscope.core.scanner.ApiEndpointMetadata
+                                .RequestBodyField("passwordLength", "int"),
+                        new com.apiscope.core.scanner.ApiEndpointMetadata
+                                .RequestBodyField("accessToken", "String")),
+                "TokenResponse");
+        Optional<Values> values = parser.parse("""
+                {"pathParams":{},"queryParams":{},"headers":{},
+                 "body":{"tokenCount":5,"passwordLength":12,
+                         "accessToken":"real-looking"}}
+                """, endpoint);
+
+        assertThat(values).isPresent();
+        assertThat(values.get().body())
+                .containsEntry("tokenCount", 5L)
+                .containsEntry("passwordLength", 12L)
+                .containsEntry("accessToken", "test-token-123");
+    }
+
+    @Test
+    void nonFiniteDecimalsAndFractionalIntegersRejected() {
+        var endpoint = new com.apiscope.core.scanner.ApiEndpointMetadata(
+                "/api/measure", "POST", "MeasureController", "com.example",
+                "create", "Create", java.util.List.of(), java.util.List.of(),
+                java.util.List.of(), "MeasureRequest",
+                java.util.List.of(
+                        new com.apiscope.core.scanner.ApiEndpointMetadata
+                                .RequestBodyField("ratio", "double"),
+                        new com.apiscope.core.scanner.ApiEndpointMetadata
+                                .RequestBodyField("count", "int")),
+                "MeasureResponse");
+
+        var nan = parser.parse("""
+                {"body":{"ratio":"NaN","count":1.9}}
+                """, endpoint);
+        assertThat(nan).isPresent();
+        assertThat(nan.get().body()).isEmpty();
+
+        var infinity = parser.parse("""
+                {"body":{"ratio":"Infinity","count":2.0}}
+                """, endpoint);
+        assertThat(infinity).isPresent();
+        assertThat(infinity.get().body()).containsOnlyKeys("count")
+                .containsEntry("count", 2L);
+    }
+
 }

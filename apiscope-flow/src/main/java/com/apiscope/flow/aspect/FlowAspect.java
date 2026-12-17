@@ -7,6 +7,7 @@ import com.apiscope.flow.sql.SqlCapture;
 import com.apiscope.flow.tracing.TraceContext;
 import com.apiscope.flow.tracing.TraceContextHolder;
 import com.apiscope.flow.tracing.TraceParent;
+import com.apiscope.flow.tracing.SqlSanitizer;
 import com.apiscope.flow.tracing.TracingService;
 import org.springframework.beans.factory.ObjectProvider;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,7 +18,7 @@ import org.aspectj.lang.reflect.MethodSignature;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.annotation.AnnotatedElementUtils;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Controller;
 import org.springframework.stereotype.Repository;
 import org.springframework.stereotype.Service;
 import org.springframework.web.bind.annotation.RestController;
@@ -27,12 +28,20 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Spring AOP aspect that intercepts public method calls on {@code @Service},
- * {@code @RestController}, and {@code @Repository} beans belonging to the host application
- * during a traced HTTP request.
+ * {@code @RestController}, {@code @Controller}, and {@code @Repository} beans
+ * belonging to the host application during a traced HTTP request.
+ * Plain {@code @Component} beans are deliberately not advised: that
+ * would trace infrastructure components too. ({@code resolveLayer}
+ * still labels such a bean {@code COMPONENT} if it is ever reached
+ * through a meta-annotation.) {@code Object} methods
+ * ({@code toString}/{@code hashCode}/{@code equals}/…) never become
+ * steps.
  *
  * <p>A request is considered "traced" only if the incoming HTTP request carries the header
  * {@code X-Flow-Trace-Id} naming a trace that is actually registered and still
@@ -53,7 +62,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  * preserved exactly.
  */
 @Aspect
-@Component
 public class FlowAspect {
 
     private static final Logger log = LoggerFactory.getLogger(FlowAspect.class);
@@ -66,7 +74,22 @@ public class FlowAspect {
     private final ObjectProvider<TracingService> tracingServiceProvider;
 
     /** Per-trace step counters so each step gets a unique ascending index. */
-    private final Map<String, AtomicInteger> stepCounters = new ConcurrentHashMap<>();
+    private final Map<String, StepCounter> stepCounters = new ConcurrentHashMap<>();
+
+    /** Layer label per bean class; annotation lookups are not per-call. */
+    private final Map<Class<?>, String> layerCache = new ConcurrentHashMap<>();
+
+    /** Step counters older than this are swept (leak backstop). */
+    private static final long STEP_COUNTER_TTL_MS = 300_000L;
+    private final AtomicLong lastCounterSweepMs = new AtomicLong(0L);
+
+    private record StepCounter(AtomicInteger count, long createdAtMs,
+                               AtomicBoolean closed) {
+        StepCounter() {
+            this(new AtomicInteger(0), System.currentTimeMillis(),
+                    new AtomicBoolean(false));
+        }
+    }
 
     public FlowAspect(TraceEventSink sink, TraceSerializer serializer,
                       ObjectProvider<TracingService> tracingServiceProvider) {
@@ -82,12 +105,16 @@ public class FlowAspect {
     @Around("""
             (within(@org.springframework.stereotype.Service *)
              || within(@org.springframework.web.bind.annotation.RestController *)
+             || within(@org.springframework.stereotype.Controller *)
              || within(@org.springframework.stereotype.Repository *))
             && !within(com.apiscope.flow..*)
             && !within(com.apiscope.core..*)
             && !within(com.apiscope.autoconfigure..*)
             """)
     public Object traceMethodCall(ProceedingJoinPoint pjp) throws Throwable {
+        if (isObjectMethod(pjp)) {
+            return pjp.proceed();
+        }
         String traceId = resolveTraceId();
         boolean sseActive = traceId != null && isTraceActive(traceId);
         // Distributed tracing: a trace context on this thread (inbound
@@ -138,7 +165,7 @@ public class FlowAspect {
                         inputJson, null, durationMs, "ERROR", safeErrorMessage(ex), queries));
             }
             recordSpansQuietly(tracing, spanContext, className, methodName,
-                    ex.getClass().getSimpleName(), queries, start);
+                    ex.getClass().getSimpleName(), start);
             if (spanContext != null) TraceContextHolder.pop();
             throw ex;
         }
@@ -148,10 +175,11 @@ public class FlowAspect {
         if (sseActive) {
             pushStepQuietly(traceId, new TraceEvent(
                     traceId, stepIndex, layer, className, methodName,
-                    inputJson, safeSerializeValue(result), durationMs, "EXIT", null, queries));
+                    inputJson, safeSerializeValue(result, methodName),
+                    durationMs, "EXIT", null, queries));
         }
         recordSpansQuietly(tracing, spanContext, className, methodName,
-                null, queries, start);
+                null, start);
         if (spanContext != null) TraceContextHolder.pop();
         return result;
     }
@@ -217,16 +245,23 @@ public class FlowAspect {
 
     private String safeSerializeArgs(ProceedingJoinPoint pjp) {
         try {
-            return serializer.serializeArgs(pjp.getArgs());
+            String[] paramNames = null;
+            try {
+                paramNames = ((MethodSignature) pjp.getSignature())
+                        .getParameterNames();
+            } catch (Throwable ignored) {
+                // Names unavailable: field-level redaction still applies.
+            }
+            return serializer.serializeArgs(pjp.getArgs(), paramNames);
         } catch (Throwable t) {
             logTracingFailure("args serialization", t);
             return "\"<unserializable>\"";
         }
     }
 
-    private String safeSerializeValue(Object result) {
+    private String safeSerializeValue(Object result, String methodName) {
         try {
-            return serializer.serializeValue(result);
+            return serializer.serializeValue(result, methodName);
         } catch (Throwable t) {
             logTracingFailure("result serialization", t);
             return "\"<unserializable>\"";
@@ -250,7 +285,11 @@ public class FlowAspect {
     private List<String> drainQuietly(boolean captureStarted) {
         if (!captureStarted) return List.of();
         try {
-            return SqlCapture.drain();
+            // Step payloads carry sanitized SQL only — literals (which
+            // can hold personal data/secrets) never reach the UI.
+            return SqlCapture.drain().stream()
+                    .map(SqlSanitizer::sanitize)
+                    .toList();
         } catch (Throwable t) {
             logTracingFailure("SQL capture drain", t);
             return List.of();
@@ -260,7 +299,7 @@ public class FlowAspect {
     /** Internal method span + db spans for captured SQL; failure-isolated. */
     private void recordSpansQuietly(TracingService tracing, TraceContext spanContext,
                                     String className, String methodName, String errorType,
-                                    List<String> queries, long startMs) {
+                                    long startMs) {
         if (tracing == null || spanContext == null) return;
         try {
             long endMs = System.currentTimeMillis();
@@ -268,7 +307,7 @@ public class FlowAspect {
                     errorType, startMs, endMs);
             // Db spans are recorded once by TracingFilter from the outer
             // SQL capture session, so nested method drains cannot duplicate
-            // them. (queries is used for the SSE step above.)
+            // them.
         } catch (Throwable t) {
             logTracingFailure("span recording", t);
         }
@@ -310,32 +349,63 @@ public class FlowAspect {
     private String resolveLayer(Object target) {
         if (target == null) return "COMPONENT";
         try {
-            Class<?> cls = target.getClass();
-            if (AnnotatedElementUtils.findMergedAnnotation(cls, RestController.class) != null) {
-                return "CONTROLLER";
-            }
-            if (AnnotatedElementUtils.findMergedAnnotation(cls, Service.class) != null) {
-                return "SERVICE";
-            }
-            if (AnnotatedElementUtils.findMergedAnnotation(cls, Repository.class) != null) {
-                return "REPOSITORY";
-            }
-            return "COMPONENT";
+            return layerCache.computeIfAbsent(target.getClass(), cls -> {
+                if (AnnotatedElementUtils.findMergedAnnotation(cls, RestController.class) != null
+                        || AnnotatedElementUtils.findMergedAnnotation(cls, Controller.class) != null) {
+                    return "CONTROLLER";
+                }
+                if (AnnotatedElementUtils.findMergedAnnotation(cls, Service.class) != null) {
+                    return "SERVICE";
+                }
+                if (AnnotatedElementUtils.findMergedAnnotation(cls, Repository.class) != null) {
+                    return "REPOSITORY";
+                }
+                return "COMPONENT";
+            });
         } catch (Throwable t) {
             logTracingFailure("layer resolution", t);
             return "COMPONENT";
         }
     }
 
-    /** Get or create a step counter for the trace and return the next index. */
+    /** {@code Object} methods (toString/hashCode/equals/…) are never steps. */
+    private boolean isObjectMethod(ProceedingJoinPoint pjp) {
+        try {
+            return ((MethodSignature) pjp.getSignature()).getMethod()
+                    .getDeclaringClass() == Object.class;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Get or create a step counter for the trace and return the next
+     * index. Create-and-check is atomic ({@code compute}): a counter
+     * the executor already closed is replaced rather than resurrected,
+     * and the TTL sweep bounds any entry created after the executor's
+     * final clear (async host threads) so counters cannot leak.
+     */
     private int nextStep(String traceId) {
         try {
-            return stepCounters.computeIfAbsent(traceId, id -> new AtomicInteger(0))
-                               .getAndIncrement();
+            sweepStepCounters();
+            StepCounter counter = stepCounters.compute(traceId,
+                    (id, existing) -> existing == null || existing.closed().get()
+                            ? new StepCounter() : existing);
+            return counter.count().getAndIncrement();
         } catch (Throwable t) {
             logTracingFailure("step counter", t);
             return -1;
         }
+    }
+
+    /** Throttled eviction of step counters past their TTL. */
+    private void sweepStepCounters() {
+        long now = System.currentTimeMillis();
+        long last = lastCounterSweepMs.get();
+        if (now - last < 60_000L) return;
+        if (!lastCounterSweepMs.compareAndSet(last, now)) return;
+        stepCounters.entrySet().removeIf(entry ->
+                now - entry.getValue().createdAtMs() > STEP_COUNTER_TTL_MS);
     }
 
     /**
@@ -347,7 +417,10 @@ public class FlowAspect {
      */
     public int getAndClearStepCount(String traceId) {
         if (traceId == null) return 0;
-        AtomicInteger counter = stepCounters.remove(traceId);
-        return counter != null ? counter.get() : 0;
+        sweepStepCounters();
+        StepCounter counter = stepCounters.remove(traceId);
+        if (counter == null) return 0;
+        counter.closed().set(true);
+        return counter.count().get();
     }
 }

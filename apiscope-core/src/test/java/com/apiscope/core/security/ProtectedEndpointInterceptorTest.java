@@ -228,4 +228,64 @@ class ProtectedEndpointInterceptorTest {
         assertThat(new AdminTokenChecker(TOKEN).isConfigured()).isTrue();
         assertThat(new AdminTokenChecker(null).isConfigured()).isFalse();
     }
+
+    @Test
+    void encodedAndSemicolonVariantsCannotBypassProtection() throws Exception {
+        // Spring routes the decoded lookup path, so these all reach the
+        // reindex controller; the interceptor must see through them.
+        for (String variant : List.of(
+                "/apiscope/api/admin/%72eindex",
+                "/apiscope/api/admin/reindex;foo",
+                "/apiscope/api/admin/reindex;foo=bar/",
+                "/apiscope/api//admin/reindex")) {
+            Result remote = post(settings(null, false, false), null,
+                    variant, REMOTE, null);
+            assertThat(remote.allowed()).as(variant).isFalse();
+            assertThat(remote.status()).as(variant).isEqualTo(403);
+            Result loopback = post(settings(null, false, false), null,
+                    variant, "127.0.0.1", null);
+            assertThat(loopback.allowed()).as(variant).isTrue();
+        }
+    }
+
+    @Test
+    void peerTokenVerifiedOnEndpointsWhenConfigured() throws Exception {
+        ProtectionSettings withPeerToken = new ProtectionSettings(
+                "admin-token", false, false, List.of(), "peer-token");
+        String path = ProtectedEndpoints.ENDPOINTS_PATH;
+
+        // Remote without any token: refused.
+        Result denied = call(withPeerToken, null, "GET", path, REMOTE, null, null);
+        assertThat(denied.allowed()).isFalse();
+        assertThat(denied.status()).isEqualTo(403);
+        assertThat(denied.body()).contains("X-ApiScope-Peer-Token");
+
+        // Loopback (local UI) unaffected.
+        assertThat(call(withPeerToken, null, "GET", path, "127.0.0.1", null, null)
+                .allowed()).isTrue();
+        // Admin token also passes.
+        assertThat(call(withPeerToken, null, "GET", path, REMOTE, null, "admin-token")
+                .allowed()).isTrue();
+
+        // Valid peer token passes; wrong one does not.
+        var interceptor = new ProtectedEndpointInterceptor(withPeerToken,
+                new AuthenticatedUserDetector(() -> null));
+        MockHttpServletRequest peerRequest =
+                new MockHttpServletRequest("GET", path);
+        peerRequest.setRemoteAddr(REMOTE);
+        peerRequest.addHeader("X-ApiScope-Peer-Token", "peer-token");
+        assertThat(interceptor.preHandle(peerRequest,
+                new MockHttpServletResponse(), new Object())).isTrue();
+        MockHttpServletRequest badPeerRequest =
+                new MockHttpServletRequest("GET", path);
+        badPeerRequest.setRemoteAddr(REMOTE);
+        badPeerRequest.addHeader("X-ApiScope-Peer-Token", "wrong");
+        assertThat(interceptor.preHandle(badPeerRequest,
+                new MockHttpServletResponse(), new Object())).isFalse();
+
+        // No peer token configured: existing behaviour, remote allowed.
+        assertThat(call(settings(null, false, false), null, "GET", path,
+                REMOTE, null, null).allowed()).isTrue();
+    }
+
 }

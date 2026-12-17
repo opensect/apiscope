@@ -8,7 +8,6 @@ import org.springframework.boot.web.context.WebServerInitializedEvent;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ApplicationListener;
 import org.springframework.core.env.Environment;
-import org.springframework.stereotype.Component;
 
 import jakarta.servlet.ServletContext;
 import java.net.URI;
@@ -40,12 +39,16 @@ import java.util.Map;
  * (loopback unless a specific bind address is configured). Management-server
  * events are ignored so a separate management port is never targeted.
  */
-@Component
 public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedEvent> {
 
     private static final Logger log = LoggerFactory.getLogger(FlowUrlBuilder.class);
 
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+
+    /** Length caps, consistent with the execute controllers. */
+    static final int MAX_PATH_CHARS = 500;
+    static final int MAX_PARAM_VALUE_CHARS = 500;
+    static final int MAX_QUERY_CHARS = 4_000;
 
     private final Environment environment;
 
@@ -100,7 +103,9 @@ public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedE
         String contextPath = encodedContextPath();
         // Scanned endpoint paths already include the context path (that is
         // the path clients call); do not prepend it twice.
-        if (!contextPath.isEmpty() && encodedPath.startsWith(contextPath + "/")) {
+        if (!contextPath.isEmpty()
+                && (encodedPath.equals(contextPath)
+                        || encodedPath.startsWith(contextPath + "/"))) {
             encodedPath = encodedPath.substring(contextPath.length());
         }
         String query = encodedQuery(request.queryParams());
@@ -201,21 +206,36 @@ public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedE
 
     private String expandPath(String path, Map<String, String> pathParams) {
         validatePathSyntax(path, "path");
+        if (path.length() > MAX_PATH_CHARS) {
+            throw new IllegalArgumentException(
+                    "path is too long (max " + MAX_PATH_CHARS + " characters)");
+        }
 
         StringBuilder out = new StringBuilder(path.length());
         int i = 0;
         while (i < path.length()) {
             char c = path.charAt(i);
             if (c == '{') {
-                int close = path.indexOf('}', i + 1);
+                int close = templateClose(path, i);
                 if (close < 0) {
                     throw new IllegalArgumentException("Unresolved path parameter in path: " + path);
                 }
-                String name = path.substring(i + 1, close);
+                String template = path.substring(i + 1, close);
+                int colon = template.indexOf(':');
+                String name = colon < 0 ? template : template.substring(0, colon);
+                String regex = colon < 0 ? null : template.substring(colon + 1);
                 validateParamName(name, path);
                 String value = pathParams != null ? pathParams.get(name) : null;
                 if (value == null || value.isBlank()) {
                     throw new IllegalArgumentException("Missing path parameter: " + name);
+                }
+                if (value.length() > MAX_PARAM_VALUE_CHARS) {
+                    throw new IllegalArgumentException("Path parameter " + name
+                            + " is too long (max " + MAX_PARAM_VALUE_CHARS
+                            + " characters)");
+                }
+                if (regex != null && !regex.isBlank()) {
+                    validateAgainstRegex(name, value, regex, path);
                 }
                 // Encoded as one segment and appended directly: the value can
                 // never introduce '/', '?', '#', '@' or another {token}.
@@ -238,6 +258,53 @@ public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedE
     }
 
     /**
+     * Index of the {@code }} closing the template opened at
+     * {@code open}, honouring nested braces in regex quantifiers
+     * ({@code {id:\\d{2}}}), character classes and escapes.
+     * Returns -1 when unterminated.
+     */
+    private int templateClose(String path, int open) {
+        int depth = 0;
+        boolean inClass = false;
+        for (int i = open; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '\\') {
+                i++; // escaped char never affects nesting
+                continue;
+            }
+            if (inClass) {
+                if (c == ']') inClass = false;
+                continue;
+            }
+            if (c == '[') {
+                inClass = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    /** A {@code {name:regex}} value must match, as Spring routing requires. */
+    private void validateAgainstRegex(String name, String value,
+                                      String regex, String path) {
+        java.util.regex.Pattern pattern;
+        try {
+            pattern = java.util.regex.Pattern.compile(regex);
+        } catch (java.util.regex.PatternSyntaxException ex) {
+            throw new IllegalArgumentException(
+                    "Invalid path parameter pattern in path: " + path);
+        }
+        if (!pattern.matcher(value).matches()) {
+            throw new IllegalArgumentException("Path parameter " + name
+                    + " does not match the pattern in the path (" + regex + ")");
+        }
+    }
+
+    /**
      * Reject anything that could escape the validated authority or smuggle a
      * query/fragment: the path must start with a single '/', and must not
      * contain '@', '//', '\\', '?', '#' or control characters.
@@ -249,15 +316,22 @@ public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedE
         if (!path.startsWith("/") || path.startsWith("//")) {
             throw new IllegalArgumentException(what + " must start with a single '/': " + path);
         }
+        int templateDepth = 0;
         for (int i = 0; i < path.length(); i++) {
             char c = path.charAt(i);
             if (c < 0x20 || c == 0x7F) {
                 throw new IllegalArgumentException(what + " contains control characters");
             }
-            if (c == '@' || c == '\\' || c == '?' || c == '#') {
+            if (c == '{') templateDepth++;
+            if (c == '}' && templateDepth > 0) templateDepth--;
+            // Inside a {name:regex} template, regex characters such as
+            // backslash are pattern syntax, not path syntax.
+            if (templateDepth == 0
+                    && (c == '@' || c == '\\' || c == '?' || c == '#')) {
                 throw new IllegalArgumentException(what + " contains illegal character '" + c + "': " + path);
             }
-            if (c == '/' && i + 1 < path.length() && path.charAt(i + 1) == '/') {
+            if (templateDepth == 0 && c == '/'
+                    && i + 1 < path.length() && path.charAt(i + 1) == '/') {
                 throw new IllegalArgumentException(what + " must not contain '//': " + path);
             }
         }
@@ -324,12 +398,23 @@ public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedE
         StringBuilder out = new StringBuilder();
         for (Map.Entry<String, String> entry : queryParams.entrySet()) {
             String key = entry.getKey();
-            String value = entry.getValue();
-            if (key == null || key.isBlank() || value == null || value.isBlank()) continue;
+            if (key == null || key.isBlank()) continue;
+            // Blank/null values are meaningful (?q=) and are kept.
+            String value = entry.getValue() == null ? "" : entry.getValue();
+            if (key.length() > MAX_PARAM_VALUE_CHARS
+                    || value.length() > MAX_PARAM_VALUE_CHARS) {
+                throw new IllegalArgumentException("Query parameter " + key
+                        + " is too long (max " + MAX_PARAM_VALUE_CHARS
+                        + " characters)");
+            }
             if (!out.isEmpty()) out.append('&');
             encodeSegmentValue(key, out);
             out.append('=');
             encodeSegmentValue(value, out);
+            if (out.length() > MAX_QUERY_CHARS) {
+                throw new IllegalArgumentException("Query string is too long "
+                        + "(max " + MAX_QUERY_CHARS + " characters)");
+            }
         }
         return out.toString();
     }

@@ -40,7 +40,7 @@ import java.time.Duration;
 public class ApiTestingAutoConfiguration {
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(value = TestingExecutor.class, name = "testingExecutor")
     public TestingExecutor testingExecutor(
             Environment environment,
             @Value("${apiscope.testing.connect-timeout-seconds:5}") long connectTimeoutSeconds,
@@ -56,17 +56,23 @@ public class ApiTestingAutoConfiguration {
                         connection.setInstanceFollowRedirects(false);
                     }
                 };
-        requestFactory.setConnectTimeout(Duration.ofSeconds(connectTimeoutSeconds));
-        requestFactory.setReadTimeout(Duration.ofSeconds(readTimeoutSeconds));
+        // Clamp operator values: negative/overflow settings must never
+        // produce a broken or unbounded client in the host app.
+        requestFactory.setConnectTimeout(Duration.ofSeconds(
+                clamp(connectTimeoutSeconds, 1, 30)));
+        requestFactory.setReadTimeout(Duration.ofSeconds(
+                clamp(readTimeoutSeconds, 1, 300)));
         RestClient restClient = RestClient.builder()
                 .requestFactory(requestFactory)
                 .build();
         return new DefaultTestingExecutor(restClient, new FlowUrlBuilder(environment),
-                maxRequestBodyChars, maxResponseKb * 1024);
+                (int) clamp(maxRequestBodyChars, 1_000, 1_000_000),
+                (int) clamp(maxResponseKb, 1, 8192) * 1024);
     }
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(value = ApiTestingController.class,
+            name = "apiTestingController")
     public ApiTestingController apiTestingController(
             TestingExecutor testingExecutor, Environment environment) {
         // Defence-in-depth: execute stays protected (loopback / admin token /
@@ -74,5 +80,9 @@ public class ApiTestingAutoConfiguration {
         // module's central protection interceptor.
         return new ApiTestingController(testingExecutor,
                 MutatingAccessGuard.fromEnvironment(environment, "API testing"));
+    }
+
+    static long clamp(long value, long min, long max) {
+        return Math.max(min, Math.min(max, value));
     }
 }

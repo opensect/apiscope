@@ -7,9 +7,11 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Square,
   Workflow,
 } from 'lucide-react'
 import BearerTokenRow from '../BearerTokenRow'
+import AdminTokenPrompt from '../AdminTokenPrompt'
 import MethodBadge from '../MethodBadge'
 import { Notice, PrimaryButton, SecondaryButton, StatePanel } from '../Notice'
 import { BODY_METHODS } from '../../api/tryItApi'
@@ -20,6 +22,8 @@ import { useTokens } from '../../hooks/useTokens'
 import { endpointKey } from '../../utils/endpointKey'
 import { describeRequestError, httpStatusLabel } from '../../utils/errors'
 import { isLocalEndpoint } from '../../utils/serviceName'
+import { extractPathParams, missingRequired } from '../../utils/pathParams'
+import { isSecretName } from '../../utils/secretName'
 import FlowChain from './FlowChain'
 import FlowReplayBar from './FlowReplayBar'
 import FlowNodeDetail from './FlowNodeDetail'
@@ -35,11 +39,14 @@ const labelClass = 'text-xs font-semibold tracking-widest text-slate-400 upperca
  * and watch the controller → service → repository → SQL chain light up
  * live. Afterwards, scrub or play back through the steps.
  */
-export default function RequestFlowTab() {
+export default function RequestFlowTab({ active = true }) {
   const { endpoints, loading: endpointsLoading, error: endpointsError, reload: reloadEndpoints } =
     useEndpoints()
-  const { steps, status, finalResponse, error, send, retry, reset } = useFlowTracer()
-  const { status: appStatus } = useStatus()
+  const {
+    steps, status, finalResponse, error, send, retry, reset,
+    stopWatching, needsAdminToken, submitAdminToken, dismissAdminToken,
+  } = useFlowTracer()
+  const { status: appStatus, phase: statusPhase } = useStatus()
   const { bearerToken, setBearerToken } = useTokens()
   const localServiceName = appStatus?.localServiceName ?? appStatus?.tracing?.serviceName
 
@@ -77,13 +84,27 @@ export default function RequestFlowTab() {
   const shownCount = replayCount ?? sortedSteps.length
   const needsBody = selectedEndpoint ? BODY_METHODS.has(selectedEndpoint.httpMethod) : false
   const pathParamNames = useMemo(
-    () => [...(selectedEndpoint?.path ?? '').matchAll(/\{(\w+)\}/g)].map((match) => match[1]),
+    () => extractPathParams(selectedEndpoint?.path),
     [selectedEndpoint],
   )
+  const missing = selectedEndpoint
+    ? missingRequired({
+        path: selectedEndpoint.path,
+        pathParams,
+        requiredQueryParams: selectedEndpoint.requiredQueryParams,
+        queryParams,
+      })
+    : []
+  const selectedStale =
+    selectedKey !== '' && !endpointsLoading && !selectedEndpoint
 
   // Replay playback: advance the scrubber until it reaches the end.
+  // Pauses while this tab/view is hidden.
   useEffect(() => {
-    if (!playing) return undefined
+    if (!active) setPlaying(false)
+  }, [active])
+  useEffect(() => {
+    if (!playing || !active) return undefined
     const timer = setInterval(() => {
       setReplayCount((previous) => {
         const next = (previous ?? 0) + 1
@@ -95,7 +116,7 @@ export default function RequestFlowTab() {
       })
     }, 750)
     return () => clearInterval(timer)
-  }, [playing, sortedSteps.length])
+  }, [playing, sortedSteps.length, active])
 
   const handleSelectEndpoint = (event) => {
     setSelectedKey(event.target.value)
@@ -105,7 +126,7 @@ export default function RequestFlowTab() {
   }
 
   const handleRun = () => {
-    if (!selectedEndpoint) return
+    if (!selectedEndpoint || missing.length > 0) return
     setSelection(null)
     setReplayCount(null)
     setPlaying(false)
@@ -135,6 +156,8 @@ export default function RequestFlowTab() {
       </label>
       <input
         id={`${uid}-${prefix}-${param}`}
+        type={isSecretName(param) ? 'password' : 'text'}
+        autoComplete="off"
         value={values[param] || ''}
         onChange={(event) => setValues((prev) => ({ ...prev, [param]: event.target.value }))}
         placeholder={param}
@@ -177,7 +200,7 @@ export default function RequestFlowTab() {
             onChange={setSearch}
             placeholder="Filter endpoints…"
           />
-          <PrimaryButton onClick={handleRun} disabled={!selectedEndpoint || running}>
+          <PrimaryButton onClick={handleRun} disabled={!selectedEndpoint || running || missing.length > 0}>
             {running ? (
               <>
                 <Loader2 size={15} className="animate-spin" aria-hidden="true" /> Tracing…
@@ -188,7 +211,12 @@ export default function RequestFlowTab() {
               </>
             )}
           </PrimaryButton>
-          {(status === 'done' || status === 'error') && (
+          {running && (
+            <SecondaryButton onClick={stopWatching}>
+              <Square size={14} aria-hidden="true" /> Stop watching
+            </SecondaryButton>
+          )}
+          {(status === 'done' || status === 'error' || status === 'stopped') && (
             <SecondaryButton onClick={handleReset}>
               <RotateCcw size={14} aria-hidden="true" /> Reset
             </SecondaryButton>
@@ -207,6 +235,36 @@ export default function RequestFlowTab() {
         {search && !endpointsLoading && (
           <p className="mt-2 text-xs text-slate-400">
             {filtered.length} endpoint{filtered.length === 1 ? '' : 's'} match “{search}”.
+          </p>
+        )}
+
+        {needsAdminToken && (
+          <div className="mt-3">
+            <AdminTokenPrompt
+              title="An admin token is required to start a trace"
+              actionLabel="start the trace"
+              rejected={needsAdminToken.rejected}
+              onSubmit={submitAdminToken}
+              onDismiss={dismissAdminToken}
+            />
+          </div>
+        )}
+        {selectedStale && (
+          <p role="status" className="mt-3 text-sm font-medium text-amber-200">
+            That endpoint is no longer in the local list — pick an endpoint
+            above. Run stays disabled until you do.
+          </p>
+        )}
+        {missing.length > 0 && !running && (
+          <p role="status" className="mt-3 text-sm font-medium text-amber-200">
+            Fill in {missing.join(', ')} before running — required
+            parameters are never sent blank or as placeholder names.
+          </p>
+        )}
+        {status === 'stopped' && (
+          <p role="status" className="mt-3 text-sm text-amber-200">
+            Stopped watching. The backend request was not cancelled and
+            may still have completed.
           </p>
         )}
 
@@ -272,11 +330,24 @@ export default function RequestFlowTab() {
         </Notice>
       )}
       {!endpointsLoading && !endpointsError && localEndpoints.length === 0 && (
-        <StatePanel icon={Workflow} title="No local endpoints found">
+        <StatePanel
+          icon={Workflow}
+          title={
+            endpoints.length === 0
+              ? 'No local endpoints found'
+              : statusPhase === 'loading'
+                ? 'Checking which endpoints are local…'
+                : 'No local endpoints to trace'
+          }
+        >
           <p>
-            APIScope has not scanned any endpoints in this app yet, so there is nothing to
-            trace. Check that your controllers are on the classpath and APIScope is enabled,
-            then reload.
+            {endpoints.length > 0
+              ? 'The scanned endpoints all belong to peer services, and ' +
+                'tracing executes against this app itself, so there is ' +
+                'nothing to trace from here.'
+              : 'APIScope has not scanned any endpoints in this app yet, so there is nothing to ' +
+                'trace. Check that your controllers are on the classpath and APIScope is enabled, ' +
+                'then reload.'}
           </p>
         </StatePanel>
       )}
@@ -287,7 +358,14 @@ export default function RequestFlowTab() {
           icon={AlertCircle}
           title={error.title}
           actions={
-            <SecondaryButton onClick={retry}>
+            <SecondaryButton
+              onClick={() => {
+                setSelection(null)
+                setReplayCount(null)
+                setPlaying(false)
+                retry()
+              }}
+            >
               <RefreshCw size={14} aria-hidden="true" /> Try again
             </SecondaryButton>
           }

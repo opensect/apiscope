@@ -83,4 +83,24 @@ class MockDataControllerTest {
         assertThat(controller.mockData(new MockDataRequest("GET", " "))
                 .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
+
+    @Test
+    void pathLongerThan500CharsIsAccepted() {
+        // Peer parser accepts paths up to 1000 chars; mock-data must too.
+        String longPath = "/api/" + "segment/".repeat(80) + "end";
+        assertThat(longPath.length()).isGreaterThan(500);
+        var endpoint = new com.apiscope.core.scanner.ApiEndpointMetadata(
+                longPath, "GET", "C", "handle", "desc",
+                List.of(), List.of(), List.of(), null, null);
+        MockDataController longController = new MockDataController(
+                () -> List.of(endpoint),
+                e -> new MockDataResponse("llm", "groq", "generated",
+                        new Values(Map.of(), Map.of(), Map.of(), null)));
+
+        ResponseEntity<?> response = longController.mockData(
+                new MockDataRequest("GET", longPath));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
 }

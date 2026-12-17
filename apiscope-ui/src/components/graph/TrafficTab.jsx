@@ -11,22 +11,28 @@ import { GraphErrorNotice, GraphErrorPanel, GraphLoading, GraphWarnings } from '
 import { DetailHeading, EndpointLinks, StatGrid } from './DetailPanel'
 import TrafficHeatmap from './TrafficHeatmap'
 import TrafficChart from './TrafficChart'
-import { formatAgo, formatClock, formatCount, formatMs, formatPercent } from './graphUtils'
+import { formatAgo, formatClock, formatCount, formatMs, formatPercent, formatWindow } from './graphUtils'
 
 /**
  * Traffic tab: busiest-endpoints heatmap over time buckets, plus a
  * per-endpoint chart (request bars, error markers, latency line).
  * Auto-refreshes at the backend's cadence, paused while hidden.
  */
-export default function TrafficTab({ onOpenEndpoint }) {
+export default function TrafficTab({ active = true, onOpenEndpoint }) {
   const [windowMinutes, setWindowMinutes] = useState(60)
   const [selectedKey, setSelectedKey] = useState(null)
-  const [selectedBucket, setSelectedBucket] = useState(null)
-  const now = useNow()
-  const { data, loading, refreshing, error, reload } = useGraphResource(
+  // Bucket identity only ({ endpointKey, startEpochMs }); the bucket
+  // object is re-derived from fresh data so it never goes stale.
+  const [selectedBucketKey, setSelectedBucketKey] = useState(null)
+  const now = useNow(5000, active)
+  const { data, dataKey, loading, refreshing, error, reload } = useGraphResource(
     (signal) => fetchTraffic(windowMinutes, signal),
     `traffic:${windowMinutes}`,
-    { keepPrevious: true, refreshSeconds: (payload) => payload?.refreshSeconds ?? null },
+    {
+      keepPrevious: true,
+      active,
+      refreshSeconds: (payload) => payload?.refreshSeconds ?? null,
+    },
   )
 
   const endpoints = useMemo(
@@ -47,14 +53,33 @@ export default function TrafficTab({ onOpenEndpoint }) {
   const hasTraffic = endpoints.some((endpoint) => (endpoint.total ?? 0) > 0)
 
   const handleSelect = (endpoint, bucket) => {
-    setSelectedKey(`${endpoint.method} ${endpoint.path}`)
-    setSelectedBucket(bucket)
+    const key = `${endpoint.method} ${endpoint.path}`
+    setSelectedKey(key)
+    setSelectedBucketKey(
+      bucket ? { endpointKey: key, startEpochMs: bucket.startEpochMs } : null,
+    )
   }
+  const selectedBucket =
+    selected && selectedBucketKey?.endpointKey === `${selected.method} ${selected.path}`
+      ? (selected.buckets.find(
+          (bucket) => bucket.startEpochMs === selectedBucketKey.startEpochMs,
+        ) ?? null)
+      : null
+  const bucketGone =
+    selectedBucketKey != null &&
+    selected != null &&
+    selectedBucketKey.endpointKey === `${selected.method} ${selected.path}` &&
+    selectedBucket == null
+  const windowOptions = data?.windowOptionsMinutes ?? DEFAULT_WINDOW_OPTIONS
+  const dataWindowMinutes =
+    dataKey?.startsWith('traffic:') ? Number(dataKey.split(':')[1]) : null
+  const showingOtherWindow =
+    data != null && dataWindowMinutes != null && dataWindowMinutes !== windowMinutes
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <WindowSelector options={DEFAULT_WINDOW_OPTIONS} value={windowMinutes} onChange={setWindowMinutes} />
+        <WindowSelector options={windowOptions} value={windowMinutes} onChange={setWindowMinutes} />
         <div className="ml-auto flex items-center gap-2">
           {data?.generatedAtEpochMs && (
             <p className="text-xs text-slate-400" role="status">
@@ -73,10 +98,21 @@ export default function TrafficTab({ onOpenEndpoint }) {
 
       {loading && !data && <GraphLoading label="Loading endpoint traffic…" />}
       {error && !data && (
-        <GraphErrorPanel error={error} what="load endpoint traffic" onRetry={reload} />
+        <GraphErrorPanel error={error} what="load endpoint traffic" onRetry={reload} resource="traffic" />
       )}
       {error && data && (
-        <GraphErrorNotice error={error} what="refresh endpoint traffic" onRetry={reload} />
+        <GraphErrorNotice error={error} what="refresh endpoint traffic" onRetry={reload} resource="traffic" />
+      )}
+      {showingOtherWindow && (
+        <Notice tone="info" title={loading || refreshing ? 'Loading the new time window…' : 'Showing the previous time window'}>
+          <p>
+            The heatmap below still shows the {formatWindow(dataWindowMinutes)}{' '}
+            window
+            {error
+              ? ` because the ${formatWindow(windowMinutes)} window failed to load.`
+              : ` while the ${formatWindow(windowMinutes)} window loads.`}
+          </p>
+        </Notice>
       )}
       {data && <GraphWarnings truncated={data.truncated} />}
 
@@ -128,7 +164,12 @@ export default function TrafficTab({ onOpenEndpoint }) {
                   endpoint={selected}
                   bucketStarts={bucketStarts}
                   selectedBucketStart={selectedBucket?.startEpochMs ?? null}
-                  onSelectBucket={setSelectedBucket}
+                  onSelectBucket={(bucket) =>
+                    setSelectedBucketKey({
+                      endpointKey: `${selected.method} ${selected.path}`,
+                      startEpochMs: bucket.startEpochMs,
+                    })
+                  }
                 />
                 <div>
                   <StatGrid
@@ -140,6 +181,12 @@ export default function TrafficTab({ onOpenEndpoint }) {
                       p95Ms: selected.p95Ms,
                     }}
                   />
+                  {bucketGone && (
+                    <p className="mt-3 rounded-lg border border-line bg-ink-900 px-3 py-2 text-sm text-slate-300">
+                      The bucket you selected is no longer in this window.
+                      Click a cell to inspect another one.
+                    </p>
+                  )}
                   {selectedBucket && (
                     <p className="mt-3 rounded-lg border border-line bg-ink-900 px-3 py-2 text-sm text-slate-300">
                       Bucket {formatClock(selectedBucket.startEpochMs)}:{' '}
@@ -152,7 +199,7 @@ export default function TrafficTab({ onOpenEndpoint }) {
                   )}
                   <DetailHeading>Open this endpoint</DetailHeading>
                   <EndpointLinks
-                    endpoints={[{ method: selected.method, path: selected.path }]}
+                    endpoints={[{ method: selected.method, path: selected.path, serviceName: selected.serviceName ?? undefined }]}
                     onOpenEndpoint={onOpenEndpoint}
                   />
                   <p className="mt-2 text-xs text-slate-400">

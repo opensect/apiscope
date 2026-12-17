@@ -10,6 +10,7 @@ import EndpointBadges from './EndpointBadges'
 import PageHeader from './PageHeader'
 import BearerTokenRow from './BearerTokenRow'
 import DistributedTrace from './trace/DistributedTrace'
+import AdminTokenPrompt from './AdminTokenPrompt'
 import CopyButton from './CopyButton'
 import { Notice, PrimaryButton, SecondaryButton, SkeletonRows, StatePanel } from './Notice'
 import { useEndpoints } from '../hooks/useEndpoints'
@@ -20,6 +21,8 @@ import { isLocalEndpoint } from '../utils/serviceName'
 import { BODY_METHODS } from '../api/tryItApi'
 import { describeRequestError, httpStatusLabel } from '../utils/errors'
 import { endpointKey } from '../utils/endpointKey'
+import { extractPathParams, missingRequired } from '../utils/pathParams'
+import { isSecretName } from '../utils/secretName'
 
 const inputClass =
   'rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60 disabled:cursor-not-allowed disabled:opacity-60'
@@ -74,14 +77,16 @@ function HowItWorks() {
  * (400/403/404/network), unknown traces, lost connections and timeouts are
  * all explained in plain English with a retry.
  */
-export default function FlowTracer() {
+export default function FlowTracer({ active = true }) {
   const {
     endpoints, loading: endpointsLoading, refreshing: endpointsRefreshing,
     error: endpointsError, reload: reloadEndpoints,
   } = useEndpoints()
-  const { steps, status, finalResponse, error, lastTraceId, send, retry, reset } =
-    useFlowTracer()
-  const { status: appStatus } = useStatus()
+  const {
+    steps, status, finalResponse, error, lastTraceId, send, retry, reset,
+    stopWatching, needsAdminToken, submitAdminToken, dismissAdminToken,
+  } = useFlowTracer()
+  const { status: appStatus, phase: statusPhase } = useStatus()
   const localServiceName =
     appStatus?.localServiceName ?? appStatus?.tracing?.serviceName
   // Live tracing executes against this app itself; peer endpoints are
@@ -116,9 +121,19 @@ export default function FlowTracer() {
     [localEndpoints, selectedKey],
   )
   const pathParamNames = useMemo(
-    () => [...selectedPath.matchAll(/\{(\w+)\}/g)].map((match) => match[1]),
+    () => extractPathParams(selectedPath),
     [selectedPath],
   )
+  const missing = selectedEndpoint
+    ? missingRequired({
+        path: selectedPath,
+        pathParams,
+        requiredQueryParams: selectedEndpoint.requiredQueryParams,
+        queryParams,
+      })
+    : []
+  const selectedStale =
+    selectedKey !== '' && !endpointsLoading && !selectedEndpoint
   const filteredEndpoints = useMemo(() => {
     const query = endpointSearch.trim().toLowerCase()
     if (!query) return localEndpoints
@@ -173,7 +188,7 @@ export default function FlowTracer() {
   }
 
   const handleSend = () => {
-    if (!selectedPath || !selectedMethod) return
+    if (!selectedEndpoint || missing.length > 0) return
     setStepSearch('')
     send(
       {
@@ -207,6 +222,8 @@ export default function FlowTracer() {
       </label>
       <input
         id={`${uid}-${prefix}-${param}`}
+        type={isSecretName(param) ? 'password' : 'text'}
+        autoComplete="off"
         value={values[param] || ''}
         onChange={(event) =>
           setValues((prev) => ({ ...prev, [param]: event.target.value }))
@@ -225,7 +242,7 @@ export default function FlowTracer() {
         title="Flow Tracer"
         description="Send a real request and watch every method it calls, live — or load a distributed trace across services"
         actions={
-          (status === 'done' || status === 'error') && (
+          (status === 'done' || status === 'error' || status === 'stopped') && (
             <SecondaryButton onClick={handleReset}>
               <RotateCcw size={14} aria-hidden="true" /> Reset trace
             </SecondaryButton>
@@ -306,11 +323,17 @@ export default function FlowTracer() {
                     backend is reachable at all.
                   </p>
                 </Notice>
-              ) : endpoints.length === 0 ? (
+              ) : localEndpoints.length === 0 ? (
                 <StatePanel
                   tone="warning"
                   icon={ScanSearch}
-                  title="No endpoints were scanned"
+                  title={
+                    endpoints.length === 0
+                      ? 'No endpoints were scanned'
+                      : statusPhase === 'loading'
+                        ? 'Checking which endpoints are local…'
+                        : 'No local endpoints to trace'
+                  }
                   actions={
                     <SecondaryButton onClick={reloadEndpoints} disabled={endpointsRefreshing}>
                       <RefreshCw
@@ -323,8 +346,12 @@ export default function FlowTracer() {
                   }
                 >
                   <p>
-                    The scanner found no REST endpoints in this app, so there is
-                    nothing to trace. Check that this is a Spring Boot app with{' '}
+                    {endpoints.length > 0
+                      ? 'The scanned endpoints all belong to peer services, and ' +
+                        'tracing executes against this app itself, so there is ' +
+                        'nothing to trace from here.'
+                      : 'The scanner found no REST endpoints in this app, so there is ' +
+                        'nothing to trace. Check that this is a Spring Boot app with '}{' '}
                     <code className="rounded bg-ink-950 px-1.5 py-0.5 font-mono text-xs text-amber-200">
                       @RestController
                     </code>{' '}
@@ -509,8 +536,37 @@ export default function FlowTracer() {
                     </div>
                   )}
 
+                  {needsAdminToken && (
+                    <AdminTokenPrompt
+                      title="An admin token is required to start a trace"
+                      actionLabel="start the trace"
+                      rejected={needsAdminToken.rejected}
+                      onSubmit={submitAdminToken}
+                      onDismiss={dismissAdminToken}
+                    />
+                  )}
+                  {selectedStale && (
+                    <Notice tone="warning" title="That endpoint is no longer in the local list">
+                      <p>
+                        It may have been removed, or it belongs to a peer
+                        service. Pick an endpoint from the list above —
+                        Send &amp; Trace stays disabled until you do.
+                      </p>
+                    </Notice>
+                  )}
+                  {missing.length > 0 && !isRunning && (
+                    <p role="status" className="text-sm font-medium text-amber-200">
+                      Fill in {missing.join(', ')} before tracing —
+                      required parameters are never sent blank or as
+                      placeholder names.
+                    </p>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-3">
-                    <PrimaryButton onClick={handleSend} disabled={!selectedPath || isRunning}>
+                    <PrimaryButton
+                      onClick={handleSend}
+                      disabled={!selectedEndpoint || isRunning || missing.length > 0}
+                    >
                       {isRunning ? (
                         <>
                           <Loader2 size={15} className="animate-spin" aria-hidden="true" />
@@ -524,8 +580,8 @@ export default function FlowTracer() {
                       )}
                     </PrimaryButton>
                     {isRunning && (
-                      <SecondaryButton onClick={handleReset}>
-                        <Square size={14} aria-hidden="true" /> Cancel trace
+                      <SecondaryButton onClick={stopWatching}>
+                        <Square size={14} aria-hidden="true" /> Stop watching
                       </SecondaryButton>
                     )}
                     {!selectedPath && !isRunning && (
@@ -535,7 +591,15 @@ export default function FlowTracer() {
                     )}
                     {isRunning && (
                       <p className="text-sm text-slate-300" role="status">
-                        Request sent — waiting for execution steps…
+                        Request sent — waiting for execution steps. Stop
+                        watching only closes this view; the backend request
+                        may still finish.
+                      </p>
+                    )}
+                    {status === 'stopped' && (
+                      <p className="text-sm text-amber-200" role="status">
+                        Stopped watching. The backend request was not
+                        cancelled and may still have completed.
                       </p>
                     )}
                   </div>
@@ -601,6 +665,7 @@ export default function FlowTracer() {
                   <FlowStepCard
                     key={`${step.traceId ?? 'step'}-${step.stepIndex}`}
                     step={step}
+                    defaultExpanded={index === 0}
                     isLast={index === visibleSteps.length - 1 && !isRunning}
                   />
                 ))}
@@ -706,12 +771,13 @@ export default function FlowTracer() {
           )}
           </div>
 
-          {mode === 'distributed' && (
+          <div className={mode === 'distributed' ? '' : 'hidden'}>
             <DistributedTrace
+              active={active && mode === 'distributed'}
               initialTraceId={distributedTrace.traceId}
               nonce={distributedTrace.nonce}
             />
-          )}
+          </div>
         </div>
       </div>
     </div>

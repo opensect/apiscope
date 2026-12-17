@@ -9,7 +9,7 @@
  * The status payload never contains a key value, and the UI never shows one.
  */
 
-export const PROVIDER_LABELS = {
+const PROVIDER_LABELS = {
   ollama: 'Ollama',
   openai: 'OpenAI',
   groq: 'Groq',
@@ -17,7 +17,7 @@ export const PROVIDER_LABELS = {
   host: 'host-configured',
 }
 
-export const PROVIDER_API_KEY_ENV = {
+const PROVIDER_API_KEY_ENV = {
   openai: 'OPENAI_API_KEY',
   groq: 'GROQ_API_KEY',
   gemini: 'GEMINI_API_KEY',

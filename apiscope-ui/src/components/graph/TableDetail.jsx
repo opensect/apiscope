@@ -6,7 +6,7 @@ import { DetailHeading, DetailShell, EndpointLinks } from './DetailPanel'
  * unique), relations to other tables (clickable), and endpoints linked
  * to the table — inferred links are labelled as inferred.
  */
-export default function TableDetail({ table, onSelectTable, onOpenEndpoint, onClose }) {
+export default function TableDetail({ table, knownTables, onSelectTable, onOpenEndpoint, onClose }) {
   return (
     <DetailShell
       title={table.label ?? table.id}
@@ -63,27 +63,42 @@ export default function TableDetail({ table, onSelectTable, onOpenEndpoint, onCl
         <p className="text-sm text-slate-400">This table has no relations to other tables.</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
-          {table.relations.map((relation, index) => (
+          {table.relations.map((relation, index) => {
+            const known = knownTables ? knownTables.has(relation.targetTable) : true
+            return (
             <li key={`${relation.targetTable}-${relation.field}-${index}`}>
               <button
                 type="button"
+                disabled={!known}
+                title={
+                  known
+                    ? undefined
+                    : 'This table is not in the shown schema, so it cannot be opened'
+                }
                 onClick={() => onSelectTable(relation.targetTable)}
-                className="flex w-full items-center gap-2 rounded-lg border border-line bg-ink-900 px-2.5 py-2 text-left transition-colors hover:border-violet-500/40"
+                className="flex w-full items-center gap-2 rounded-lg border border-line bg-ink-900 px-2.5 py-2 text-left transition-colors hover:border-violet-500/40 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-semibold text-slate-100">
                     {relation.targetTable}
                   </span>
                   <span className="block truncate text-xs text-slate-400">
-                    {[relation.kind, relation.field && `via ${relation.field}`]
+                    {[
+                      relation.kind,
+                      relation.field && `via ${relation.field}`,
+                      !known && 'not in the shown schema',
+                    ]
                       .filter(Boolean)
                       .join(' · ')}
                   </span>
                 </span>
-                <ArrowRight size={14} className="shrink-0 text-slate-500" aria-hidden="true" />
+                {known && (
+                  <ArrowRight size={14} className="shrink-0 text-slate-500" aria-hidden="true" />
+                )}
               </button>
             </li>
-          ))}
+            )
+          })}
         </ul>
       )}
 

@@ -54,15 +54,19 @@ class ApiScopeChatServiceStreamTest {
     }
 
     @Test
-    @DisplayName("streamAnswer() propagates error when LLM flux errors")
-    void streamAnswer_propagatesError_whenLlmFails() {
+    @DisplayName("streamEvents() emits an error event with kind when the LLM fails")
+    void streamEvents_errorEventWithKind_whenLlmFails() {
         stubRelevantUsersEndpoint();
         when(llmPort.stream(anyString(), anyString(), anyString()))
                 .thenReturn(Flux.error(new RuntimeException("Ollama unavailable")));
 
-        StepVerifier.create(service.streamAnswer(new ChatRequest("How do I list users?")))
-                .expectErrorMessage("Ollama unavailable")
-                .verify();
+        StepVerifier.create(service.streamEvents(new ChatRequest("How do I list users?")))
+                .expectNextMatches(event -> "sources".equals(event.type()))
+                .expectNextMatches(event -> "error".equals(event.type())
+                        && event.data().contains("\"kind\":\"llm-error\"")
+                        && event.data().contains("AI model could not answer")
+                        && !event.data().contains("Ollama unavailable"))
+                .verifyComplete();
     }
 
     @Test

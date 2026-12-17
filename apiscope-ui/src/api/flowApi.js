@@ -1,68 +1,41 @@
+import { apiClient } from './client'
 import { FLOW_EXECUTE_URL, flowTraceUrl } from '../constants/apiUrls'
 import { extractServerMessage } from '../utils/errors'
-import { ADMIN_TOKEN_HEADER } from '../constants/config'
+import { bearerHeader } from '../utils/authHeader'
+import { ADMIN_TOKEN_HEADER, LIMITS } from '../constants/config'
 
 /**
  * Flow Tracer transport.
  *
  * executeFlow throws an Error carrying .status and .serverMessage (or
- * .kind === 'network') so the UI can explain 400/403/etc. in plain English.
- * subscribeToTrace reports problems as { kind, message } where kind is
- * 'server' (the backend sent an error event, e.g. unknown traceId) or
- * 'connection-lost' (the SSE connection dropped).
+ * .kind 'network'/'timeout') so the UI can explain 400/403/etc. in plain
+ * English. subscribeToTrace reports problems as { kind, message } where
+ * kind is 'server' (the backend sent an error event, e.g. unknown
+ * traceId) or 'connection-lost' (the SSE connection dropped).
  */
-
-function bearerHeader(bearerToken) {
-  const token = bearerToken?.trim()
-  if (!token) return null
-  return token.startsWith('Bearer ') ? token : `Bearer ${token}`
-}
 
 /**
  * Starts a traced execution. Returns { traceId } immediately — the actual
  * request runs asynchronously and its steps stream over SSE.
  *
- * @param {{ httpMethod: string, path: string, pathParams: object,
- *           queryParams: object, body: string|null }} request
+ * The bearer token travels twice, deliberately: as the Authorization
+ * header (so the host app's security filter can authenticate this
+ * execute call itself) and as authorizationHeader in the body (which is
+ * what the backend forwards to the target endpoint — the header alone
+ * is consumed by the execute call and never forwarded).
  */
-export async function executeFlow(request, bearerToken, adminToken) {
+export async function executeFlow(request, bearerToken, adminToken, signal) {
   const authorization = bearerHeader(bearerToken)
-  let response
-  try {
-    response = await fetch(FLOW_EXECUTE_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authorization ? { Authorization: authorization } : {}),
-        ...(adminToken ? { [ADMIN_TOKEN_HEADER]: adminToken } : {}),
-      },
-      body: JSON.stringify({ ...request, authorizationHeader: authorization }),
-    })
-  } catch (err) {
-    const error = new Error('The trace request could not reach the backend.')
-    error.kind = 'network'
-    error.cause = err
-    throw error
-  }
-
-  const text = await response.text()
-  let data = null
-  if (text) {
-    try {
-      data = JSON.parse(text)
-    } catch {
-      data = text
-    }
-  }
-
-  if (!response.ok) {
-    const serverMessage = extractServerMessage(data)
-    const error = new Error(serverMessage ?? `HTTP ${response.status}`)
-    error.status = response.status
-    error.serverMessage = serverMessage
-    error.data = data
-    throw error
-  }
+  const { data } = await apiClient(FLOW_EXECUTE_URL, {
+    method: 'POST',
+    signal,
+    timeoutMs: LIMITS.traceRequestTimeoutMs,
+    headers: {
+      ...(authorization ? { Authorization: authorization } : {}),
+      ...(adminToken ? { [ADMIN_TOKEN_HEADER]: adminToken } : {}),
+    },
+    body: JSON.stringify({ ...request, authorizationHeader: authorization }),
+  })
   if (!data?.traceId) {
     const error = new Error('The backend accepted the trace but returned no trace id.')
     error.data = data
@@ -74,11 +47,8 @@ export async function executeFlow(request, bearerToken, adminToken) {
 /**
  * Subscribes to the step stream for a trace.
  *
- * @param {string} traceId
- * @param {(step: object) => void} onStep
- * @param {(done: object) => void} onDone
- * @param {(error: { kind: 'server'|'connection-lost', message: string }) => void} onError
- * @returns {() => void} cleanup — closes the EventSource
+ * @returns {() => void} cleanup — closes the EventSource. Closing only
+ *   stops watching; the backend request itself may still finish.
  */
 export function subscribeToTrace(traceId, onStep, onDone, onError) {
   const source = new EventSource(flowTraceUrl(traceId))

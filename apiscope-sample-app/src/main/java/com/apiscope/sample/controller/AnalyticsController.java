@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import com.apiscope.sample.repository.dao.CustomerRecordDao;
 import com.apiscope.sample.repository.dao.PaymentRecordDao;
 import com.apiscope.sample.repository.dao.ProductCatalogDao;
@@ -138,6 +140,7 @@ public class AnalyticsController {
         if (limit < 1) {
             return badRequest("limit must be >= 1");
         }
+        limit = Math.min(limit, 100);
         LocalDate from;
         LocalDate to;
         try {
@@ -191,7 +194,10 @@ public class AnalyticsController {
         long newCustomers    = customerRecordDao.countByCreatedDateBetween(from, to);
         long totalCustomers  = customerRecordDao.count();
         long activeCustomers = customerRecordDao.countActiveCustomers();
-        long churned         = totalCustomers - activeCustomers;
+        // Active counts distinct customer ids on orders, which can exceed
+        // the customer table (seeded/legacy ids); churn must never go
+        // negative because of that mismatch.
+        long churned         = Math.max(0, totalCustomers - activeCustomers);
 
         return ResponseEntity.ok(Map.of(
                 "newCustomers",    newCustomers,
@@ -245,7 +251,8 @@ public class AnalyticsController {
         return ResponseEntity.ok(Map.of(
                 "ordersProcessed",       total,
                 "deliveredOrders",       delivered,
-                "deliveryRate",          deliveryRate + "%",
+                "deliveryRate",          deliveryRate,
+                "deliveryRateUnit",      "percent",
                 "statusBreakdown",       buildStatusMap(statusCounts)
         ));
     }
@@ -272,7 +279,8 @@ public class AnalyticsController {
     }
 
     @PostMapping("/reports/export")
-    public ResponseEntity<Map<String, Object>> exportReport(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> exportReport(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "exportId",                UUID.randomUUID().toString(),
                 "status",                  "PROCESSING",
@@ -286,42 +294,108 @@ public class AnalyticsController {
         return ResponseEntity.ok(Map.of(
                 "exportId",    exportId,
                 "downloadUrl", "https://exports.example.com/" + exportId + ".csv",
-                "expiresAt",   "2026-05-12T16:00:00Z"
+                "expiresAt",   java.time.Instant.now().plusSeconds(86400).toString()
         ));
     }
 
     @PostMapping("/reports/schedule")
-    public ResponseEntity<Map<String, Object>> scheduleReport(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> scheduleReport(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "scheduleId", UUID.randomUUID().toString(),
                 "reportType", request.getOrDefault("reportType", ""),
                 "schedule", request.getOrDefault("schedule", "WEEKLY"),
-                "nextRun", "2026-05-06T06:00:00Z"
+                "nextRun", java.time.Instant.now().plusSeconds(7 * 86400).toString()
         ));
     }
 
+    /**
+     * Cohort retention computed from real data: customers who registered
+     * in {@code cohortMonth} (yyyy-MM; default the current month), and for
+     * each following period how many of them placed a non-cancelled order
+     * in that month. Period 0 is the registration month itself.
+     */
     @GetMapping("/customers/cohort-retention")
     public ResponseEntity<Map<String, Object>> getCohortRetention(
-            @RequestParam(defaultValue = "2026-01") String cohortMonth,
+            @RequestParam(required = false) String cohortMonth,
             @RequestParam(defaultValue = "6") int periods) {
-        return ResponseEntity.ok(Map.of(
-                "cohortMonth", cohortMonth,
-                "retentionByPeriod", List.of()
-        ));
+        if (periods < 1 || periods > 24) {
+            return badRequest("periods must be between 1 and 24");
+        }
+        java.time.YearMonth cohort;
+        try {
+            cohort = cohortMonth == null || cohortMonth.isBlank()
+                    ? java.time.YearMonth.now()
+                    : java.time.YearMonth.parse(cohortMonth.trim());
+        } catch (java.time.format.DateTimeParseException e) {
+            return badRequest("cohortMonth must be yyyy-MM");
+        }
+        var customers = customerRecordDao.findByCreatedDateBetween(
+                cohort.atDay(1), cohort.atEndOfMonth());
+        java.util.Set<Long> cohortIds = customers.stream()
+                .map(c -> c.getId()).collect(java.util.stream.Collectors.toSet());
+        var orders = cohortIds.isEmpty() ? List.<com.apiscope.sample.entity.SalesOrder>of()
+                : salesOrderDao.findByCustomerIdIn(cohortIds);
+        List<Map<String, Object>> retention = new ArrayList<>();
+        for (int period = 0; period < periods; period++) {
+            java.time.YearMonth month = cohort.plusMonths(period);
+            long active = orders.stream()
+                    .filter(o -> !"CANCELLED".equals(o.getStatus())
+                            && o.getCreatedDate() != null
+                            && java.time.YearMonth.from(o.getCreatedDate()).equals(month))
+                    .map(o -> o.getCustomerId())
+                    .distinct().count();
+            Map<String, Object> point = new HashMap<>();
+            point.put("period", period);
+            point.put("month", month.toString());
+            point.put("activeCustomers", active);
+            point.put("retentionRate", cohortIds.isEmpty() ? 0.0
+                    : Math.round(((double) active / cohortIds.size()) * 1000.0) / 10.0);
+            retention.add(point);
+        }
+        Map<String, Object> body = new HashMap<>();
+        body.put("cohortMonth", cohort.toString());
+        body.put("cohortSize", cohortIds.size());
+        body.put("retentionByPeriod", retention);
+        return ResponseEntity.ok(body);
     }
 
+    /**
+     * Payment failures/refunds counted from real payment rows in the
+     * requested window (default: all time). Payments store no failure
+     * reason, so no reason breakdown is invented — the response says so
+     * instead of returning fabricated counts.
+     */
     @GetMapping("/payments/failure-analysis")
     public ResponseEntity<Map<String, Object>> getPaymentFailureAnalysis(
             @RequestParam(required = false) String fromDate,
             @RequestParam(required = false) String toDate) {
-        long refunded = paymentRecordDao.countPendingRefunds();
-        return ResponseEntity.ok(Map.of(
-                "totalRefunded", refunded,
-                "topReasons", List.of(
-                        Map.of("reason", "INSUFFICIENT_FUNDS", "count", 145),
-                        Map.of("reason", "CARD_EXPIRED", "count", 88)
-                )
-        ));
+        LocalDate from;
+        LocalDate to;
+        try {
+            from = parseDate(fromDate, LocalDate.of(1900, 1, 1));
+            to   = parseDate(toDate,   LocalDate.of(9999, 12, 31));
+        } catch (IllegalArgumentException e) {
+            return badRequest(e.getMessage());
+        }
+        if (from.isAfter(to)) {
+            return badRequest("fromDate must not be after toDate");
+        }
+        var fromTs = from.atStartOfDay();
+        var toTs = to.plusDays(1).atStartOfDay().minusNanos(1);
+        long failed = paymentRecordDao.countByStatusAndCreatedAtBetween(
+                "FAILED", fromTs, toTs);
+        long refunded = paymentRecordDao.countByStatusAndCreatedAtBetween(
+                "REFUNDED", fromTs, toTs);
+        Map<String, Object> body = new HashMap<>();
+        body.put("totalFailed", failed);
+        body.put("totalRefunded", refunded);
+        body.put("topReasons", List.of());
+        body.put("reasonBreakdownAvailable", false);
+        body.put("note", "Payments do not store a failure reason in this "
+                + "demo, so no reason breakdown is reported.");
+        body.put("period", Map.of("from", from.toString(), "to", to.toString()));
+        return ResponseEntity.ok(body);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

@@ -17,9 +17,23 @@ import java.util.Optional;
  * errors are logged at debug and swallowed.
  *
  * <p>Sampling is deterministic per trace ID (same trace, same decision in
- * every service that shares the ratio); an inbound sampled flag is always
- * respected. Unsampled traces still propagate {@code traceparent} with
- * flags {@code 00} but record no spans.</p>
+ * every service that shares the ratio). An inbound sampled flag is
+ * respected only when this service samples at all: with
+ * {@code sampling-ratio=0} a remote caller cannot force span recording
+ * by sending {@code traceparent} flags {@code 01}. Unsampled traces
+ * still propagate {@code traceparent} with flags {@code 00} but record
+ * no spans.</p>
+ *
+ * <p>Continuation guard: an inbound {@code traceparent} joins an
+ * existing local trace only when its parent span is known locally or
+ * the trace has no local spans yet (the normal first hop into this
+ * service). If the trace already has local spans but the claimed
+ * parent is unknown, the caller could be injecting spans into someone
+ * else's trace, so a fresh trace is started instead. Trade-off: a
+ * second inbound call from an upstream service into the same trace,
+ * whose parent span lives upstream, forks into a new trace rather
+ * than joining — accepted, since the alternative lets any remote
+ * caller pollute a victim trace by guessing/replaying its id.</p>
  */
 public class TracingService {
 
@@ -57,13 +71,36 @@ public class TracingService {
      */
     public TraceContext startServerContext(String traceparentHeader, String tracestate,
                                            String flowTraceId) {
+        return startServerContext(traceparentHeader, tracestate, flowTraceId, false);
+    }
+
+    /**
+     * As {@link #startServerContext(String, String, String)}, but the
+     * flow-tracer trace id is honoured only when
+     * {@code flowTraceActive} says that trace is actually registered
+     * and still active in the SSE registry. Any other valid-hex value
+     * from a remote caller is ignored, so it cannot pollute (or join)
+     * an existing trace.
+     */
+    public TraceContext startServerContext(String traceparentHeader, String tracestate,
+                                           String flowTraceId, boolean flowTraceActive) {
         Optional<TraceParent.Parsed> parsed = TraceParent.parse(traceparentHeader);
         if (parsed.isPresent()) {
             TraceParent.Parsed parent = parsed.get();
-            return new TraceContext(parent.traceId(), TraceParent.newSpanId(),
-                    parent.parentSpanId(), parent.sampled(), tracestate);
+            boolean knownParent = spanStore.hasSpan(
+                    parent.traceId(), parent.parentSpanId());
+            if (knownParent || !spanStore.hasTrace(parent.traceId())) {
+                boolean sampled = properties.samplingRatio() > 0.0
+                        && parent.sampled();
+                return new TraceContext(parent.traceId(), TraceParent.newSpanId(),
+                        parent.parentSpanId(), sampled, tracestate);
+            }
+            // Unknown parent into an existing local trace: do not join it.
+            String fresh = TraceParent.newTraceId();
+            return new TraceContext(fresh, TraceParent.newSpanId(), null,
+                    isSampled(fresh), tracestate);
         }
-        String traceId = TraceParent.isValidTraceId(flowTraceId)
+        String traceId = flowTraceActive && TraceParent.isValidTraceId(flowTraceId)
                 ? flowTraceId : TraceParent.newTraceId();
         return new TraceContext(traceId, TraceParent.newSpanId(), null,
                 isSampled(traceId), tracestate);
@@ -75,7 +112,9 @@ public class TracingService {
         if (ratio >= 1.0) return true;
         if (ratio <= 0.0) return false;
         long hash = Long.parseUnsignedLong(traceId.substring(0, 16), 16);
-        return (hash % 10_000) / 10_000.0 < ratio;
+        // Unsigned remainder: the signed % is negative for half of all
+        // trace ids, which sampled ~50 points too many.
+        return Long.remainderUnsigned(hash, 10_000) / 10_000.0 < ratio;
     }
 
     public void recordServerSpan(TraceContext context, String method, String route,
@@ -148,6 +187,7 @@ public class TracingService {
                               long startMs, long endMs) {
         if (sqlStatements == null) return;
         for (String sql : sqlStatements) {
+            if (sql == null || sql.startsWith("[further SQL")) continue;
             Map<String, Object> attributes = new LinkedHashMap<>();
             attributes.put("db.system", dbSystem);
             attributes.put("db.statement", SqlSanitizer.sanitize(sql));

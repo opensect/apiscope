@@ -8,10 +8,15 @@
     <artifactId>apiscope-parent</artifactId>
     <version>1.0.4</version>
     <packaging>pom</packaging>
-    <!-- To release: mvn versions:set -DnewVersion=X.Y.Z then mvn clean deploy -P release -->
+    <!-- To release: mvn versions:set -DnewVersion=X.Y.Z, commit, tag vX.Y.Z and
+         publish a GitHub release; .github/workflows/release.yml verifies the
+         tag matches this version, deploys parent + starter only (core/flow
+         are shaded into the starter; the sample app is never published),
+         and uploads to Maven Central with autoPublish=false — a human must
+         then publish the deployment in the Central Portal. -->
     <name>APIScope Parent</name>
     <description>APIScope — Inspect, explore and trace your Spring Boot APIs with AI-powered documentation and real-time execution flow visualization</description>
-    <url>https://github.com/tharun423/APIScope</url>
+    <url>https://github.com/opensect/apiscope</url>
 
     <licenses>
         <license>
@@ -25,27 +30,26 @@
         <developer>
             <id>tharun423</id>
             <name>tharun</name>
-            <email>tt8679557@gmail.com</email>
             <url>https://github.com/tharun423</url>
             <roles><role>Lead Developer</role></roles>
         </developer>
     </developers>
 
     <scm>
-        <connection>scm:git:git://github.com/tharun423/APIScope.git</connection>
-        <developerConnection>scm:git:ssh://github.com/tharun423/APIScope.git</developerConnection>
-        <url>https://github.com/tharun423/APIScope</url>
+        <connection>scm:git:git://github.com/opensect/apiscope.git</connection>
+        <developerConnection>scm:git:ssh://github.com/opensect/apiscope.git</developerConnection>
+        <url>https://github.com/opensect/apiscope</url>
         <tag>v1.0.4</tag>
     </scm>
 
     <issueManagement>
         <system>GitHub</system>
-        <url>https://github.com/tharun423/APIScope/issues</url>
+        <url>https://github.com/opensect/apiscope/issues</url>
     </issueManagement>
 
     <ciManagement>
         <system>GitHub Actions</system>
-        <url>https://github.com/tharun423/APIScope/actions</url>
+        <url>https://github.com/opensect/apiscope/actions</url>
     </ciManagement>
 
     <modules>

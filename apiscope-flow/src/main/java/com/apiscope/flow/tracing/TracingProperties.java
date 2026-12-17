@@ -25,11 +25,23 @@ public record TracingProperties(
         @DefaultValue("2") int peerTimeoutSeconds
 ) {
 
+    /** Upper bounds mirror the core module's validated definitions. */
+    public static final int MAX_SPANS_LIMIT = 1_000_000;
+    public static final int MAX_PEER_TIMEOUT_SECONDS = 30;
+
     public TracingProperties {
         peers = peers == null ? List.of() : List.copyOf(peers);
-        samplingRatio = Math.max(0.0, Math.min(1.0, samplingRatio));
-        maxSpans = Math.max(100, maxSpans);
-        peerTimeoutSeconds = Math.max(1, peerTimeoutSeconds);
+        peerToken = peerToken == null || peerToken.isBlank()
+                ? null : peerToken.trim();
+        // NaN / out-of-range is a configuration error, rejected exactly
+        // as the core module rejects it (never silently reinterpreted).
+        if (!(samplingRatio >= 0.0 && samplingRatio <= 1.0)) {
+            throw new IllegalArgumentException(
+                    "apiscope.tracing.sampling-ratio must be between 0 and 1");
+        }
+        maxSpans = Math.max(100, Math.min(MAX_SPANS_LIMIT, maxSpans));
+        peerTimeoutSeconds = Math.max(1,
+                Math.min(MAX_PEER_TIMEOUT_SECONDS, peerTimeoutSeconds));
     }
 
     /** Copy with the effective (shared-or-tracing) peers and peer token. */

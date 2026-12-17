@@ -1,4 +1,5 @@
 import { BookOpen, Bot, Crosshair, FlaskConical, Network, RotateCcw, Workflow } from 'lucide-react'
+import { LIMITS } from '../constants/config'
 
 /**
  * App navigation. Desktop: a labelled sidebar. Narrow screens: a top brand
@@ -134,8 +135,8 @@ export function Sidebar({ tab, onTab, onNewChat }) {
           </span>
         </button>
         <p className="px-3 text-xs leading-relaxed text-slate-400">
-          System status is shown at the top of every view and refreshes every
-          10 seconds.
+          System status is shown at the top of every view and refreshes every{' '}
+          {LIMITS.statusPollMs / 1000} seconds.
         </p>
       </div>
     </aside>

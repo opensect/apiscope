@@ -52,8 +52,8 @@ public class GroqLlmProviderConfig {
     public LlmPort apiscopeGroqLlmPort(ApiScopeProperties properties,
                                        Environment environment) {
         LlmSettings.Side side = LlmSettings.resolve(properties.llm(), LlmSettings.envLookup(environment)).chat();
-        log.info("[APIScope] LLM chat provider: groq, model '{}'", side.model());
-        return OpenAiCompatibleModels.chatLlmPort(side);
+        log.info("[APIScope] LLM chat provider: groq, model \'{}\'", LogSanitizer.model(side.model()));
+        return OpenAiCompatibleModels.chatLlmPort(side, environment);
     }
 
     /** Provider definition discovered via ServiceLoader; see LlmProviderDefinition. */

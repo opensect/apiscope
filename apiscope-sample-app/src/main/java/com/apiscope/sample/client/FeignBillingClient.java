@@ -27,10 +27,10 @@ public class FeignBillingClient implements BillingDownstreamClient {
     }
 
     @Override
-    public InvoiceResponse createInvoice(CreateInvoiceRequest request,
-                                         ClientCallContext context) {
+    public DownstreamResult createInvoice(CreateInvoiceRequest request,
+                                          ClientCallContext context) {
         try {
-            return requireBody(api.createInvoice(request,
+            return result(api.createInvoice(request,
                     context == null ? null : context.requestId(),
                     context == null ? null : context.idempotencyKey(),
                     context == null ? null : context.authorization()));
@@ -44,9 +44,9 @@ public class FeignBillingClient implements BillingDownstreamClient {
     }
 
     @Override
-    public InvoiceResponse getInvoice(Long invoiceId, ClientCallContext context) {
+    public DownstreamResult getInvoice(Long invoiceId, ClientCallContext context) {
         try {
-            return requireBody(api.getInvoice(invoiceId,
+            return result(api.getInvoice(invoiceId,
                     context == null ? null : context.requestId(),
                     context == null ? null : context.authorization()));
         } catch (RetryableException ex) {
@@ -58,11 +58,16 @@ public class FeignBillingClient implements BillingDownstreamClient {
         }
     }
 
-    private InvoiceResponse requireBody(InvoiceResponse body) {
-        if (body == null) {
+    private DownstreamResult result(
+            org.springframework.http.ResponseEntity<InvoiceResponse> response) {
+        if (response == null || response.getBody() == null) {
             throw DownstreamErrors.unavailable(technique(),
                     "Downstream billing service returned an empty body", null);
         }
-        return body;
+        java.net.URI location = response.getHeaders().getLocation();
+        return new DownstreamResult(response.getBody(),
+                response.getStatusCode().value(),
+                location == null ? null : location.toString(),
+                response.getHeaders().getFirst("X-Request-Id"));
     }
 }

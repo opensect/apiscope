@@ -1,10 +1,14 @@
 package com.apiscope.flow.serializer;
 
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.filter.FilteringGeneratorDelegate;
+import com.fasterxml.jackson.core.filter.TokenFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -17,13 +21,22 @@ import java.util.Arrays;
  * object graph, or a hostile {@code toString()} — degrade to a placeholder
  * string so tracing can never break or mask the host method being traced.
  *
- * <p>Truncation contract: output is capped at {@link #MAX_JSON_BYTES} UTF-8
+ * <p>Redaction contract: secret-looking fields (password/token/api-key
+ * style names, see {@link SecretRedactor}) are dropped from serialized
+ * objects/maps, secret-named arguments/return values are replaced with
+ * {@code "***"}, bearer tokens are redacted, and exception messages
+ * have secret {@code name=value} pairs redacted. Step payloads are
+ * shown in the UI and must not carry credentials.</p>
+ *
+ * <p>Truncation contract: serialization itself is bounded — Jackson
+ * writes through a capped writer that aborts once the cap is exceeded,
+ * so a huge object graph is never materialized as a full JSON string
+ * before truncation. Output is capped at {@link #MAX_JSON_BYTES} UTF-8
  * bytes <em>including</em> the truncation marker. When the serialized form
  * exceeds the cap, the result is a valid JSON string literal containing a
  * labelled preview ({@code "…preview… … [truncated]"}), never a JSON document
  * cut mid-token, and never a split surrogate pair.
  */
-@Component
 public class TraceSerializer {
 
     private static final Logger log = LoggerFactory.getLogger(TraceSerializer.class);
@@ -49,14 +62,34 @@ public class TraceSerializer {
      * placeholder when even that fails. Never throws.
      */
     public String serializeArgs(Object[] args) {
+        return serializeArgs(args, null);
+    }
+
+    /**
+     * As {@link #serializeArgs(Object[])}, with parameter names so a
+     * secret-named argument (e.g. {@code password}) is redacted even
+     * when it is a plain string with no field name to filter on.
+     */
+    public String serializeArgs(Object[] args, String[] paramNames) {
         if (args == null) return "null";
         try {
-            return capJson(objectMapper.writeValueAsString(args));
+            StringBuilder out = new StringBuilder("[");
+            for (int i = 0; i < args.length; i++) {
+                if (i > 0) out.append(',');
+                String name = paramNames != null && i < paramNames.length
+                        ? paramNames[i] : null;
+                out.append(name != null && SecretRedactor.isSecretName(name)
+                        ? "\"" + SecretRedactor.REDACTED + "\""
+                        : writeBounded(args[i]));
+                if (out.length() > MAX_JSON_BYTES) break;
+            }
+            out.append(']');
+            return capJson(SecretRedactor.redactBearer(out.toString()));
         } catch (Throwable t) {
             log.debug("Flow serializer: args serialization failed: {}", t.toString());
         }
         try {
-            return capJson(Arrays.toString(args));
+            return capJson(SecretRedactor.redactText(Arrays.toString(args)));
         } catch (Throwable t) {
             log.debug("Flow serializer: args toString fallback failed: {}", t.toString());
             return UNSERIALIZABLE;
@@ -69,14 +102,25 @@ public class TraceSerializer {
      * placeholder when even that fails. Never throws.
      */
     public String serializeValue(Object value) {
+        return serializeValue(value, null);
+    }
+
+    /**
+     * As {@link #serializeValue(Object)}, with a name hint (usually the
+     * method name) so a secret-named result is redacted outright.
+     */
+    public String serializeValue(Object value, String nameHint) {
         if (value == null) return "null";
+        if (nameHint != null && SecretRedactor.isSecretName(nameHint)) {
+            return "\"" + SecretRedactor.REDACTED + "\"";
+        }
         try {
-            return capJson(objectMapper.writeValueAsString(value));
+            return capJson(SecretRedactor.redactBearer(writeBounded(value)));
         } catch (Throwable t) {
             log.debug("Flow serializer: value serialization failed: {}", t.toString());
         }
         try {
-            return capJson(value.toString());
+            return capJson(SecretRedactor.redactText(value.toString()));
         } catch (Throwable t) {
             log.debug("Flow serializer: value toString fallback failed: {}", t.toString());
             return UNSERIALIZABLE;
@@ -92,7 +136,9 @@ public class TraceSerializer {
         try {
             StringBuilder sb = new StringBuilder(ex.getClass().getName());
             String message = ex.getMessage();
-            if (message != null) sb.append(": ").append(message);
+            if (message != null) {
+                sb.append(": ").append(SecretRedactor.redactText(message));
+            }
             StackTraceElement[] trace = ex.getStackTrace();
             int lines = Math.min(trace.length, 10);
             for (int i = 0; i < lines; i++) {
@@ -110,6 +156,131 @@ public class TraceSerializer {
     }
 
     // ── Private ──────────────────────────────────────────────────────────────
+
+    /**
+     * Serialize through a writer that aborts past the byte cap, with
+     * secret-looking object/map fields filtered out during writing.
+     * The (possibly partial) text is returned for {@link #capJson} to
+     * turn into a labelled preview; the full JSON is never built.
+     */
+    private String writeBounded(Object value) throws IOException {
+        Object toWrite = value instanceof CharSequence text
+                ? SecretRedactor.redactText(text.toString()) : value;
+        BoundedWriter writer = new BoundedWriter(MAX_JSON_BYTES);
+        try (JsonGenerator generator = objectMapper.getFactory()
+                .createGenerator(writer)) {
+            // INCLUDE_NON_NULL: everything the filter accepts (all
+            // non-secret fields) is written; secret fields return null
+            // from includeProperty and are dropped.
+            JsonGenerator filtering = new FilteringGeneratorDelegate(
+                    generator, new SecretFieldFilter(),
+                    TokenFilter.Inclusion.INCLUDE_NON_NULL, true);
+            objectMapper.writeValue(filtering, toWrite);
+            filtering.flush();
+        } catch (IOException | RuntimeException ex) {
+            if (!writer.truncated()) throw ex;
+            // Cap reached mid-write: fall through with the preview.
+        }
+        // When the cap aborted the write, make the preview exceed the
+        // cap so capJson replaces it with a labelled truncated preview
+        // instead of returning cut-off JSON as if it were complete.
+        return writer.truncated()
+                ? writer.text() + TRUNCATION_MARKER : writer.text();
+    }
+
+    /** Drops secret-looking fields at every nesting level. */
+    private static final class SecretFieldFilter extends TokenFilter {
+        @Override
+        public TokenFilter includeProperty(String name) {
+            return SecretRedactor.isSecretName(name) ? null : this;
+        }
+
+        @Override
+        public TokenFilter filterStartObject() {
+            return this;
+        }
+
+        @Override
+        public TokenFilter filterStartArray() {
+            return this;
+        }
+
+        @Override
+        public TokenFilter includeElement(int index) {
+            return this;
+        }
+
+        @Override
+        public TokenFilter includeRootValue(int index) {
+            return this;
+        }
+
+        // Scalars under included fields are included; only secret
+        // field names are dropped (in includeProperty above).
+        @Override public boolean includeString(String value) { return true; }
+        @Override public boolean includeNumber(int value) { return true; }
+        @Override public boolean includeNumber(long value) { return true; }
+        @Override public boolean includeNumber(float value) { return true; }
+        @Override public boolean includeNumber(double value) { return true; }
+        @Override public boolean includeNumber(java.math.BigDecimal value) {
+            return true;
+        }
+        @Override public boolean includeNumber(java.math.BigInteger value) {
+            return true;
+        }
+        @Override public boolean includeBoolean(boolean value) { return true; }
+        @Override public boolean includeNull() { return true; }
+        @Override public boolean includeBinary() { return true; }
+        @Override public boolean includeRawValue() { return true; }
+        @Override public boolean includeEmbeddedValue(Object value) {
+            return true;
+        }
+        @Override public boolean includeEmptyArray(boolean value) { return true; }
+        @Override public boolean includeEmptyObject(boolean value) { return true; }
+    }
+
+    /** Writer retaining at most {@code limit} chars, then aborting. */
+    private static final class BoundedWriter extends Writer {
+        private final int limit;
+        private final StringBuilder buffer;
+        private boolean truncated;
+
+        BoundedWriter(int limit) {
+            this.limit = limit;
+            this.buffer = new StringBuilder(limit);
+        }
+
+        @Override
+        public void write(char[] chars, int offset, int length)
+                throws IOException {
+            int room = limit - buffer.length();
+            if (length <= room) {
+                buffer.append(chars, offset, length);
+                return;
+            }
+            if (room > 0) buffer.append(chars, offset, room);
+            truncated = true;
+            throw new IOException("flow serializer cap reached");
+        }
+
+        @Override
+        public void flush() {
+            // Nothing downstream to flush to.
+        }
+
+        @Override
+        public void close() {
+            // Buffer stays readable after generator close.
+        }
+
+        boolean truncated() {
+            return truncated;
+        }
+
+        String text() {
+            return buffer.toString();
+        }
+    }
 
     /**
      * Cap a serialized string at {@link #MAX_JSON_BYTES} UTF-8 bytes. Under

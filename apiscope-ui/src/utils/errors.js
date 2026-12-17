@@ -51,6 +51,15 @@ export function isNetworkError(err) {
  * @returns {{ title: string, message: string }}
  */
 export function describeRequestError(err, what) {
+  if (err?.kind === 'timeout') {
+    return {
+      title: `Couldn't ${what}`,
+      message:
+        'The backend did not answer in time, so the request was given up ' +
+        'on. It may be busy or stuck — check the application logs, then ' +
+        'try again.',
+    }
+  }
   if (isNetworkError(err)) {
     return {
       title: `Couldn't ${what}`,
@@ -69,6 +78,15 @@ export function describeRequestError(err, what) {
       message:
         'The backend answered 404 (not found). This part of APIScope may not be ' +
         'enabled in your app, or the app is running an older APIScope version.' +
+        (serverMessage ? ` Server said: ${serverMessage}` : ''),
+    }
+  }
+  if (status === 429) {
+    return {
+      title: `Couldn't ${what}`,
+      message:
+        'Too many requests in a short time, so this one was turned away ' +
+        '(HTTP 429 — rate limited). Wait a little, then try again.' +
         (serverMessage ? ` Server said: ${serverMessage}` : ''),
     }
   }

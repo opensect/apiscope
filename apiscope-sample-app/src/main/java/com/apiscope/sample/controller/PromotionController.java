@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,7 +17,8 @@ import java.util.UUID;
 public class PromotionController {
 
     @PostMapping("/campaigns")
-    public ResponseEntity<Map<String, Object>> createCampaign(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createCampaign(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "campaignId", UUID.randomUUID().toString(),
                 "name", request.getOrDefault("name", ""),
@@ -50,7 +53,8 @@ public class PromotionController {
     }
 
     @PostMapping("/coupons/generate")
-    public ResponseEntity<Map<String, Object>> generateCoupons(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> generateCoupons(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "batchId", UUID.randomUUID().toString(),
                 "campaignId", request.getOrDefault("campaignId", ""),
@@ -60,7 +64,8 @@ public class PromotionController {
     }
 
     @PostMapping("/coupons/validate")
-    public ResponseEntity<Map<String, Object>> validateCoupon(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> validateCoupon(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "valid", true,
                 "couponCode", request.getOrDefault("couponCode", ""),
@@ -87,12 +92,13 @@ public class PromotionController {
                 "tier", "GOLD",
                 "pointsToNextTier", 550,
                 "expiringPoints", 100,
-                "expiringDate", "2026-06-30"
+                "expiringDate", java.time.LocalDate.now().plusDays(30).toString()
         ));
     }
 
     @PostMapping("/loyalty/redeem")
-    public ResponseEntity<Map<String, Object>> redeemLoyaltyPoints(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> redeemLoyaltyPoints(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "redeemed", true,
                 "pointsUsed", request.getOrDefault("points", 0),
@@ -102,7 +108,8 @@ public class PromotionController {
     }
 
     @PostMapping("/flash-sales")
-    public ResponseEntity<Map<String, Object>> createFlashSale(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createFlashSale(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "flashSaleId", UUID.randomUUID().toString(),
                 "name", request.getOrDefault("name", ""),

@@ -15,7 +15,7 @@
     <packaging>jar</packaging>
     <name>APIScope Sample App</name>
     <description>Runnable demo application showcasing APIScope — AI-powered API exploration and real-time flow tracing for Spring Boot.</description>
-    <url>https://github.com/tharun423/APIScope</url>
+    <url>https://github.com/opensect/apiscope</url>
 
     <!-- Spring Cloud BOM: manages the OpenFeign version used by the
          service-to-service demo clients. Sample-app only — the APIScope
@@ -38,11 +38,14 @@
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
         <!--
-          Real-project starters the sample code uses directly. They are
-          declared here (not inherited transitively from the APIScope
-          starter) so the sample app stays a plain independent Spring Boot
-          app: removing the apiscope-spring-boot-starter dependency below
-          leaves a fully working application.
+          Real-project starters the sample code uses directly, declared
+          here rather than inherited transitively from the APIScope
+          starter. The sample CODE is independent of APIScope (no imports
+          or annotations); this POM and application.properties are not
+          quite: they carry the starter, the Ollama client library, the
+          APIScope parent POM and apiscope.* settings as demo wiring.
+          Removing the starter dependency (and those settings) leaves a
+          fully working Spring Boot application.
         -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -57,11 +60,18 @@
             <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
         <!-- WebClient for the service-to-service demo. The app stays a
-             servlet MVC app (spring-boot-starter-web wins); WebFlux is
-             only used as an HTTP client library here. -->
+             servlet MVC app; only the WebFlux client library is used, so
+             depend on spring-webflux directly instead of the starter
+             (which would also pull in the reactive server stack). -->
         <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-webflux</artifactId>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-webflux</artifactId>
+        </dependency>
+        <!-- Reactor Netty is WebClient's HTTP engine; the webflux starter
+             used to bring it in transitively. -->
+        <dependency>
+            <groupId>io.projectreactor.netty</groupId>
+            <artifactId>reactor-netty-http</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.cloud</groupId>
@@ -101,11 +111,23 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <!-- Without repackage the built JAR is a plain
+                             library JAR and `java -jar` cannot run it. -->
+                        <id>repackage</id>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
+                    <!-- ByteBuddy (Mockito) on Java 21: allow mocking of
+                         classes using newer class-file features. -->
                     <argLine>-Dnet.bytebuddy.experimental=true</argLine>
                 </configuration>
             </plugin>
@@ -136,6 +158,15 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-javadoc-plugin</artifactId>
+                <configuration>
+                    <skip>true</skip>
+                </configuration>
+            </plugin>
+            <!-- The sample app is never published: do not GPG-sign it in
+                 the release profile either. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-gpg-plugin</artifactId>
                 <configuration>
                     <skip>true</skip>
                 </configuration>

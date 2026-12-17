@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,7 +17,8 @@ import java.util.UUID;
 public class ShippingController {
 
     @PostMapping("/rates")
-    public ResponseEntity<Map<String, Object>> getShippingRates(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> getShippingRates(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("rates", List.of(
                 Map.of("carrier", "FedEx", "service", "Ground", "price", 8.99, "estimatedDays", 5),
                 Map.of("carrier", "UPS", "service", "2-Day Air", "price", 22.50, "estimatedDays", 2),
@@ -24,13 +27,14 @@ public class ShippingController {
     }
 
     @PostMapping("/shipments")
-    public ResponseEntity<Map<String, Object>> createShipment(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createShipment(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "shipmentId", UUID.randomUUID().toString(),
                 "trackingNumber", "TRK" + System.currentTimeMillis(),
                 "labelUrl", "https://labels.example.com/label.pdf",
                 "carrier", "FedEx",
-                "estimatedDelivery", "2026-05-04"
+                "estimatedDelivery", java.time.LocalDate.now().plusDays(5).toString()
         ));
     }
 
@@ -59,17 +63,18 @@ public class ShippingController {
                 "trackingNumber", trackingNumber,
                 "status", "OUT_FOR_DELIVERY",
                 "events", List.of(
-                        Map.of("timestamp", "2026-04-29T08:00:00Z", "status", "Out for Delivery", "location", "Austin, TX")
+                        Map.of("timestamp", java.time.Instant.now().minusSeconds(3600).toString(), "status", "Out for Delivery", "location", "Austin, TX")
                 )
         ));
     }
 
     @PostMapping("/returns/label")
-    public ResponseEntity<Map<String, Object>> createReturnLabel(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> createReturnLabel(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "returnLabelId", UUID.randomUUID().toString(),
                 "labelUrl", "https://returns.example.com/return-label.pdf",
-                "expiresAt", "2026-05-29"
+                "expiresAt", java.time.LocalDate.now().plusDays(30).toString()
         ));
     }
 
@@ -108,7 +113,8 @@ public class ShippingController {
     }
 
     @PostMapping("/shipments/bulk")
-    public ResponseEntity<Map<String, Object>> bulkCreateShipments(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> bulkCreateShipments(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "batchId", UUID.randomUUID().toString(),
                 "status", "PROCESSING",

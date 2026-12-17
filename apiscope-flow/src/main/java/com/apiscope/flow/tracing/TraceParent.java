@@ -58,6 +58,17 @@ public final class TraceParent {
         return randomHex(8);
     }
 
+    /**
+     * Whether an existing {@code traceparent} header belongs to this
+     * trace (set by APIScope earlier in the call chain) rather than to
+     * the host app's own tracing, which must never be overwritten.
+     */
+    public static boolean isOurs(String header, String traceId) {
+        return parse(header)
+                .map(parsed -> parsed.traceId().equals(traceId))
+                .orElse(false);
+    }
+
     /** Formats a traceparent header for propagation to the next service. */
     public static String format(String traceId, String spanId, boolean sampled) {
         return "00-" + traceId + "-" + spanId + "-" + (sampled ? "01" : "00");

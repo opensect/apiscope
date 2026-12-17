@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import com.apiscope.sample.service.OrderService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -56,7 +58,8 @@ public class OrderFlowController {
      * </pre>
      */
     @PostMapping
-    public ResponseEntity<Map<String, Object>> checkout(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> checkout(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return placeOrder(request);
     }
 

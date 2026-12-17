@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 /**
  * Generic loader for one graph resource (topology, beans, node detail, …).
@@ -14,23 +14,32 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  *   the backend asked for. Refreshing pauses while the tab is hidden and
  *   catches up as soon as it becomes visible again.
  *
- * @returns {{ data: any, loading: boolean, refreshing: boolean,
+ * `active: false` (hidden view/tab) pauses loading and auto-refresh;
+ * becoming active again loads if the key changed meanwhile.
+ *
+ * @returns {{ data: any, dataKey: string|null, loading: boolean,
+ *   refreshing: boolean,
  *   error: (Error & {status?: number, kind?: string}) | null,
  *   loadedAt: number|null, reload: () => void }}
+ *   dataKey is the key `data` was loaded for — when it differs from the
+ *   requested key, data is previous-key data and must be labelled so.
  */
-export function useGraphResource(fetcher, key, { keepPrevious = false, refreshSeconds } = {}) {
+export function useGraphResource(fetcher, key, { keepPrevious = false, refreshSeconds, active = true } = {}) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(key != null)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState(null)
   const [loadedAt, setLoadedAt] = useState(null)
+  const [dataKey, setDataKey] = useState(null)
 
   const fetcherRef = useRef(fetcher)
-  fetcherRef.current = fetcher
+  useLayoutEffect(() => {
+    fetcherRef.current = fetcher
+  })
   const seqRef = useRef(0)
   const abortRef = useRef(null)
 
-  const load = useCallback(async (isInitial) => {
+  const load = useCallback(async (isInitial, forKey) => {
     const seq = ++seqRef.current
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -41,6 +50,7 @@ export function useGraphResource(fetcher, key, { keepPrevious = false, refreshSe
       const result = await fetcherRef.current(controller.signal)
       if (seqRef.current !== seq) return
       setData(result)
+      setDataKey(forKey ?? null)
       setError(null)
       setLoadedAt(Date.now())
     } catch (err) {
@@ -59,43 +69,48 @@ export function useGraphResource(fetcher, key, { keepPrevious = false, refreshSe
       seqRef.current += 1
       abortRef.current?.abort()
       setData(null)
+      setDataKey(null)
       setError(null)
       setLoading(false)
       setRefreshing(false)
       return undefined
     }
-    if (!keepPrevious) setData(null)
+    if (!active) return undefined // hidden: pause; reload on becoming active
+    if (!keepPrevious) {
+      setData(null)
+      setDataKey(null)
+    }
     setError(null)
-    load(true)
+    load(true, key)
     return () => {
       seqRef.current += 1
       abortRef.current?.abort()
     }
     // keepPrevious is a mount-time choice, not a reactive input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, load])
+  }, [key, load, active])
 
   const reload = useCallback(() => {
-    if (key != null) load(false)
+    if (key != null) load(false, key)
   }, [key, load])
 
   // Auto-refresh at the backend's cadence, paused while the tab is hidden.
   const cadence = refreshSeconds ? refreshSeconds(data) : null
   useEffect(() => {
-    if (key == null || !cadence || !(cadence > 0)) return undefined
+    if (key == null || !active || !cadence || !(cadence > 0)) return undefined
     const intervalMs = Math.min(120, Math.max(5, cadence)) * 1000
     const timer = setInterval(() => {
-      if (!document.hidden) load(false)
+      if (!document.hidden) load(false, key)
     }, intervalMs)
     const onVisible = () => {
-      if (!document.hidden) load(false)
+      if (!document.hidden) load(false, key)
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [key, cadence, load])
+  }, [key, cadence, load, active])
 
-  return { data, loading, refreshing, error, loadedAt, reload }
+  return { data, dataKey, loading, refreshing, error, loadedAt, reload }
 }

@@ -28,7 +28,11 @@ final class MockValueSanitizer {
             Map<String, Object> result = new LinkedHashMap<>();
             node.fields().forEachRemaining(entry -> {
                 if (result.size() >= MAX_KEYS) return;
-                result.put(entry.getKey(), SecretFieldPolicy.isSecret(entry.getKey())
+                // Only string values are replaced: tokenCount: 5 is a
+                // number about a token, not a credential.
+                boolean secretString = SecretFieldPolicy.isSecret(entry.getKey())
+                        && entry.getValue().isTextual();
+                result.put(entry.getKey(), secretString
                         ? SecretFieldPolicy.placeholder(entry.getKey())
                         : sanitize(entry.getValue(), depth + 1));
             });
@@ -41,7 +45,12 @@ final class MockValueSanitizer {
             });
             return items;
         }
-        if (node.isNumber()) return node.numberValue();
+        if (node.isNumber()) {
+            Number number = node.numberValue();
+            if (number instanceof Double d && !Double.isFinite(d)) return null;
+            if (number instanceof Float f && !Float.isFinite(f)) return null;
+            return number;
+        }
         if (node.isBoolean()) return node.booleanValue();
         if (node.isNull()) return null;
         return cap(node.asText());

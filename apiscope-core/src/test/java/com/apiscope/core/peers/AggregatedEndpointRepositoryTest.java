@@ -189,7 +189,7 @@ class AggregatedEndpointRepositoryTest {
     }
 
     @Test
-    void peerReExportingLocalEndpointsDoesNotDuplicateThem() {
+    void peerClaimingLocalServiceNameIsKeptSeparateFromLocal() {
         transport.respondWith("""
                 [{"path": "/api/users", "httpMethod": "GET",
                   "controllerName": "UserController", "methodName": "handleUsers",
@@ -199,7 +199,13 @@ class AggregatedEndpointRepositoryTest {
 
         repository.refreshPeers();
 
-        assertThat(repository.getScannedEndpoints()).hasSize(1);
+        // The payload claims serviceName "payments" (the local service),
+        // but identity comes from the configured label: the peer endpoint
+        // stays a separate "billing" entry instead of impersonating /
+        // deduplicating against the local one.
+        assertThat(repository.getScannedEndpoints())
+                .extracting(ApiEndpointMetadata::serviceName)
+                .containsExactly("payments", "billing");
     }
 
     @Test

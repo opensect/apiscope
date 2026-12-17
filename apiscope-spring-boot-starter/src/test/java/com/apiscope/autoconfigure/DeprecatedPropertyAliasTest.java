@@ -49,4 +49,29 @@ class DeprecatedPropertyAliasTest {
                 DeprecatedPropertyAliasEnvironmentPostProcessor.SOURCE_NAME)).isFalse();
         assertThat(environment.getProperty("apiscope.enabled")).isEqualTo("true");
     }
+
+    @Test
+    @DisplayName("env-var style AGENTIC_DOCS_* aliases are honoured")
+    void envVarStyle_areAliased() {
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("AGENTIC_DOCS_ENABLED", "false")
+                .withProperty("AGENTIC_DOCS_FLOW_ALLOW_REMOTE_ACCESS", "true")
+                .withProperty("AGENTIC_DOCS_LLM_PROVIDER", "groq");
+
+        processor.postProcessEnvironment(environment, null);
+
+        assertThat(environment.getProperty("apiscope.enabled")).isEqualTo("false");
+        assertThat(environment.getProperty("apiscope.flow.allow-remote-access"))
+                .isEqualTo("true");
+        assertThat(environment.getProperty("apiscope.llm.provider"))
+                .isEqualTo("groq");
+    }
+
+    @Test
+    @DisplayName("runs after config data, not at lowest precedence")
+    void order_afterConfigData() {
+        assertThat(processor.getOrder())
+                .isGreaterThan(org.springframework.core.Ordered.HIGHEST_PRECEDENCE)
+                .isLessThan(org.springframework.core.Ordered.LOWEST_PRECEDENCE);
+    }
 }

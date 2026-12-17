@@ -1,7 +1,7 @@
 -- =============================================================================
 -- APIScope Sample App — Seed Data
 -- Loaded by Spring Boot after Hibernate creates the schema (create-drop).
--- H2 console: http://localhost:8080/h2-console  (JDBC URL: jdbc:h2:mem:sampledb)
+-- H2 console is off by default (opt in with --spring.h2.console.enabled=true)
 -- =============================================================================
 
 -- ── Products (SKUs P001–P010) ─────────────────────────────────────────────────

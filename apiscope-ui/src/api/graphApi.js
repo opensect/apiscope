@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import { LIMITS } from '../constants/config'
 import {
   GRAPH_BEANS_URL,
   GRAPH_DATABASE_URL,
@@ -34,7 +35,7 @@ function asObject(data, what) {
 
 /** Service topology for a time window: nodes, edges, refresh cadence. */
 export async function fetchTopology(windowMinutes, signal) {
-  const { data } = await apiClient(graphTopologyUrl(windowMinutes), { signal })
+  const { data } = await apiClient(graphTopologyUrl(windowMinutes), { signal, timeoutMs: LIMITS.graphRequestTimeoutMs })
   const body = asObject(data, 'graph topology')
   return {
     ...body,
@@ -51,7 +52,7 @@ export async function fetchTopology(windowMinutes, signal) {
 
 /** Detail for one service node: operations + recent traces. */
 export async function fetchGraphNode(service, windowMinutes, signal) {
-  const { data } = await apiClient(graphNodeUrl(service, windowMinutes), { signal })
+  const { data } = await apiClient(graphNodeUrl(service, windowMinutes), { signal, timeoutMs: LIMITS.graphRequestTimeoutMs })
   const body = asObject(data, 'graph node')
   return {
     ...body,
@@ -62,14 +63,14 @@ export async function fetchGraphNode(service, windowMinutes, signal) {
 
 /** Recent traces that travelled one edge (source -> target). */
 export async function fetchEdgeTraces(source, target, windowMinutes, signal) {
-  const { data } = await apiClient(graphEdgeTracesUrl(source, target, windowMinutes), { signal })
+  const { data } = await apiClient(graphEdgeTracesUrl(source, target, windowMinutes), { signal, timeoutMs: LIMITS.graphRequestTimeoutMs })
   const body = asObject(data, 'graph edge traces')
   return { ...body, traces: asArray(body.traces) }
 }
 
 /** Spring bean dependency graph, grouped by layer. */
 export async function fetchBeans(signal) {
-  const { data } = await apiClient(GRAPH_BEANS_URL, { signal })
+  const { data } = await apiClient(GRAPH_BEANS_URL, { signal, timeoutMs: LIMITS.graphRequestTimeoutMs })
   const body = asObject(data, 'graph beans')
   const nodes = asArray(body.nodes).map((node) => ({
     ...node,
@@ -79,17 +80,18 @@ export async function fetchBeans(signal) {
     ...body,
     nodes,
     edges: asArray(body.edges),
-    // Backend reports truncation via flag + warnings; counts fall back to
-    // what was returned when total/returned are not sent.
-    totalBeans: body.totalBeans ?? nodes.length,
-    returnedBeans: body.returnedBeans ?? nodes.length,
+    // Backend reports truncation via flag + warnings only; total/returned
+    // stay null when not sent so the UI never invents "X of X".
+    totalBeans: typeof body.totalBeans === 'number' ? body.totalBeans : null,
+    returnedBeans:
+      typeof body.returnedBeans === 'number' ? body.returnedBeans : null,
     warnings: Array.isArray(body.warnings) ? body.warnings : [],
   }
 }
 
 /** Database schema graph: tables, columns, relations, linked endpoints. */
 export async function fetchDatabase(signal) {
-  const { data } = await apiClient(GRAPH_DATABASE_URL, { signal })
+  const { data } = await apiClient(GRAPH_DATABASE_URL, { signal, timeoutMs: LIMITS.graphRequestTimeoutMs })
   const body = asObject(data, 'graph database')
   return {
     ...body,
@@ -113,10 +115,15 @@ export async function fetchDatabase(signal) {
 
 /** Per-endpoint traffic buckets for the heatmap + chart. */
 export async function fetchTraffic(windowMinutes, signal) {
-  const { data } = await apiClient(graphTrafficUrl(windowMinutes), { signal })
+  const { data } = await apiClient(graphTrafficUrl(windowMinutes), { signal, timeoutMs: LIMITS.graphRequestTimeoutMs })
   const body = asObject(data, 'graph traffic')
   return {
     ...body,
+    windowOptionsMinutes:
+      Array.isArray(body.windowOptionsMinutes) &&
+      body.windowOptionsMinutes.some((value) => typeof value === 'number')
+        ? body.windowOptionsMinutes.filter((value) => typeof value === 'number')
+        : null,
     endpoints: asArray(body.endpoints).map((endpoint) => ({
       ...endpoint,
       // Backend names: totalRequests/totalErrors.

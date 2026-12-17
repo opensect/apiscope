@@ -1,5 +1,7 @@
 package com.apiscope.sample.controller;
 
+import com.apiscope.sample.common.RequestBodies;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,7 +35,8 @@ public class PaymentsController {
     @PostMapping("/subscriptions/{id}/terminate")
     public ResponseEntity<Map<String, Object>> terminateSubscription(
             @PathVariable String id,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         Map<String, Object> terminateResponse = new HashMap<>();
         terminateResponse.put("subscriptionId", id);
         terminateResponse.put("status", "TERMINATED");
@@ -44,7 +47,8 @@ public class PaymentsController {
     @PutMapping("/subscriptions/{id}/plan")
     public ResponseEntity<Map<String, Object>> changePlan(
             @PathVariable String id,
-            @RequestBody Map<String, Object> request) {
+            @RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         Map<String, Object> planResponse = new HashMap<>();
         planResponse.put("id", id);
         planResponse.put("newPlan", request.get("newPlan"));
@@ -52,12 +56,14 @@ public class PaymentsController {
     }
 
     @PostMapping("/billing/refund/calculate")
-    public ResponseEntity<Map<String, Object>> calculateRefund(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> calculateRefund(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("refundAmount", 14.99, "currency", "USD"));
     }
 
     @PostMapping("/payments/process")
-    public ResponseEntity<Map<String, Object>> processPayment(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> processPayment(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("transactionId", "TXN-001", "status", "SUCCESS"));
     }
 
@@ -70,7 +76,8 @@ public class PaymentsController {
     }
 
     @PostMapping("/payments/refund")
-    public ResponseEntity<Map<String, Object>> issueRefund(@RequestBody Map<String, Object> request) {
+    public ResponseEntity<Map<String, Object>> issueRefund(@RequestBody(required = false) Map<String, Object> request) {
+        request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of("refundId", "REF-001", "status", "PROCESSED"));
     }
 }

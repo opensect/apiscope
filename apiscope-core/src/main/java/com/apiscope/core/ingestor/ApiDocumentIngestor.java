@@ -1,6 +1,7 @@
 package com.apiscope.core.ingestor;
 
 import com.apiscope.core.config.ApiScopeProperties;
+import com.apiscope.core.config.EmbeddingIdentity;
 import com.apiscope.core.config.VectorStoreMarker;
 import com.apiscope.core.llm.LlmSettings;
 import com.apiscope.core.peers.PeerConfigParser;
@@ -244,6 +245,8 @@ public class ApiDocumentIngestor {
         if (!forced && marker.isPresent()
                 && fingerprint.equals(marker.get().fingerprint())
                 && documentIds.equals(marker.get().documentIds())
+                && EmbeddingIdentity.of(properties)
+                        .equals(marker.get().embeddingIdentity())
                 && persistedStorePresent(vectorStore)) {
             statusTracker.recordSuccess(documentIds, fingerprint, false);
             log.info("[APIScope] Vector store already contains the current {} endpoints — skipping ingest.",
@@ -251,6 +254,17 @@ public class ApiDocumentIngestor {
             return;
         }
 
+        if (!forced && marker.isPresent()
+                && fingerprint.equals(marker.get().fingerprint())
+                && !EmbeddingIdentity.of(properties)
+                        .equals(marker.get().embeddingIdentity())) {
+            // Same endpoints, different embedding provider/model (or a
+            // marker from an older version): the persisted vectors were
+            // produced by another model, so re-embed once instead of
+            // serving them as if they were current.
+            log.info("[APIScope] Embedding provider/model changed since the "
+                    + "vector store was written — re-ingesting endpoints.");
+        }
         Set<String> previousIds = new LinkedHashSet<>(statusTracker.ingestedIds());
         marker.ifPresent(m -> previousIds.addAll(m.documentIds()));
 
@@ -315,11 +329,14 @@ public class ApiDocumentIngestor {
 
     private void writeMarker(String fingerprint, Set<String> documentIds) {
         try {
-            VectorStoreMarker.write(properties.vectorStorePath(), fingerprint, documentIds);
+            VectorStoreMarker.write(properties.vectorStorePath(), fingerprint,
+                    EmbeddingIdentity.of(properties), documentIds);
         } catch (IOException | RuntimeException ex) {
-            // Not fatal: the store itself is updated. Without a marker the
-            // next startup simply re-ingests instead of trusting the file.
+            // Not fatal: the store itself is updated. Delete any previous
+            // marker so a stale one cannot vouch for the new store; the
+            // next startup then re-ingests instead of trusting the file.
             // Deliberately not recorded as lastError: the index is ready.
+            VectorStoreMarker.delete(properties.vectorStorePath());
             log.warn("[APIScope] Could not write vector store marker: {}", ex.getMessage(), ex);
         }
     }

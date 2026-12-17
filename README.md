@@ -3,7 +3,7 @@
 
 [![CI](https://github.com/opensect/apiscope/actions/workflows/ci.yml/badge.svg)](https://github.com/opensect/apiscope/actions/workflows/ci.yml)
 
-**APIScope** is a Spring Boot starter that turns static API documentation (like Swagger) into an interactive AI agent. Add one dependency to your Spring Boot app and it scans your REST endpoints, indexes them for AI search (RAG), and serves a built-in web UI at `/apiscope` — no annotations or extra config required, and it never breaks your host app when something is misconfigured.
+**APIScope** is a Spring Boot starter that turns static API documentation (like Swagger) into an interactive AI agent. Add one dependency to your Spring Boot app and it scans your REST endpoints, indexes them for AI search (RAG), and serves a built-in web UI at `/apiscope/` — no annotations or extra config required. Provider, API-key and peer misconfiguration degrades gracefully (your app still starts and the UI explains what to fix); invalid property *values* (for example `apiscope.top-k=0`) fail startup validation with a clear message, like any Spring Boot configuration error.
 
 **What you get:**
 
@@ -16,7 +16,7 @@
 - **Failures are visible** — a persistent status strip and in-chat banners show backend/index/provider health in plain English. No silent failures.
 - **Works for monoliths and microservices** — all common controller styles, parameter types and DTO shapes; hundreds of endpoints are fine.
 - **Multi-service index** — optionally aggregate peer services' endpoints into one chat/Explorer (embedded locally, service-labelled, stale-safe when a peer is down).
-- **Protected by default** — reindex, mock generation and execute endpoints require loopback, an admin token, or a logged-in user; read-only views keep working.
+- **Protected by default** — reindex, mock generation and execute endpoints require loopback, an admin token, or a logged-in user; read-only views keep working (see [Security](#security) for exactly which reads are open).
 
 ---
 
@@ -36,9 +36,9 @@
 - [Distributed Tracing](#distributed-tracing)
 - [Interactive Graph](#interactive-graph)
 - [Multi-Service Aggregation](#multi-service-aggregation)
-- [Contributing](#contributing)
 - [How Chat Retrieval Works](#how-chat-retrieval-works)
 - [Security](#security)
+- [Contributing](#contributing)
 - [Known Issues & Fixes](#known-issues--fixes)
 - [What Is It?](#what-is-it)
 - [Use Case: Streamlining Microservice Integration](#use-case-streamlining-microservice-integration)
@@ -49,8 +49,8 @@
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| Java | 21+ to build this repo; host apps need 17+ | [Download](https://adoptium.net/) |
-| Maven | 3.9+ | [Download](https://maven.apache.org/download.cgi) |
+| Java | 21+ (to build this repo and for host apps — the starter is Java 21 bytecode and uses virtual threads) | [Download](https://adoptium.net/) |
+| Maven | 3.9+ (no Maven wrapper is bundled; install Maven yourself) | [Download](https://maven.apache.org/download.cgi) |
 | Node.js | 20+ (CI uses 24) | Only needed for UI development |
 | Ollama | Latest | Only needed for the local LLM — [Download](https://ollama.com/download) |
 
@@ -119,7 +119,7 @@ mvn spring-boot:run
 
 APIScope is not on Maven Central yet, so first build and install it locally
 (`mvn clean install -DskipTests` above), then add the starter to your
-Spring Boot 3.x app:
+Spring Boot 3.x app on **Java 21+**:
 
 ```xml
 <dependency>
@@ -139,9 +139,13 @@ apiscope.llm.provider=ollama
 plus the provider's client library (`spring-ai-starter-model-ollama` for
 Ollama, `spring-ai-openai` for OpenAI/Groq/Gemini — they are optional
 dependencies of the starter so you only carry the SDK you use). Start your
-app and open `http://localhost:8080/apiscope`. Your endpoints are scanned
-and indexed automatically; if anything is misconfigured (missing API key,
-embedding model down), your app still starts and the UI explains what to fix.
+app and open `http://localhost:8080/apiscope/` (`/`, `/apiscope` and the
+legacy `/agentic-docs` all redirect there, context-path aware). Your
+endpoints are scanned and indexed automatically; provider/key/peer
+misconfiguration (missing API key, embedding model down, peer unreachable)
+never stops your app starting — the UI and status endpoint explain what to
+fix. Invalid property values are different: they fail startup validation
+with a clear message, so a typo'd limit cannot silently do the wrong thing.
 
 Optional switches: `apiscope.flow.enabled=true` for the Flow Tracer,
 `apiscope.tracing.enabled=true` for distributed tracing,
@@ -163,12 +167,14 @@ You can also pass the profile at runtime:
 mvn spring-boot:run -Dspring-boot.run.profiles=ollama
 ```
 
-The sample app is a plain, independent Spring Boot application: its **only**
-APIScope integration is the `apiscope-spring-boot-starter` dependency in
-`apiscope-sample-app/pom.xml`. There are no APIScope annotations, imports or
-required APIScope settings in the sample code — delete that one dependency
-and it is still a fully working Spring Boot app. That is the point: it shows
-what a real host application looks like, with APIScope observing it from the
+The sample app's **code** is independent of APIScope: no APIScope
+annotations, imports or API calls anywhere in the sample source. The build
+and configuration carry deliberate demo wiring — the starter dependency and
+the Ollama client library in `apiscope-sample-app/pom.xml`, the APIScope
+parent POM, `apiscope.*` settings in `application.properties`, and an
+`ollama` profile. Delete the starter dependency and those settings and it
+is still a fully working Spring Boot app. That is the point: it shows what
+a real host application looks like, with APIScope observing it from the
 outside.
 
 Beyond the original demo controllers, the sample app implements the
@@ -181,15 +187,21 @@ techniques a real project uses, all inside the same app (no extra module):
   checks, multipart attachment upload, `@Cacheable` reads with eviction on
   write, async application events (invoice-created → receipt notification),
   `@ConfigurationProperties`, a global `@RestControllerAdvice` error body,
-  and Actuator health/info/metrics (health includes a downstream check).
-- **Service-to-service clients**: four demo endpoints create/fetch invoices
-  on the downstream billing service over real HTTP, one per technique.
+  and Actuator health/info/metrics (the downstream check gates the
+  readiness health group only, so a down downstream never fails liveness).
+- **Service-to-service clients**: eight demo endpoints (create + fetch per
+  technique) call the downstream billing service over real HTTP.
   `sample.downstream.base-url` defaults to the app's own address, so **one
   instance demonstrates everything** via self-calls; point it at a second
   instance and the same code makes true cross-service calls. Connect/read
   timeouts come from configuration, correlation id / idempotency key /
-  Authorization headers propagate downstream, downstream 4xx passes through,
-  and a down or hung downstream returns a clean `502` — the app stays up.
+  Authorization headers propagate downstream, the downstream status
+  (201 create vs 200 idempotent replay), `Location` and `X-Request-Id`
+  propagate back, redirects are not followed, downstream 4xx passes
+  through (error detail capped), and a down, hung or undecodable
+  downstream returns a clean `502` — the app stays up. With a random port
+  (`--server.port=0`) the default self-call URL cannot know the real port,
+  so set `sample.downstream.base-url` explicitly in that case.
 
 | Demo endpoint | Technique |
 |---|---|
@@ -241,10 +253,16 @@ instance and call a demo endpoint again to see the graceful `502`.
 
 ### Security demo profile (off by default)
 
-Default boot is completely open. With the `security-demo` profile, billing
-endpoints require HTTP Basic auth and refunds require the ADMIN role
-(`@PreAuthorize`); liveness (`/actuator/health`, `/api/v1/billing/ping`)
-stays public:
+Default boot is completely open (the H2 console is off by default too —
+opt in locally with `--spring.h2.console.enabled=true`; it is an
+unauthenticated SQL console, so never enable it anywhere shared). With the
+`security-demo` profile, billing endpoints require HTTP Basic auth and
+refunds require the ADMIN role (`@PreAuthorize`); liveness
+(`/actuator/health`, `/api/v1/billing/ping`) stays public. Scope is
+billing only: every other demo controller and the APIScope UI/API stay
+public, Actuator web exposure drops to health only, and the H2 console is
+forced off. CSRF is disabled because the demo is a stateless Basic-auth
+API with no session cookie; re-enable it if you add cookie login:
 
 ```bash
 mvn spring-boot:run -Dspring-boot.run.arguments="--spring.profiles.active=ollama,security-demo"
@@ -277,7 +295,12 @@ The dev UI runs on **http://localhost:5173** and proxies API calls to `http://lo
 To build and bundle the UI back into the starter:
 ```bash
 npm run build
+cd .. && mvn install -DskipTests -pl apiscope-spring-boot-starter -am
 ```
+The `npm run build` step writes the bundle into the starter's static
+resources; the Maven install step is what puts the rebuilt bundle into
+your local Maven repository so the sample app (or your own app) picks it
+up. CI fails if the committed bundle is stale relative to the UI source.
 
 ---
 
@@ -285,11 +308,13 @@ npm run build
 
 | URL | Description |
 |-----|-------------|
-| `http://localhost:8080/` | Redirects to the APIScope UI |
-| `http://localhost:8080/apiscope` | APIScope UI — AI Chat + API Explorer + API Testing + Flow Tracer + Graph |
-| `http://localhost:8080/apiscope/` | Same as above (trailing slash) |
-| `http://localhost:8080/swagger-ui.html` | Swagger UI (sample app only) |
-| `http://localhost:8080/v3/api-docs` | Raw OpenAPI JSON spec (sample app only) |
+| `http://localhost:8080/` | Redirects to `/apiscope/` |
+| `http://localhost:8080/apiscope` | Redirects to `/apiscope/` (trailing slash, so relative assets resolve) |
+| `http://localhost:8080/apiscope/` | APIScope UI — AI Chat + API Explorer + API Testing + Flow Tracer + Graph |
+| `http://localhost:8080/agentic-docs` | Legacy pre-rename path; redirects to `/apiscope/` |
+
+All of these are context-path aware: under `server.servlet.context-path=/ctx`
+the UI lives at `/ctx/apiscope/` and its API calls stay under `/ctx`.
 
 ---
 
@@ -299,25 +324,25 @@ npm run build
 
 | Method | URL | Description |
 |--------|-----|-------------|
-| `GET` | `/apiscope/api/endpoints` | Returns JSON list of scanned REST endpoints — local plus aggregated peers when configured (includes `serviceName`, `pathParams`, `queryParams`, `requestBodyType`, `requestBodyFields`, `responseType`, `responseFields`) |
+| `GET` | `/apiscope/api/endpoints` | Returns JSON list of scanned REST endpoints — local plus aggregated peers when configured (includes `serviceName`, `pathParams`, `queryParams`, `requestBodyType`, `requestBodyFields`, `responseType`, `responseFields`). When a peer token is configured, remote callers without the peer/admin token or a login get `403` (see [Security](#security)) |
 | `GET` | `/apiscope/api/status` | Backend/index/LLM-provider health — index state (`ready`/`indexing`/`failed`/`empty`/`unavailable`), last error, chat & embedding provider/model/key-configured flags, per-peer aggregation state (labels/counts only, never URLs/token), and protection state |
-| `POST` | `/apiscope/api/chat` | RAG chat — body: `{"question": "...", "history": [{"role": "user", "content": "..."}]}` (history optional), response: `{"answer": "...", "sources": [{"method": "GET", "path": "/api/users", "serviceName": "user-service"}]}` |
-| `POST` | `/apiscope/api/chat/stream` | Streaming RAG chat (SSE: `sources` JSON array first, then `token`, `done`, `error` events) |
+| `POST` | `/apiscope/api/chat` | RAG chat — body: `{"question": "...", "history": [{"role": "user", "content": "..."}]}` (history optional), response: `{"answer": "...", "sources": [{"method": "GET", "path": "/api/users", "serviceName": "user-service"}]}`. An LLM failure answers `502 {error, kind: "llm-error"}` |
+| `POST` | `/apiscope/api/chat/stream` | Streaming RAG chat (SSE: `sources` JSON array first, then `token`, `done`, and `error` events whose data is JSON `{error, kind}`) |
 | `POST` | `/apiscope/api/admin/reindex` | Refresh peers + force a full re-embedding of all endpoints (rate-limited; protected — loopback, valid `X-ApiScope-Admin-Token`, or logged-in user; see [Security](#security)) |
 | `POST` | `/apiscope/api/testing/execute` | API Testing: run one real request against your own app (protected; see [Security](#security)) |
 | `POST` | `/apiscope/api/testing/mock-data` | API Testing: generate mock input values for an endpoint (protected; LLM only, no fallback; never sends anything; optional `serviceName` selects a peer endpoint) |
-| `GET` | `/apiscope/api/llm/models?provider=gemini` | List models your API key can use, with capability/token-limit details (see LLM Providers) |
+| `GET` | `/apiscope/api/llm/models?provider=gemini` | List models your API key can use, with capability/token-limit details (see LLM Providers). Readable remotely and rate-limited, because each call spends a request against your key |
 | `GET` | `/apiscope/api/endpoint-metrics` | Per-endpoint request counts, success rate, response times (when Actuator metrics exist) |
-| `POST` | `/apiscope/api/flow/execute` | Flow Tracer: execute an endpoint and start a live trace (protected; needs `apiscope.flow.enabled=true`) |
-| `GET` | `/apiscope/api/flow/trace/{traceId}` | Flow Tracer: SSE stream of live method/SQL events for a trace |
-| `GET` | `/apiscope/api/flow/traces/{traceId}` | Distributed trace: merged spans from this service + configured peers (needs `apiscope.tracing.enabled=true`) |
+| `POST` | `/apiscope/api/flow/execute` | Flow Tracer: execute an endpoint and start a live trace (protected; needs `apiscope.flow.enabled=true`; a body on a GET/HEAD/OPTIONS execution is rejected with `400`) |
+| `GET` | `/apiscope/api/flow/trace/{traceId}` | Flow Tracer: SSE stream of live method/SQL events for a trace (loopback-only read; `allow-remote-access` does not open it) |
+| `GET` | `/apiscope/api/flow/traces/{traceId}` | Distributed trace: merged spans from this service + configured peers (loopback-only read; needs `apiscope.tracing.enabled=true`) |
 | `GET` | `/apiscope/api/flow/spans/{traceId}` | This service's spans for a trace (peer collection endpoint) |
 | `GET` | `/apiscope/api/graph/topology?windowMinutes=60` | Graph: service/database topology aggregated from retained spans (loopback-guarded like trace reads; needs tracing + graph enabled) |
 | `GET` | `/apiscope/api/graph/node?service=billing&windowMinutes=60` | Graph: one node's operations + recent traces |
 | `GET` | `/apiscope/api/graph/edge-traces?source=payment&target=billing` | Graph: recent traces that travelled one topology edge |
-| `GET` | `/apiscope/api/graph/beans` | Graph: Spring bean dependency graph (application beans by layer) |
-| `GET` | `/apiscope/api/graph/database` | Graph: JPA tables/columns/relations with inferred linked endpoints |
-| `GET` | `/apiscope/api/graph/traffic?windowMinutes=60` | Graph: per-endpoint traffic time-series buckets |
+| `GET` | `/apiscope/api/graph/beans` | Graph: Spring bean dependency graph (application beans by layer). Remotely readable and rate-limit exempt, like status/endpoints — see [Security](#security) |
+| `GET` | `/apiscope/api/graph/database` | Graph: JPA tables/columns/relations with inferred linked endpoints. Remotely readable and rate-limit exempt |
+| `GET` | `/apiscope/api/graph/traffic?windowMinutes=60` | Graph: per-endpoint traffic time-series buckets. Remotely readable and rate-limit exempt |
 
 ### API Testing
 
@@ -383,6 +408,14 @@ Inputs & Outputs panel shows both sides, and chat context includes them.
 
 Recent work (see git history for details):
 
+- **Hardening pass** — Java 21+ host requirement stated honestly,
+  context-path-aware UI redirects, peer-token protection on the endpoints
+  payload, loopback-only trace/graph reads, chat LLM failures as
+  `502 {error, kind}`, `apiscope.llm.timeout-seconds`, automatic re-ingest
+  when the embedding provider/model changes, and a sample app whose H2
+  console is off by default and whose demo clients propagate downstream
+  status/Location honestly.
+
 - **Interactive Graph view** — service topology with animated live traffic,
   function-call flow graph, endpoint traffic charts/heatmap, bean
   dependency graph and database schema view; see
@@ -445,7 +478,7 @@ Set `apiscope.llm.provider` to select a provider explicitly:
 | Host-provided (default) | *(unset)* | — | your app's model | your app's model | Original behaviour: APIScope uses your Spring AI beans as-is. |
 
 > **Why the extra dependency?** The provider client libraries
-> (`spring-ai-openai`, `spring-ai-ollama`) are *optional* dependencies of the
+> (`spring-ai-openai`, `spring-ai-starter-model-ollama`) are *optional* dependencies of the
 > starter, so Ollama-only or host-model users are not forced to carry cloud
 > SDKs. The trade-off is one extra dependency line when you select a cloud
 > provider. If the library is missing, APIScope logs a warning naming the
@@ -489,9 +522,16 @@ apiscope.llm.embedding-provider=gemini
   `ChatModel`/`EmbeddingModel` beans, so your own Spring AI wiring is never
   hijacked or made ambiguous. A host-defined `LlmPort` or `VectorStore`
   bean still wins.
-- Changing the embedding provider/model changes the vector space: delete
-  the persisted vector store file (and its `.meta` sidecar) or trigger
-  `POST /apiscope/api/admin/reindex` after switching.
+- Changing the embedding provider/model changes the vector space: the
+  persisted store's marker records the embedding provider/model, and a
+  mismatch (or an old marker without that record) triggers one automatic
+  re-ingest at startup. You can also force it any time with
+  `POST /apiscope/api/admin/reindex`.
+- Chat/embedding HTTP calls APIScope makes itself carry explicit timeouts:
+  `apiscope.llm.timeout-seconds` (default 180, clamped to 1–600) is the
+  read timeout; a hung provider surfaces as a `502 llm-error` chat answer
+  instead of blocking forever. Host-provided models keep your own
+  client timeouts.
 
 ### Which models can my API key use?
 
@@ -532,7 +572,8 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `apiscope.enabled` | `true` | Enable/disable APIScope |
+| `apiscope.enabled` | `true` | Enable/disable APIScope entirely — chat, Explorer, API Testing, Flow Tracer, tracing and Graph all turn off |
+| `apiscope.system-prompt` | built-in prompt | Custom chat system prompt. Must contain the `{context}` placeholder where retrieved API documentation goes; a prompt without it is ignored (with a startup warning) and the built-in prompt is used instead |
 | `apiscope.top-k` | `5` | Documents retrieved per chat question (1–50) |
 | `apiscope.vector-store-path` | `./apiscope-vector-store.json` | Persisted vector store file (plus `.meta` sidecar) |
 | `apiscope.admin-token` | *(unset)* | Shared secret for protected endpoints: non-loopback callers may send a matching `X-ApiScope-Admin-Token` header (constant-time compared; never logged/returned) |
@@ -542,7 +583,7 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 | `apiscope.index.peer-timeout-seconds` | `5` | Per-peer endpoint fetch timeout |
 | `apiscope.index.peer-max-response-kb` | `1024` | Per-peer endpoint payload size cap |
 | `apiscope.security.allow-remote-admin` | `false` | Explicit opt-out: allow non-loopback reindex + mock-data generation without token/login. Does **not** unprotect execute endpoints |
-| `apiscope.rate-limit.enabled` | `true` | Per-IP rate limiting on chat/reindex endpoints |
+| `apiscope.rate-limit.enabled` | `true` | Per-IP rate limiting across the APIScope API (chat + stream, reindex, mock-data, execute, models list, flow/trace reads). Exempt: `status`, `endpoints`, `endpoint-metrics` and `graph/*` polls |
 | `apiscope.rate-limit.requests-per-minute` | `20` | Rate limit budget per IP |
 | `apiscope.rate-limit.trusted-proxies` | *(empty)* | Exact proxy IPs whose `X-Forwarded-For` may be trusted; empty = never trust it |
 | `apiscope.cors.allowed-origins` | *(empty = same-origin only)* | Explicit CORS allowlist for `/apiscope/api/**`; set e.g. `http://localhost:5173` only when running the UI dev server separately. Never a wildcard, never with credentials |
@@ -554,6 +595,7 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 | `apiscope.llm.embedding-model` | per provider (see table) | Embedding model override |
 | `apiscope.llm.base-url` | per provider | Chat endpoint base URL override |
 | `apiscope.llm.embedding-base-url` | `base-url` if same provider, else per provider | Embedding endpoint base URL override |
+| `apiscope.llm.timeout-seconds` | `180` | Read timeout for chat/embedding calls APIScope makes itself (clamped to 1–600) |
 | `apiscope.llm.models-timeout-seconds` | `10` | Timeout for the list-models call (`GET /apiscope/api/llm/models`) |
 | `apiscope.llm.models-page-size` | `100` | Page size for providers that page their model list (Gemini; max 1000) |
 | `apiscope.flow.enabled` | `false` | Enable the Flow Tracer |
@@ -561,10 +603,10 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 | `apiscope.tracing.service-name` | `spring.application.name` | Service name shown on spans |
 | `apiscope.tracing.peers` | *(empty)* | Legacy/fallback peer list — honoured only when shared `apiscope.peers` is empty |
 | `apiscope.tracing.peer-token` | *(unset)* | Legacy/fallback peer token — honoured only when shared `apiscope.peer-token` is unset |
-| `apiscope.tracing.sampling-ratio` | `1.0` | Fraction of locally started traces sampled (deterministic per trace ID) |
+| `apiscope.tracing.sampling-ratio` | `1.0` | Fraction of locally started traces sampled (deterministic per trace ID). Values outside 0–1 are rejected at startup |
 | `apiscope.tracing.max-spans` | `10000` | In-memory span retention cap (oldest evicted) |
 | `apiscope.tracing.peer-timeout-seconds` | `2` | Per-peer span fetch timeout |
-| `apiscope.flow.allow-remote-access` | `false` | Explicit opt-out: allow non-loopback Flow Tracer + API Testing execute without token/login. Does **not** unprotect reindex/mock-data. Only enable behind your own authentication |
+| `apiscope.flow.allow-remote-access` | `false` | Explicit opt-out for **execute endpoints only**: allow non-loopback Flow Tracer + API Testing execute without token/login. Does **not** unprotect reindex/mock-data, and trace/graph/SSE reads stay loopback-only regardless. Only enable behind your own authentication |
 | `apiscope.graph.enabled` | `true` | Interactive Graph view + `/apiscope/api/graph/*` endpoints; `false` removes them and stops traffic recording |
 | `apiscope.graph.topology-window-minutes` | `60` | Default topology/traffic time window |
 | `apiscope.graph.topology-window-options-minutes` | `5,15,60,360` | Window choices offered in the Graph UI |
@@ -590,7 +632,9 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 
 ## Compatibility
 
-- **Spring Boot 3.x on Java 17+** (jakarta namespace) with Spring MVC
+- **Spring Boot 3.x on Java 21+** (jakarta namespace) with Spring MVC.
+  The starter is compiled to Java 21 bytecode and the Flow Tracer runs
+  executions on virtual threads, so a Java 17 host cannot load it
   (servlet) is the supported target. The sample app and starter are built
   and tested against Boot 3.4 / Spring AI 1.0.
 - **Boot 2.x (javax) is not supported** — APIScope uses jakarta APIs.
@@ -698,6 +742,10 @@ for keyboard/screen-reader access.
   labelled as such. Without JPA the view explains that instead of
   failing.
 
+Exposure: topology/node/edge-trace reads keep the loopback guard used
+for trace data, while beans/database/traffic reads are remotely readable
+and rate-limit exempt like status/endpoints (see [Security](#security)).
+
 Honest limits: graphs show what is retained in memory — spans
 (`apiscope.tracing.max-spans`) and traffic buckets age out and are lost
 on restart; this is a live developer view, not a metrics database.
@@ -725,7 +773,9 @@ apiscope.peer-token=${APISCOPE_PEER_TOKEN:}   # optional, sent to peers
   behaviour change.
 - **Fetch + local embedding**: each peer's `GET /apiscope/api/endpoints`
   payload is fetched (http/https only, redirects not followed, timeout
-  and size cap from `apiscope.index.*`, peer-token header when configured)
+  and size cap from `apiscope.index.*`, peer-token header when configured;
+  with a peer token set, that endpoint answers `403` to remote callers
+  without the peer/admin token or a login)
   and embedded **locally** with the local embedding model — peer vectors
   are never imported, so everything lives in one consistent vector space.
   Peers are operator-configured URLs: only point this at services you
@@ -786,12 +836,32 @@ like an admin surface:
 - **Scoped opt-outs, never silent**: `apiscope.flow.allow-remote-access=true`
   allows remote *execute* endpoints only (it does not unprotect reindex or
   mock-data); `apiscope.security.allow-remote-admin=true` allows remote
-  *reindex + mock-data* only. Enable either only behind your own
-  authentication; a startup warning fires when remote admin/execute is
-  allowed without an admin token.
-- **Read-only endpoints keep their behaviour**: status, endpoints,
-  metrics and the models list stay readable; trace/span peer fetch keeps
-  its loopback + peer-token guards.
+  *reindex + mock-data* only. Neither opt-out opens the trace/graph/SSE
+  reads below. Enable either only behind your own authentication; a
+  startup warning fires when remote admin/execute is allowed without an
+  admin token.
+- **Read exposure, explicitly**: `status`, `endpoint-metrics`, the models
+  list and the Graph **beans / database / traffic** reads are readable by
+  remote callers and exempt from rate limiting (the UI polls them; they
+  are served from cached graphs and in-memory buckets). That means a
+  remote caller can see your bean names/layers, table/column names and
+  per-endpoint traffic — the same posture as the endpoint list itself, so
+  treat network access to `/apiscope/**` accordingly. `GET
+  /apiscope/api/endpoints` is the exception once a peer token is
+  configured: remote callers without the peer/admin token or a login get
+  `403`, so aggregated peer payloads are not world-readable.
+- **Trace reads stay loopback-only**: the Flow SSE stream, merged trace
+  and span collection, and Graph topology/node/edge-trace reads require a
+  loopback caller (trusted proxies honoured, fail closed) plus the peer
+  token where configured. `allow-remote-access` never opens them.
+- **Chat and the models list spend your LLM budget**: both are readable
+  remotely by design (the UI needs them), both are rate-limited per IP,
+  and mock-data generation additionally requires the protection check
+  above. If that spend matters, put `/apiscope/**` behind your own
+  authentication or network controls.
+- **Metrics warm-up** (Explorer) calls your endpoints for real from the
+  browser after a confirmation: DELETE endpoints are never called, at
+  most a small fixed number run concurrently, and it can be cancelled.
 - **Execute targets are always your own app** (SSRF-safe URL building;
   cloud-metadata and private-range targets cannot be reached, redirects
   are not followed, headers pass an allowlist). Behind a same-host
@@ -804,10 +874,11 @@ like an admin surface:
   `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on the API.
 - **CORS is same-origin by default**; cross-origin needs an explicit
   `apiscope.cors.allowed-origins` allowlist.
-- **Rate limiting** covers chat, mock-data generation, reindex, Flow
-  execute and API Testing execute (only the read-only
-  endpoints/metrics/status polls are excluded). `X-Forwarded-For` is
-  trusted only from `apiscope.rate-limit.trusted-proxies`.
+- **Rate limiting** covers the whole APIScope API — chat + stream,
+  reindex, mock-data, both execute endpoints, the models list and
+  flow/trace reads — except the exempt polls: `status`, `endpoints`,
+  `endpoint-metrics` and `graph/*`. `X-Forwarded-For` is trusted only
+  from `apiscope.rate-limit.trusted-proxies`.
 - **API keys** come from config/environment only and are never logged or
   returned — status reports only `apiKeyConfigured` booleans.
 - **Status reports protection state** (`protection` in
@@ -839,11 +910,22 @@ Historical fixes from early development (kept for reference):
 |---|-------|-----|
 | 2 | `NoSuchMethodError` on `setObservationConvention` | Removed hardcoded `spring-ai-core:1.0.0-M6` — all versions now governed by `spring-ai-bom:1.0.0` |
 | 3 | `spring-ai-core:1.0.0` not found on Maven Central | Replaced with `spring-ai-model` + `spring-ai-vector-store` + `spring-ai-client-chat` (GA split artifacts) |
-| 4 | HTTP 405 on `/apiscope/api/chat` | Added `WebMvcConfigurer` with CORS + `@Qualifier` on `RequestMappingHandlerMapping` + `GET /chat` fallback handler |
-| 5 | HTTP 404 on `/apiscope` (no trailing slash) | Added `forward:/apiscope/index.html` view controllers for `/`, `/apiscope`, `/apiscope/` |
+| 4 | HTTP 405 on `/apiscope/api/chat` | Added `WebMvcConfigurer` with CORS + `@Qualifier` on `RequestMappingHandlerMapping` (chat is POST-only; there is no `GET /chat`) |
+| 5 | HTTP 404 on `/apiscope` (no trailing slash) | `/`, `/apiscope` and `/agentic-docs` redirect to `/apiscope/`, which forwards to the bundled `index.html` (relative assets, context-path aware) |
 | 6 | Endpoints not appearing in API Explorer | Fixed overly broad package filter (old package → specific internal packages only) |
 | 7 | Ingestor ran before scanner (empty endpoint list) | Fixed `@Order`: scanner `@Order(1)`, ingestor `@Order(2)` |
 | 8 | App crash on startup due to SSL/TLS error | Wrapped `vectorStore.add()` in try-catch — API Explorer always works even if AI chat cannot connect |
+
+Sample-app limitations (deliberate demo scope, stated honestly):
+
+- The legacy catalogue/order/payment area stores money as `double`
+  (the billing area uses `BigDecimal` properly). Do not copy the legacy
+  area's money handling into a real service.
+- Stock adjustments echo the caller's `reason` but do not persist it
+  (`reasonPersisted: false` — there is no stock-movement table), and the
+  valuation report supports FIFO only because no cost layers are stored.
+- Payments store no failure reason, so failure analysis reports counts
+  only and says so instead of inventing a reason breakdown.
 
 ---
 
@@ -861,7 +943,7 @@ The agent reads your project's REST endpoints and generates the specific **React
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | Java 21 (host apps 17+) + Spring Boot 3.4.0 |
+| Backend | Java 21+ (build and host apps) + Spring Boot 3.4.0 |
 | AI / RAG | Spring AI 1.0.0 GA, hybrid vector + BM25 retrieval |
 | LLM (cloud) | OpenAI `gpt-4o-mini`, Groq `llama-3.3-70b-versatile`, Google Gemini |
 | LLM (local) | Ollama `llama3.2` + `nomic-embed-text` |

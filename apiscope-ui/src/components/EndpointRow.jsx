@@ -14,7 +14,7 @@ import { endpointService, isLocalEndpoint } from '../utils/serviceName'
  * Try It / Ask AI actions. `highlighted` (arriving from a chat source
  * chip) expands the row, rings it, and scrolls it into view.
  */
-export default function EndpointRow({ endpoint, onAskAI, token, highlighted = false, localServiceName }) {
+export default function EndpointRow({ endpoint, onAskAI, token, highlighted = false, localServiceName, active = true }) {
   const local = isLocalEndpoint(endpoint, localServiceName)
   const [expanded, setExpanded] = useState(false)
   const [tryItOpen, setTryItOpen] = useState(false)
@@ -51,7 +51,7 @@ export default function EndpointRow({ endpoint, onAskAI, token, highlighted = fa
           {endpoint.path}
         </code>
         <EndpointBadges endpoint={endpoint} showService />
-        {local && <MetricsBadges path={endpoint.path} method={endpoint.httpMethod} />}
+        {local && <MetricsBadges path={endpoint.path} method={endpoint.httpMethod} active={active} />}
         {endpoint.description && (
           <span className="hidden max-w-xs truncate text-sm text-slate-400 xl:block">
             {endpoint.description}

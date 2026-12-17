@@ -8,10 +8,11 @@ import { describeProvider, missingApiKey, providerLabel } from '../constants/pro
 import ViewModelsButton from './models/ViewModelsButton'
 import StatusItem from './StatusItem'
 import PeerProtectionStatus from './PeerProtectionStatus'
+import { LIMITS } from '../constants/config'
 
 /**
  * Persistent system-status strip, visible in every view. Driven by the
- * single StatusProvider poller (every 10s + on window focus). Each item is
+ * single StatusProvider poller (LIMITS.statusPollMs + on window focus). Each item is
  * icon + plain-English label + value — never colour alone — and a failed
  * status check reads "Backend: Unreachable", never a fake "Connected".
  * Items wrap onto multiple lines on narrow screens instead of overflowing.
@@ -68,7 +69,7 @@ function providerItem(config, purpose) {
 }
 
 export default function StatusStrip() {
-  const { phase, status, error, lastCheckedAt, refreshing, refresh } = useStatus()
+  const { phase, status, stale, error, lastCheckedAt, refreshing, refresh } = useStatus()
 
   const checkedTime = lastCheckedAt
     ? lastCheckedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -100,12 +101,22 @@ export default function StatusStrip() {
     detail =
       `The status check failed${error?.status ? ` (HTTP ${error.status})` : ''}: ` +
       `${error?.message ?? 'no response from the backend.'} ` +
-      'Make sure your Spring Boot app is running. Retrying automatically every 10 seconds.'
+      `Make sure your Spring Boot app is running. Retrying automatically every ${LIMITS.statusPollMs / 1000} seconds.`
   } else {
     const index = indexItem(status)
     items = (
       <>
-        <StatusItem icon={Server} tone="ok" label="Backend" value="Connected" />
+        <StatusItem
+          icon={Server}
+          tone={stale ? 'warn' : 'ok'}
+          label="Backend"
+          value={stale ? 'Connected (stale)' : 'Connected'}
+          title={
+            stale
+              ? 'The last status check failed; showing the last known status'
+              : undefined
+          }
+        />
         <StatusItem
           icon={Layers}
           tone={status.endpointsScanned > 0 ? 'ok' : 'warn'}
@@ -159,7 +170,13 @@ export default function StatusStrip() {
         />
       </>
     )
-    if (status.index.state === 'failed' && status.index.lastError) {
+    if (stale) {
+      detail =
+        `The last status check failed${error?.status ? ` (HTTP ${error.status})` : ''}: ` +
+        `${error?.message ?? 'no response from the backend.'} ` +
+        'Showing the last known status — it may be out of date. ' +
+        `Retrying automatically every ${LIMITS.statusPollMs / 1000} seconds.`
+    } else if (status.index.state === 'failed' && status.index.lastError) {
       detail = `Indexing failed: ${status.index.lastError}`
     } else if (status.index.state === 'unavailable' && !status.vectorStore.configured) {
       detail =
@@ -190,7 +207,7 @@ export default function StatusStrip() {
             onClick={refresh}
             disabled={refreshing}
             aria-label="Refresh system status now"
-            title="Refresh system status now (also refreshes automatically every 10 seconds)"
+            title={`Refresh system status now (also refreshes automatically every ${LIMITS.statusPollMs / 1000} seconds)`}
             className="inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-ink-800 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-violet-500/50 hover:text-white disabled:opacity-60 sm:text-sm"
           >
             <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />

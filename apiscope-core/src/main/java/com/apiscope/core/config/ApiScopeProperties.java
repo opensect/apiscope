@@ -251,6 +251,41 @@ public record ApiScopeProperties(
             String trimmed = value.trim();
             return trimmed.isEmpty() ? null : trimmed;
         }
+
+        @Override
+        public String toString() {
+            // Never leak API keys or URL userinfo into logs.
+            return "Llm[provider=" + provider
+                    + ", embeddingProvider=" + embeddingProvider
+                    + ", apiKey=" + (apiKey == null ? "unset" : "***")
+                    + ", embeddingApiKey="
+                    + (embeddingApiKey == null ? "unset" : "***")
+                    + ", chatModel=" + chatModel
+                    + ", embeddingModel=" + embeddingModel
+                    + ", baseUrl=" + stripUserInfo(baseUrl)
+                    + ", embeddingBaseUrl=" + stripUserInfo(embeddingBaseUrl)
+                    + ", modelsTimeoutSeconds=" + modelsTimeoutSeconds
+                    + ", modelsPageSize=" + modelsPageSize + "]";
+        }
+
+        private static String stripUserInfo(String url) {
+            if (url == null) return null;
+            int schemeEnd = url.indexOf("://");
+            if (schemeEnd < 0) return url;
+            int authorityStart = schemeEnd + 3;
+            int authorityEnd = url.length();
+            for (int i = authorityStart; i < url.length(); i++) {
+                char c = url.charAt(i);
+                if (c == '/' || c == '?' || c == '#') {
+                    authorityEnd = i;
+                    break;
+                }
+            }
+            int at = url.lastIndexOf('@', authorityEnd - 1);
+            return at < authorityStart ? url
+                    : url.substring(0, authorityStart) + "***@"
+                            + url.substring(at + 1);
+        }
     }
 
     /** Peer endpoint aggregation settings — maps to {@code apiscope.index.*}. */
@@ -365,7 +400,7 @@ public record ApiScopeProperties(
     ) {
         public Tracing {
             peers = peers == null ? List.of() : List.copyOf(peers);
-            if (samplingRatio < 0.0 || samplingRatio > 1.0) {
+            if (!(samplingRatio >= 0.0 && samplingRatio <= 1.0)) {
                 throw new IllegalArgumentException(
                         "apiscope.tracing.sampling-ratio must be between 0 and 1");
             }
@@ -398,7 +433,7 @@ public record ApiScopeProperties(
             @DefaultValue("0.15") double minScore
     ) {
         public Retrieval {
-            if (minScore < 0.0 || minScore > 1.0) {
+            if (!(minScore >= 0.0 && minScore <= 1.0)) {
                 throw new IllegalArgumentException(
                         "apiscope.retrieval.min-score must be between 0 and 1");
             }

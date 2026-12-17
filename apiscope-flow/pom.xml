@@ -20,7 +20,7 @@
     <name>APIScope Flow</name>
 
     <description>Real-time API execution flow visualizer for APIScope. Uses Spring AOP to intercept method calls and SSE to stream live trace events to the UI.</description>
-    <url>https://github.com/tharun423/APIScope</url>
+    <url>https://github.com/opensect/apiscope</url>
 
     <dependencies>
         <dependency>
@@ -40,6 +40,7 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-autoconfigure-processor</artifactId>
+            <scope>provided</scope>
             <optional>true</optional>
         </dependency>
         <dependency>
@@ -75,4 +76,35 @@
         </dependency>
     </dependencies>
 
+    <build>
+        <plugins>
+            <!-- Shaded into the starter JAR: this module is not published
+                 to Maven Central on its own, so deploy/signing are skipped.
+                 The parent POM and the starter are what get released. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-deploy-plugin</artifactId>
+                <configuration>
+                    <skip>true</skip>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.sonatype.central</groupId>
+                <artifactId>central-publishing-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>injected-central-publishing</id>
+                        <phase>none</phase>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-gpg-plugin</artifactId>
+                <configuration>
+                    <skip>true</skip>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>
