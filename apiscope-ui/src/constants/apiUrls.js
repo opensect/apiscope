@@ -39,6 +39,12 @@ export const TESTING_EXECUTE_URL   = `${API_BASE}/testing/execute`
 export const TESTING_MOCK_DATA_URL = `${API_BASE}/testing/mock-data`
 export const llmModelsUrl = (provider) =>
   `${API_BASE}/llm/models?provider=${encodeURIComponent(provider)}`
+export const LLM_MODELS_URL = `${API_BASE}/llm/models`
+export const LLM_CONFIG_URL = `${API_BASE}/llm/config`
+export const llmConfigSideUrl = (side) => `${API_BASE}/llm/config/${side}`
+export const llmConfigClearUrl = (side) => `${API_BASE}/llm/config/${side}/clear`
+export const LLM_USAGE_URL = `${API_BASE}/llm/usage`
+export const LLM_USAGE_RESET_URL = `${API_BASE}/llm/usage/reset`
 
 // Graph view (topology / beans / database / traffic). All GET, JSON.
 export const graphTopologyUrl = (windowMinutes) =>

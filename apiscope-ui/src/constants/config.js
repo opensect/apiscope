@@ -36,6 +36,8 @@ export const LIMITS = {
   graphRequestTimeoutMs: 30_000,
   /** Give up listing LLM models after this long. */
   modelsRequestTimeoutMs: 30_000,
+  /** Give up on an LLM settings/usage request after this long. */
+  settingsRequestTimeoutMs: 30_000,
   /** API Testing send: the target endpoint may legitimately be slow. */
   testingExecuteTimeoutMs: 90_000,
   /** Mock-data generation waits on the LLM, so it gets longer. */

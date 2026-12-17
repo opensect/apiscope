@@ -1,18 +1,20 @@
 package com.apiscope.core.config;
 
 import com.apiscope.core.llm.ApiscopeEmbeddingModel;
-import com.apiscope.core.llm.LlmEmbeddingNotSelectedCondition;
+import com.apiscope.core.llm.LlmSettings;
+import com.apiscope.core.llm.RuntimeLlmConfig;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Conditional;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 
 import java.io.File;
 import java.io.IOException;
@@ -32,42 +34,78 @@ public class VectorStoreConfig {
     private static final Logger log = LoggerFactory.getLogger(VectorStoreConfig.class);
 
     private final ApiScopeProperties properties;
+    private final ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider;
+    private final Environment environment;
     private SimpleVectorStore store;
     /** True only when a marker-verified store was loaded from disk. */
     private boolean loadedValidData;
 
-    public VectorStoreConfig(ApiScopeProperties properties) {
+    @Autowired
+    public VectorStoreConfig(ApiScopeProperties properties,
+                             ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider,
+                             Environment environment) {
         this.properties = properties;
+        this.runtimeConfigProvider = runtimeConfigProvider;
+        this.environment = environment;
+    }
+
+    /** Compatibility constructor without runtime LLM configuration. */
+    public VectorStoreConfig(ApiScopeProperties properties) {
+        this(properties, null, null);
     }
 
     /**
-     * Vector store over the embedding model APIScope constructed for an
-     * explicitly selected provider. Takes precedence over any host
-     * {@link EmbeddingModel} bean (which is never injected here, so two
-     * embedding models in the context cannot break startup). A host-defined
-     * {@link VectorStore} bean still wins over both methods.
+     * APIScope's own vector store, built over a delegating embedding
+     * model so the embedding provider/model/key can be changed at
+     * runtime from the LLM settings without rebuilding the store. The
+     * initial delegate is the model APIScope constructed for an
+     * explicitly selected provider, else — only when no provider was
+     * selected — the host app's own {@link EmbeddingModel} bean, else
+     * none (embed calls then fail with a plain-English message until
+     * one is configured; the host app still starts). A host-defined
+     * {@link VectorStore} bean still wins over this method, and then
+     * runtime embedding changes are refused with an explanation.
      */
     @Bean
-    @ConditionalOnBean(ApiscopeEmbeddingModel.class)
     @ConditionalOnMissingBean(VectorStore.class)
-    public VectorStore apiscopeVectorStore(ApiscopeEmbeddingModel embeddingModel) {
-        return createStore(embeddingModel.model());
+    public VectorStore apiscopeVectorStore(
+            ObjectProvider<ApiscopeEmbeddingModel> apiscopeModelProvider,
+            ObjectProvider<EmbeddingModel> hostModelProvider) {
+        EmbeddingModel initialDelegate = initialDelegate(
+                apiscopeModelProvider, hostModelProvider);
+        RuntimeLlmConfig runtime = runtimeConfigProvider == null
+                ? null : runtimeConfigProvider.getIfAvailable();
+        if (runtime == null) {
+            // Core used without the runtime-config component: previous
+            // behaviour — no store at all without an embedding model.
+            return initialDelegate == null ? null : createStore(initialDelegate);
+        }
+        runtime.registerOwnedEmbeddingStore(initialDelegate);
+        return createStore(runtime.delegatingEmbeddingModel());
     }
 
-    /**
-     * Original behaviour: no provider selected, so the host app's own
-     * {@link EmbeddingModel} bean backs APIScope's vector store. Suppressed
-     * whenever a provider is selected — if that provider's embedding side
-     * is not configured (e.g. missing API key), no vector store is created
-     * and the status endpoint explains why, instead of silently indexing
-     * with a different model than the user selected.
-     */
-    @Bean
-    @Conditional(LlmEmbeddingNotSelectedCondition.class)
-    @ConditionalOnBean(EmbeddingModel.class)
-    @ConditionalOnMissingBean(VectorStore.class)
-    public VectorStore vectorStore(EmbeddingModel embeddingModel) {
-        return createStore(embeddingModel);
+    private EmbeddingModel initialDelegate(
+            ObjectProvider<ApiscopeEmbeddingModel> apiscopeModelProvider,
+            ObjectProvider<EmbeddingModel> hostModelProvider) {
+        ApiscopeEmbeddingModel apiscopeModel = apiscopeModelProvider.getIfAvailable();
+        if (apiscopeModel != null) return apiscopeModel.model();
+        LlmSettings settings = LlmSettings.resolve(properties.llm(),
+                LlmSettings.envLookup(environment));
+        if (settings.embeddingSelected()) {
+            // Provider selected but its embedding side could not start
+            // (missing key/dependency): never silently index with a
+            // different model than the user selected.
+            return null;
+        }
+        try {
+            return hostModelProvider.getIfAvailable();
+        } catch (RuntimeException ex) {
+            // Ambiguous host embedding beans must not break startup.
+            log.warn("[APIScope] Could not resolve a unique host EmbeddingModel "
+                    + "bean ({}); indexing stays unavailable until an embedding "
+                    + "model is configured.", ex.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private VectorStore createStore(EmbeddingModel embeddingModel) {

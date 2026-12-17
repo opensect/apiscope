@@ -8,7 +8,10 @@ import com.apiscope.core.llm.ApiscopeChatProviderCondition;
 import com.apiscope.core.llm.ApiscopeEmbeddingModel;
 import com.apiscope.core.llm.ApiscopeEmbeddingProvider;
 import com.apiscope.core.llm.ApiscopeEmbeddingProviderCondition;
+import com.apiscope.core.llm.LlmClientFactory;
 import com.apiscope.core.llm.LlmProviderDefinition;
+import com.apiscope.core.llm.usage.LlmUsageRecorder;
+import org.springframework.ai.embedding.EmbeddingModel;
 import com.apiscope.core.llm.LlmSettings;
 import com.apiscope.core.port.LlmPort;
 import org.slf4j.Logger;
@@ -17,6 +20,7 @@ import org.springframework.ai.ollama.OllamaChatModel;
 import org.springframework.ai.ollama.OllamaEmbeddingModel;
 import org.springframework.ai.ollama.api.OllamaApi;
 import org.springframework.ai.ollama.api.OllamaOptions;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.AutoConfigureBefore;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -62,7 +66,8 @@ public class OllamaLlmProviderConfig {
     @ApiscopeChatProvider("ollama")
     @ConditionalOnMissingBean(LlmPort.class)
     public LlmPort apiscopeOllamaLlmPort(ApiScopeProperties properties,
-                                         Environment environment) {
+                                         Environment environment,
+                                         ObjectProvider<LlmUsageRecorder> usageRecorder) {
         LlmSettings.Side side = LlmSettings.resolve(properties.llm(), LlmSettings.envLookup(environment)).chat();
         log.info("[APIScope] LLM chat provider: ollama, model '{}', base URL {}",
                 LogSanitizer.model(side.model()),
@@ -71,7 +76,8 @@ public class OllamaLlmProviderConfig {
                 .ollamaApi(ollamaApi(side, environment))
                 .defaultOptions(OllamaOptions.builder().model(side.model()).build())
                 .build();
-        return new LlmAdapter(chatModel);
+        return new LlmAdapter(chatModel, usageRecorder.getIfAvailable(),
+                side.provider(), side.model());
     }
 
     @Bean
@@ -89,6 +95,42 @@ public class OllamaLlmProviderConfig {
                 .defaultOptions(OllamaOptions.builder().model(side.model()).build())
                 .build();
         return new ApiscopeEmbeddingModel(embeddingModel);
+    }
+
+    /**
+     * Runtime-configuration factory: builds Ollama clients for the LLM
+     * settings UI whenever the Ollama client library is present,
+     * independent of the startup provider selection.
+     */
+    @Bean
+    public LlmClientFactory apiscopeOllamaClientFactory(Environment environment) {
+        return new LlmClientFactory() {
+            @Override
+            public String provider() {
+                return "ollama";
+            }
+
+            @Override
+            public LlmPort createChat(LlmSettings.Side side,
+                                      LlmUsageRecorder usageRecorder) {
+                OllamaChatModel chatModel = OllamaChatModel.builder()
+                        .ollamaApi(ollamaApi(side, environment))
+                        .defaultOptions(OllamaOptions.builder()
+                                .model(side.model()).build())
+                        .build();
+                return new LlmAdapter(chatModel, usageRecorder,
+                        side.provider(), side.model());
+            }
+
+            @Override
+            public EmbeddingModel createEmbedding(LlmSettings.Side side) {
+                return OllamaEmbeddingModel.builder()
+                        .ollamaApi(ollamaApi(side, environment))
+                        .defaultOptions(OllamaOptions.builder()
+                                .model(side.model()).build())
+                        .build();
+            }
+        };
     }
 
     private static OllamaApi ollamaApi(LlmSettings.Side side,

@@ -43,6 +43,8 @@ import java.util.List;
  * apiscope.llm.embedding-base-url=...       # optional; defaults to base-url if same provider
  * apiscope.llm.models-timeout-seconds=10    # list-models call timeout (GET /apiscope/api/llm/models)
  * apiscope.llm.models-page-size=100         # list-models page size where the provider pages (max 1000)
+ * apiscope.llm.runtime-config-enabled=true  # allow LLM provider/model/key to be set from the UI at runtime
+ * apiscope.llm.usage-max-entries=100        # max provider/model/capability combos tracked for LLM usage
  * apiscope.retrieval.candidate-pool-size=20 # hybrid-search candidates before reranking
  * apiscope.retrieval.min-score=0.15         # below this, chat says "not found"
  * apiscope.tracing.enabled=false            # distributed tracing (flow module)
@@ -207,7 +209,9 @@ public record ApiScopeProperties(
             String baseUrl,
             String embeddingBaseUrl,
             @DefaultValue("10") @Min(1) @Max(120) int modelsTimeoutSeconds,
-            @DefaultValue("100") @Min(1) @Max(1000) int modelsPageSize
+            @DefaultValue("100") @Min(1) @Max(1000) int modelsPageSize,
+            @DefaultValue("true") boolean runtimeConfigEnabled,
+            @DefaultValue("100") @Min(1) @Max(10000) int usageMaxEntries
     ) {
         // @ConstructorBinding: with the compatibility constructor below,
         // Boot cannot infer which constructor binds apiscope.llm.*.
@@ -226,6 +230,7 @@ public record ApiScopeProperties(
             // instead of failing validation on a value nobody set.
             if (modelsTimeoutSeconds <= 0) modelsTimeoutSeconds = 10;
             if (modelsPageSize <= 0) modelsPageSize = 100;
+            if (usageMaxEntries <= 0) usageMaxEntries = 100;
         }
 
         /** Compatibility constructor predating the model-listing settings. */
@@ -233,7 +238,17 @@ public record ApiScopeProperties(
                    String embeddingApiKey, String chatModel, String embeddingModel,
                    String baseUrl, String embeddingBaseUrl) {
             this(provider, embeddingProvider, apiKey, embeddingApiKey, chatModel,
-                    embeddingModel, baseUrl, embeddingBaseUrl, 10, 100);
+                    embeddingModel, baseUrl, embeddingBaseUrl, 10, 100, true, 100);
+        }
+
+        /** Compatibility constructor predating runtime LLM configuration. */
+        public Llm(String provider, String embeddingProvider, String apiKey,
+                   String embeddingApiKey, String chatModel, String embeddingModel,
+                   String baseUrl, String embeddingBaseUrl,
+                   int modelsTimeoutSeconds, int modelsPageSize) {
+            this(provider, embeddingProvider, apiKey, embeddingApiKey, chatModel,
+                    embeddingModel, baseUrl, embeddingBaseUrl,
+                    modelsTimeoutSeconds, modelsPageSize, true, 100);
         }
 
         /** No provider selected: host-provided chat/embedding beans are used. */
@@ -265,7 +280,9 @@ public record ApiScopeProperties(
                     + ", baseUrl=" + stripUserInfo(baseUrl)
                     + ", embeddingBaseUrl=" + stripUserInfo(embeddingBaseUrl)
                     + ", modelsTimeoutSeconds=" + modelsTimeoutSeconds
-                    + ", modelsPageSize=" + modelsPageSize + "]";
+                    + ", modelsPageSize=" + modelsPageSize
+                    + ", runtimeConfigEnabled=" + runtimeConfigEnabled
+                    + ", usageMaxEntries=" + usageMaxEntries + "]";
         }
 
         private static String stripUserInfo(String url) {

@@ -7,6 +7,7 @@ import TypingIndicator from './TypingIndicator'
 import InputBar from './InputBar'
 import SuggestionChips from './SuggestionChips'
 import PageHeader from './PageHeader'
+import ViewModelsButton from './models/ViewModelsButton'
 import { Notice, SecondaryButton } from './Notice'
 import { ReindexAdminWarning, ReindexButton, ReindexOutcome } from './ReindexControl'
 import { useChat } from '../hooks/useChat'
@@ -340,6 +341,7 @@ export default function AiChat({ pendingQuestion, onPendingConsumed, onNewChat, 
                 Chat: {providerSummary}
               </span>
             )}
+            {phase === 'ready' && status && <ViewModelsButton status={status} />}
             {messages.length > 0 && (
               <SecondaryButton onClick={onNewChat}>
                 <RotateCcw size={14} aria-hidden="true" /> New Chat

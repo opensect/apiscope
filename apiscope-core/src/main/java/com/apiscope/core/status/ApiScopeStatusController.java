@@ -4,6 +4,7 @@ import com.apiscope.core.config.ApiScopeProperties;
 import com.apiscope.core.ingestor.ApiDocumentIngestor;
 import com.apiscope.core.llm.ApiscopeEmbeddingModel;
 import com.apiscope.core.llm.LlmProviderInfo;
+import com.apiscope.core.llm.RuntimeLlmConfig;
 import com.apiscope.core.peers.AggregatedEndpointRepository;
 import com.apiscope.core.peers.PeerAggregationStatus;
 import com.apiscope.core.peers.PeerConfig;
@@ -115,6 +116,7 @@ public class ApiScopeStatusController {
     private final ApiScopeProperties properties;
     private final Environment environment;
     private final ObjectProvider<AggregatedEndpointRepository> aggregatedProvider;
+    private final ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider;
 
     // Peer entries are static configuration; parsing them on every poll
     // would re-log invalid-entry warnings each time. Cached by value.
@@ -130,7 +132,8 @@ public class ApiScopeStatusController {
                                     ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider,
                                     ApiScopeProperties properties,
                                     Environment environment,
-                                    ObjectProvider<AggregatedEndpointRepository> aggregatedProvider) {
+                                    ObjectProvider<AggregatedEndpointRepository> aggregatedProvider,
+                                    ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider) {
         this.endpointRepository    = endpointRepository;
         this.ingestor              = ingestor;
         this.llmProvider           = llmProvider;
@@ -140,6 +143,22 @@ public class ApiScopeStatusController {
         this.properties            = properties;
         this.environment           = environment;
         this.aggregatedProvider    = aggregatedProvider;
+        this.runtimeConfigProvider = runtimeConfigProvider;
+    }
+
+    /** Compatibility constructor without runtime LLM configuration. */
+    public ApiScopeStatusController(EndpointRepository endpointRepository,
+                                    ApiDocumentIngestor ingestor,
+                                    ObjectProvider<LlmPort> llmProvider,
+                                    ObjectProvider<VectorStore> vectorStoreProvider,
+                                    ObjectProvider<LlmProviderInfo> providerInfoProvider,
+                                    ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider,
+                                    ApiScopeProperties properties,
+                                    Environment environment,
+                                    ObjectProvider<AggregatedEndpointRepository> aggregatedProvider) {
+        this(endpointRepository, ingestor, llmProvider, vectorStoreProvider,
+                providerInfoProvider, embeddingModelProvider, properties,
+                environment, aggregatedProvider, null);
     }
 
     /** Compatibility constructor without the aggregated repository. */
@@ -175,10 +194,15 @@ public class ApiScopeStatusController {
 
         ApiDocumentIngestor.IngestStatus ingest = ingestor.ingestStatus();
         boolean vectorStoreConfigured = beanPresent(vectorStoreProvider);
-        boolean llmConfigured = beanPresent(llmProvider);
-        boolean embeddingConfigured =
-                beanPresent(embeddingModelProvider) || vectorStoreConfigured;
-        LlmProviderInfo info = providerInfo();
+        RuntimeLlmConfig runtime = runtimeConfig();
+        boolean llmConfigured = runtime != null
+                ? runtime.chatConfigured(beanPresent(llmProvider))
+                : beanPresent(llmProvider);
+        boolean embeddingConfigured = runtime != null
+                ? runtime.embeddingConfigured()
+                : beanPresent(embeddingModelProvider) || vectorStoreConfigured;
+        LlmProviderInfo info = runtime != null
+                ? runtime.effectiveInfo() : providerInfo();
 
         return ResponseEntity.ok(new ApiScopeStatusResponse(
                 "ok",
@@ -203,6 +227,15 @@ public class ApiScopeStatusController {
                 peersStatus(),
                 localServiceName(),
                 protectionStatus()));
+    }
+
+    private RuntimeLlmConfig runtimeConfig() {
+        if (runtimeConfigProvider == null) return null;
+        try {
+            return runtimeConfigProvider.getIfAvailable();
+        } catch (RuntimeException ex) {
+            return null;
+        }
     }
 
     /** Provider info, guarded: a broken/ambiguous bean must not 500 status. */

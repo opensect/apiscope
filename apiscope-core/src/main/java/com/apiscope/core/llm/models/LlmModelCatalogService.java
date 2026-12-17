@@ -4,6 +4,8 @@ import com.apiscope.core.config.ApiScopeProperties;
 import com.apiscope.core.llm.LlmProviderDefinition;
 import com.apiscope.core.llm.LlmProviderDefinitions;
 import com.apiscope.core.llm.LlmSettings;
+import com.apiscope.core.llm.RuntimeLlmConfig;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
@@ -34,21 +36,38 @@ public class LlmModelCatalogService {
     private final Environment environment;
     private final Collection<LlmProviderDefinition> definitions;
     private final Collection<LlmModelCatalog> catalogs;
+    private final ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider;
 
     @Autowired
-    public LlmModelCatalogService(ApiScopeProperties properties, Environment environment) {
+    public LlmModelCatalogService(ApiScopeProperties properties, Environment environment,
+                                  ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider) {
         this(properties, environment,
-                LlmProviderDefinitions.load(), LlmModelCatalogs.load());
+                LlmProviderDefinitions.load(), LlmModelCatalogs.load(),
+                runtimeConfigProvider);
     }
 
     /** Explicit registries, for tests. */
     public LlmModelCatalogService(ApiScopeProperties properties, Environment environment,
                                   Collection<LlmProviderDefinition> definitions,
                                   Collection<LlmModelCatalog> catalogs) {
+        this(properties, environment, definitions, catalogs, null);
+    }
+
+    /** Explicit registries plus runtime config, for tests. */
+    public LlmModelCatalogService(ApiScopeProperties properties, Environment environment,
+                                  Collection<LlmProviderDefinition> definitions,
+                                  Collection<LlmModelCatalog> catalogs,
+                                  ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider) {
         this.properties = properties;
         this.environment = environment;
         this.definitions = definitions == null ? List.of() : definitions;
         this.catalogs = catalogs == null ? List.of() : catalogs;
+        this.runtimeConfigProvider = runtimeConfigProvider;
+    }
+
+    private RuntimeLlmConfig runtimeConfig() {
+        return runtimeConfigProvider == null
+                ? null : runtimeConfigProvider.getIfAvailable();
     }
 
     /**
@@ -57,6 +76,17 @@ public class LlmModelCatalogService {
      * message for every failure — never a silent empty list.
      */
     public LlmModelsResponse listModels(String requestedProvider) {
+        return listModels(requestedProvider, null);
+    }
+
+    /**
+     * As {@link #listModels(String)}, but an API key entered in the LLM
+     * settings (not yet saved) takes precedence, then a runtime-configured
+     * key for that provider, then properties/environment. The entered key
+     * is used for this one upstream call only — never stored, logged, or
+     * returned.
+     */
+    public LlmModelsResponse listModels(String requestedProvider, String enteredApiKey) {
         ApiScopeProperties.Llm llm = properties.llm();
         Function<String, String> env = LlmSettings.envLookup(environment);
         LlmSettings settings = LlmSettings.resolve(llm, env, definitions);
@@ -66,12 +96,20 @@ public class LlmModelCatalogService {
         LlmProviderDefinition definition = definitionFor(provider);
         LlmModelCatalog catalog = catalogFor(provider);
 
-        boolean chatSide = provider.equals(settings.chat().provider());
-        boolean embeddingSide = provider.equals(settings.embedding().provider());
-        String apiKey = resolveKey(definition, settings, chatSide, embeddingSide, env);
+        RuntimeLlmConfig runtime = runtimeConfig();
+        boolean chatSide = provider.equals(settings.chat().provider())
+                || provider.equals(runtime == null ? null
+                        : runtime.effectiveChatProvider());
+        boolean embeddingSide = provider.equals(settings.embedding().provider())
+                || (runtime != null
+                        && runtime.configuredEmbeddingModel(provider) != null);
+        String apiKey = firstNonBlank(enteredApiKey,
+                runtime == null ? null : runtime.apiKeyForModelListing(provider),
+                resolveKey(definition, settings, chatSide, embeddingSide, env));
         if (definition.apiKeyRequired() && apiKey == null) {
             throw new ModelCatalogException(ModelCatalogException.Kind.NOT_CONFIGURED,
-                    "No API key is set for " + provider + " — set "
+                    "No API key is set for " + provider + " — enter one in "
+                            + "the LLM settings, or set "
                             + definition.apiKeyEnvVar()
                             + " (or apiscope.llm.api-key) and restart the app, "
                             + "then try again.");
@@ -85,8 +123,14 @@ public class LlmModelCatalogService {
         List<LlmModelInfo> models = catalog.listModels(new ModelCatalogRequest(
                 baseUrl, apiKey, llm.modelsTimeoutSeconds(), llm.modelsPageSize()));
 
-        String configuredChat = chatSide ? settings.chat().model() : null;
-        String configuredEmbedding = embeddingSide ? settings.embedding().model() : null;
+        String configuredChat = runtime != null
+                && runtime.configuredChatModel(provider) != null
+                ? runtime.configuredChatModel(provider)
+                : chatSide ? settings.chat().model() : null;
+        String configuredEmbedding = runtime != null
+                && runtime.configuredEmbeddingModel(provider) != null
+                ? runtime.configuredEmbeddingModel(provider)
+                : embeddingSide ? settings.embedding().model() : null;
         List<LlmModelInfo> marked = (models == null ? List.<LlmModelInfo>of() : models)
                 .stream()
                 .filter(model -> model != null && model.id() != null
@@ -106,7 +150,9 @@ public class LlmModelCatalogService {
                     .thenComparing(LlmModelInfo::id, String.CASE_INSENSITIVE_ORDER);
 
     private String selectedChatProvider(LlmSettings settings) {
-        String provider = settings.chat().provider();
+        RuntimeLlmConfig runtime = runtimeConfig();
+        String provider = runtime != null && runtime.effectiveChatProvider() != null
+                ? runtime.effectiveChatProvider() : settings.chat().provider();
         if (provider == null || "host".equals(provider)) {
             throw new ModelCatalogException(ModelCatalogException.Kind.NOT_CONFIGURED,
                     "No LLM provider is selected, so there is no model list to show. "
@@ -187,6 +233,13 @@ public class LlmModelCatalogService {
                 .map(LlmProviderDefinition::provider).toList();
         return names.isEmpty() ? "a provider from the APIScope starter"
                 : String.join(", ", names);
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) return value.trim();
+        }
+        return null;
     }
 
     private static String normalise(String provider) {

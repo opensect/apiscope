@@ -1,11 +1,11 @@
 import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react'
 import { MobileTabBar, MobileTopBar, Sidebar } from './components/AppShell'
-import StatusStrip from './components/StatusStrip'
 import AiChat from './components/AiChat'
 import ApiExplorer from './components/ApiExplorer'
 import FlowTracer from './components/FlowTracer'
 import ApiTester from './components/ApiTester'
 import ErrorBoundary from './components/ErrorBoundary'
+import LlmSettingsDialog from './components/settings/LlmSettingsDialog'
 
 /**
  * App shell. Every view stays mounted (hidden) once visited — Explorer,
@@ -28,6 +28,7 @@ export default function App() {
   const [explorerFocus, setExplorerFocus] = useState(null)
   const [testingPrefill, setTestingPrefill] = useState(null)
   const [graphVisited, setGraphVisited] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [graphAttempt, setGraphAttempt] = useState(0)
   const GraphView = useMemo(
     () => lazy(() => import('./components/graph/GraphView')),
@@ -78,11 +79,18 @@ export default function App() {
       >
         Skip to content
       </a>
-      <Sidebar tab={tab} onTab={handleTab} onNewChat={handleNewChat} />
+      <Sidebar
+        tab={tab}
+        onTab={handleTab}
+        onNewChat={handleNewChat}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <MobileTopBar onNewChat={handleNewChat} />
-        <StatusStrip />
+        <MobileTopBar
+          onNewChat={handleNewChat}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
         <main id="apiscope-main" className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className={viewClass('explorer')}>
             <ErrorBoundary compact label="API Explorer">
@@ -138,6 +146,9 @@ export default function App() {
         </main>
         <MobileTabBar tab={tab} onTab={handleTab} />
       </div>
+      {settingsOpen && (
+        <LlmSettingsDialog onClose={() => setSettingsOpen(false)} />
+      )}
     </div>
   )
 }

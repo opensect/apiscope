@@ -3,7 +3,9 @@ package com.apiscope.autoconfigure.llm;
 import com.apiscope.core.infrastructure.LlmAdapter;
 import com.apiscope.core.llm.ApiscopeEmbeddingModel;
 import com.apiscope.core.llm.LlmSettings;
+import com.apiscope.core.llm.usage.LlmUsageRecorder;
 import com.apiscope.core.port.LlmPort;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.document.MetadataMode;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
@@ -28,24 +30,34 @@ final class OpenAiCompatibleModels {
     private OpenAiCompatibleModels() {}
 
     static LlmPort chatLlmPort(LlmSettings.Side side, Environment environment) {
+        return chatLlmPort(side, environment, null);
+    }
+
+    static LlmPort chatLlmPort(LlmSettings.Side side, Environment environment,
+                               LlmUsageRecorder usageRecorder) {
         OpenAiChatModel chatModel = OpenAiChatModel.builder()
                 .openAiApi(openAiApi(side, environment))
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(side.model())
                         .build())
                 .build();
-        return new LlmAdapter(chatModel);
+        return new LlmAdapter(chatModel, usageRecorder,
+                side.provider(), side.model());
     }
 
     static ApiscopeEmbeddingModel embeddingModel(LlmSettings.Side side,
                                                  Environment environment) {
-        OpenAiEmbeddingModel embeddingModel = new OpenAiEmbeddingModel(
+        return new ApiscopeEmbeddingModel(rawEmbeddingModel(side, environment));
+    }
+
+    static EmbeddingModel rawEmbeddingModel(LlmSettings.Side side,
+                                            Environment environment) {
+        return new OpenAiEmbeddingModel(
                 openAiApi(side, environment),
                 MetadataMode.EMBED,
                 OpenAiEmbeddingOptions.builder()
                         .model(side.model())
                         .build());
-        return new ApiscopeEmbeddingModel(embeddingModel);
     }
 
     /**

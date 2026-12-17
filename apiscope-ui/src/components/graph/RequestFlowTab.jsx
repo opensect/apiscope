@@ -25,6 +25,7 @@ import { isLocalEndpoint } from '../../utils/serviceName'
 import { extractPathParams, missingRequired } from '../../utils/pathParams'
 import { isSecretName } from '../../utils/secretName'
 import FlowChain from './FlowChain'
+import FullscreenRegion from './FullscreenRegion'
 import FlowReplayBar from './FlowReplayBar'
 import FlowNodeDetail from './FlowNodeDetail'
 import { GraphLoading } from './GraphStates'
@@ -392,7 +393,9 @@ export default function RequestFlowTab({ active = true }) {
       )}
 
       {sortedSteps.length > 0 && (
-        <>
+        <FullscreenRegion label="Request flow">
+          {({ isFullscreen }) => (
+            <div className="flex min-h-0 flex-1 flex-col gap-4">
           <FlowReplayBar
             totalSteps={sortedSteps.length}
             shownCount={shownCount}
@@ -417,8 +420,18 @@ export default function RequestFlowTab({ active = true }) {
             }}
           />
 
-          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px]">
-            <div className="rounded-xl border border-line bg-ink-900/40 p-4">
+          <div
+            className={`grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px] ${
+              isFullscreen ? 'min-h-0 flex-1' : ''
+            }`}
+          >
+            <div
+              className={`rounded-xl border border-line bg-ink-900/40 p-4 ${
+                isFullscreen
+                  ? 'scrollbar-thin min-h-0 overflow-y-auto xl:max-h-[calc(100dvh-11.5rem)]'
+                  : ''
+              }`}
+            >
               <FlowChain
                 steps={sortedSteps}
                 replayCount={shownCount}
@@ -427,7 +440,11 @@ export default function RequestFlowTab({ active = true }) {
                 onSelect={setSelection}
               />
             </div>
-            <div className="min-w-0">
+            <div
+              className={`min-w-0 ${
+                isFullscreen ? 'xl:h-[calc(100dvh-11.5rem)]' : ''
+              }`}
+            >
               {selection ? (
                 <FlowNodeDetail selection={selection} onClose={() => setSelection(null)} />
               ) : (
@@ -440,7 +457,9 @@ export default function RequestFlowTab({ active = true }) {
               )}
             </div>
           </div>
-        </>
+            </div>
+          )}
+        </FullscreenRegion>
       )}
 
       {status === 'done' && finalResponse && (

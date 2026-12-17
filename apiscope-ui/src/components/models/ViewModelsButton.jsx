@@ -3,7 +3,7 @@ import { ListOrdered } from 'lucide-react'
 import ModelCatalogPanel from './ModelCatalogPanel'
 
 /**
- * Status-strip action that opens the available-models panel. Shown only
+ * AI Chat header action that opens the available-models panel. Shown only
  * when the status payload names a real provider (chat or embedding) —
  * with host-configured models APIScope has no key to list models with,
  * so the button stays hidden rather than failing. Providers are derived

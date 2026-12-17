@@ -3,6 +3,7 @@ package com.apiscope.core.testing;
 import com.apiscope.core.llm.LlmProviderDefinition;
 import com.apiscope.core.llm.LlmProviderDefinitions;
 import com.apiscope.core.llm.LlmProviderInfo;
+import com.apiscope.core.llm.RuntimeLlmConfig;
 import com.apiscope.core.port.LlmPort;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import com.apiscope.core.testing.MockDataException.Kind;
@@ -10,6 +11,7 @@ import com.apiscope.core.testing.MockDataResponse.Values;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
@@ -30,23 +32,42 @@ class LlmMockDataService implements MockDataPort {
     private static final Logger log = LoggerFactory.getLogger(LlmMockDataService.class);
 
     private final ObjectProvider<LlmPort> llmPortProvider;
+    private final ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider;
     private final ObjectProvider<LlmProviderInfo> providerInfoProvider;
     private final MockPromptBuilder promptBuilder;
     private final MockResponseParser parser;
 
+    @Autowired
     LlmMockDataService(ObjectProvider<LlmPort> llmPortProvider,
+                       ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider,
                        ObjectProvider<LlmProviderInfo> providerInfoProvider,
                        MockPromptBuilder promptBuilder,
                        MockResponseParser parser) {
         this.llmPortProvider = llmPortProvider;
+        this.runtimeConfigProvider = runtimeConfigProvider;
         this.providerInfoProvider = providerInfoProvider;
         this.promptBuilder = promptBuilder;
         this.parser = parser;
     }
 
+    /** Compatibility constructor without runtime LLM configuration. */
+    LlmMockDataService(ObjectProvider<LlmPort> llmPortProvider,
+                       ObjectProvider<LlmProviderInfo> providerInfoProvider,
+                       MockPromptBuilder promptBuilder,
+                       MockResponseParser parser) {
+        this(llmPortProvider, null, providerInfoProvider, promptBuilder, parser);
+    }
+
+    private RuntimeLlmConfig runtimeConfig() {
+        return runtimeConfigProvider == null
+                ? null : runtimeConfigProvider.getIfAvailable();
+    }
+
     @Override
     public MockDataResponse generate(ApiEndpointMetadata endpoint) {
-        LlmPort llm = llmPortProvider.getIfAvailable();
+        RuntimeLlmConfig runtime = runtimeConfig();
+        LlmPort llm = runtime != null && runtime.chatDelegate() != null
+                ? runtime.chatDelegate() : llmPortProvider.getIfAvailable();
         if (llm == null) {
             throw new MockDataException(Kind.NOT_CONFIGURED, notConfiguredMessage());
         }
@@ -110,6 +131,8 @@ class LlmMockDataService implements MockDataPort {
     }
 
     private LlmProviderInfo.Side chatInfo() {
+        RuntimeLlmConfig runtime = runtimeConfig();
+        if (runtime != null) return runtime.effectiveInfo().chat();
         LlmProviderInfo info = providerInfoProvider.getIfAvailable();
         return info == null ? null : info.chat();
     }

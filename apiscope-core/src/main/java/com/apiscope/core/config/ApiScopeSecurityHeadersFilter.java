@@ -12,7 +12,7 @@ import java.io.IOException;
 
 /**
  * Security headers for APIScope's own UI and API responses only. Requests
- * outside {@code /apiscope/**} (and the legacy {@code /agentic-docs} UI
+ * outside {@code /apiscope/**} UI
  * alias) pass through untouched, so host app responses are never changed.
  *
  * <p>The CSP is tight and self-only: the bundled React UI loads no external
@@ -58,8 +58,7 @@ public class ApiScopeSecurityHeadersFilter extends OncePerRequestFilter {
     }
 
     private boolean isApiScopePath(String path) {
-        return path.equals("/apiscope") || path.startsWith("/apiscope/")
-                || path.equals("/agentic-docs") || path.startsWith("/agentic-docs/");
+        return path.equals("/apiscope") || path.startsWith("/apiscope/");
     }
 
     private void setIfAbsent(HttpServletResponse response, String name, String value) {

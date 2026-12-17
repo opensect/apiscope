@@ -4,6 +4,7 @@ import com.apiscope.core.config.ApiScopeProperties;
 import com.apiscope.core.config.EmbeddingIdentity;
 import com.apiscope.core.config.VectorStoreMarker;
 import com.apiscope.core.llm.LlmSettings;
+import com.apiscope.core.llm.RuntimeLlmConfig;
 import com.apiscope.core.peers.PeerConfigParser;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import com.apiscope.core.scanner.ApiScanCompletedEvent;
@@ -13,6 +14,7 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
@@ -89,6 +91,7 @@ public class ApiDocumentIngestor {
                                boolean lastAttemptFailed) {}
 
     private final ObjectProvider<VectorStore> vectorStoreProvider;
+    private final ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider;
     private final ApiScopeProperties properties;
 
     /** Single-flight guard: at most one ingest/reindex runs at a time. */
@@ -96,10 +99,31 @@ public class ApiDocumentIngestor {
     /** Ingestion outcome/status recording (separate responsibility). */
     private final IngestStatusTracker statusTracker = new IngestStatusTracker();
 
+    @Autowired
+    public ApiDocumentIngestor(ObjectProvider<VectorStore> vectorStoreProvider,
+                                ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider,
+                                ApiScopeProperties properties) {
+        this.vectorStoreProvider   = vectorStoreProvider;
+        this.runtimeConfigProvider = runtimeConfigProvider;
+        this.properties            = properties;
+    }
+
+    /** Compatibility constructor without runtime LLM configuration. */
     public ApiDocumentIngestor(ObjectProvider<VectorStore> vectorStoreProvider,
                                 ApiScopeProperties properties) {
-        this.vectorStoreProvider = vectorStoreProvider;
-        this.properties          = properties;
+        this(vectorStoreProvider, null, properties);
+    }
+
+    private RuntimeLlmConfig runtimeConfig() {
+        return runtimeConfigProvider == null
+                ? null : runtimeConfigProvider.getIfAvailable();
+    }
+
+    /** Embedding identity incl. any runtime override (marker checks/writes). */
+    private String embeddingIdentity() {
+        RuntimeLlmConfig runtime = runtimeConfig();
+        return runtime != null ? runtime.embeddingIdentity()
+                : EmbeddingIdentity.of(properties);
     }
 
     @EventListener
@@ -168,6 +192,10 @@ public class ApiDocumentIngestor {
      * shows the real reason instead of a generic failure. Contains no keys.
      */
     private String noVectorStoreSummary() {
+        RuntimeLlmConfig runtime = runtimeConfig();
+        if (runtime != null && runtime.embeddingProblem() != null) {
+            return runtime.embeddingProblem();
+        }
         LlmSettings settings = LlmSettings.resolve(properties.llm(), System::getenv);
         if (settings.embedding().problem() != null) {
             return settings.embedding().problem();
@@ -213,6 +241,21 @@ public class ApiDocumentIngestor {
             return;
         }
 
+        RuntimeLlmConfig runtime = runtimeConfig();
+        if (runtime != null && !runtime.embeddingConfigured()) {
+            // Store exists (APIScope-owned) but no embedding model yet:
+            // record the plain-English reason instead of failing inside
+            // the embed call. Setting one in the LLM settings triggers
+            // a reindex automatically.
+            String problem = runtime.embeddingProblem();
+            statusTracker.recordOutcome(problem);
+            if (forced) {
+                throw new IngestionException(problem);
+            }
+            log.info("[APIScope] No embedding model configured — skipping ingest.");
+            return;
+        }
+
         if (endpoints == null || endpoints.isEmpty()) {
             if (forced) {
                 statusTracker.recordOutcome("No endpoints found to ingest");
@@ -245,7 +288,7 @@ public class ApiDocumentIngestor {
         if (!forced && marker.isPresent()
                 && fingerprint.equals(marker.get().fingerprint())
                 && documentIds.equals(marker.get().documentIds())
-                && EmbeddingIdentity.of(properties)
+                && embeddingIdentity()
                         .equals(marker.get().embeddingIdentity())
                 && persistedStorePresent(vectorStore)) {
             statusTracker.recordSuccess(documentIds, fingerprint, false);
@@ -256,7 +299,7 @@ public class ApiDocumentIngestor {
 
         if (!forced && marker.isPresent()
                 && fingerprint.equals(marker.get().fingerprint())
-                && !EmbeddingIdentity.of(properties)
+                && !embeddingIdentity()
                         .equals(marker.get().embeddingIdentity())) {
             // Same endpoints, different embedding provider/model (or a
             // marker from an older version): the persisted vectors were
@@ -330,7 +373,7 @@ public class ApiDocumentIngestor {
     private void writeMarker(String fingerprint, Set<String> documentIds) {
         try {
             VectorStoreMarker.write(properties.vectorStorePath(), fingerprint,
-                    EmbeddingIdentity.of(properties), documentIds);
+                    embeddingIdentity(), documentIds);
         } catch (IOException | RuntimeException ex) {
             // Not fatal: the store itself is updated. Delete any previous
             // marker so a stale one cannot vouch for the new store; the
