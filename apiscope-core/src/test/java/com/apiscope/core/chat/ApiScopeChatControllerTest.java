@@ -1,7 +1,9 @@
 package com.apiscope.core.chat;
 
 import com.apiscope.core.config.ApiScopeProperties;
-import com.apiscope.core.ingestor.ApiDocumentIngestor;
+import com.apiscope.core.aiservice.AiServiceClient;
+import com.apiscope.core.aiservice.AiServiceException;
+import com.apiscope.core.aiservice.DocumentSyncService;
 import com.apiscope.core.model.ChatRequest;
 import com.apiscope.core.model.ChatResponse;
 import com.apiscope.core.ratelimit.RateLimiterService;
@@ -30,8 +32,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /**
- * HTTP-layer tests for ApiScopeChatController.
- * Gap 1+5: controller injects ChatPort; rate limiting moved to interceptor.
+ * HTTP-layer tests for ApiScopeChatController: chat/reindex proxy to
+ * the AI service client; rate limiting lives in the interceptor.
  */
 @WebMvcTest(ApiScopeChatController.class)
 @Import(ApiScopeChatControllerTest.TestConfig.class)
@@ -42,8 +44,7 @@ class ApiScopeChatControllerTest {
         @Bean
         ApiScopeProperties apiScopeProperties() {
             return new ApiScopeProperties(
-                    true, 5, null,
-                    "./apiscope-vector-store.json",
+                    true,
                     new ApiScopeProperties.RateLimit(true, 20, List.of()),
                     new ApiScopeProperties.Cors(List.of("http://localhost:5173")),
                     null
@@ -57,20 +58,18 @@ class ApiScopeChatControllerTest {
     @Autowired
     private ObjectMapper objectMapper;
 
-    /** Gap 5: ChatPort replaces the separate ChatService mock. */
     @MockitoBean
-    private ChatPort chatPort;
+    private AiServiceClient aiService;
 
     @MockitoBean
     private EndpointRepository endpointRepository;
 
     @MockitoBean
-    private ApiDocumentIngestor ingestor;
+    private DocumentSyncService documentSync;
 
     /**
-     * Gap 1: RateLimiterService is still mocked because the interceptor
-     * (registered by ApiScopeMvcConfigurer) depends on it.
-     * The controller itself no longer references it.
+     * RateLimiterService is mocked because the interceptor (registered
+     * by ApiScopeMvcConfigurer) depends on it.
      */
     @MockitoBean
     private RateLimiterService rateLimiterService;
@@ -81,9 +80,9 @@ class ApiScopeChatControllerTest {
     }
 
     @Test
-    @DisplayName("POST /chat with valid question returns 200 and LLM answer")
+    @DisplayName("POST /chat with valid question returns 200 and the AI answer")
     void postChat_withValidQuestion_returns200() throws Exception {
-        when(chatPort.answer(any())).thenReturn(new ChatResponse("Use POST /api/users"));
+        when(aiService.chat(any())).thenReturn(new ChatResponse("Use POST /api/users"));
 
         mockMvc.perform(post("/apiscope/api/chat")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -155,7 +154,7 @@ class ApiScopeChatControllerTest {
     }
 
     @Test
-    @DisplayName("POST /admin/reindex returns 200 after a successful synchronous reindex")
+    @DisplayName("POST /admin/reindex returns 200 when the AI service accepts")
     void postReindex_returns200_whenReindexSucceeds() throws Exception {
         when(endpointRepository.getScannedEndpoints()).thenReturn(List.of());
 
@@ -164,32 +163,34 @@ class ApiScopeChatControllerTest {
     }
 
     @Test
-    @DisplayName("POST /admin/reindex returns 409 when a reindex is already running")
-    void postReindex_returns409_whenAlreadyRunning() throws Exception {
+    @DisplayName("POST /admin/reindex returns 409 when no endpoints were scanned")
+    void postReindex_returns409_whenNoEndpoints() throws Exception {
         when(endpointRepository.getScannedEndpoints()).thenReturn(List.of());
-        doThrow(new ApiDocumentIngestor.ReindexAlreadyRunningException("already running"))
-                .when(ingestor).reindex(any());
+        doThrow(new AiServiceException(409, "no-endpoints", "nothing scanned"))
+                .when(documentSync).reindex(any());
 
         mockMvc.perform(post("/apiscope/api/admin/reindex"))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.kind").value("no-endpoints"));
     }
 
     @Test
-    @DisplayName("POST /admin/reindex returns 500 when the reindex fails")
-    void postReindex_returns500_whenReindexFails() throws Exception {
+    @DisplayName("POST /admin/reindex returns 503 when the AI service is down")
+    void postReindex_returns503_whenAiServiceDown() throws Exception {
         when(endpointRepository.getScannedEndpoints()).thenReturn(List.of());
-        doThrow(new ApiDocumentIngestor.IngestionException("embedding failed"))
-                .when(ingestor).reindex(any());
+        doThrow(AiServiceException.unavailable(null))
+                .when(documentSync).reindex(any());
 
         mockMvc.perform(post("/apiscope/api/admin/reindex"))
-                .andExpect(status().isInternalServerError());
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.kind").value("ai-service-unavailable"));
     }
 
     @Test
-    @DisplayName("POST /chat LLM failure returns 502 with kind llm-error")
-    void postChat_llmFailure_returns502WithKind() throws Exception {
-        when(chatPort.answer(any())).thenThrow(
-                new ChatLlmException(new RuntimeException("provider down")));
+    @DisplayName("POST /chat AI-service failure is proxied with its kind")
+    void postChat_aiFailure_proxiedWithKind() throws Exception {
+        when(aiService.chat(any())).thenThrow(new AiServiceException(
+                502, "llm-error", "The AI model could not answer right now."));
 
         mockMvc.perform(post("/apiscope/api/chat")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -203,9 +204,23 @@ class ApiScopeChatControllerTest {
     }
 
     @Test
+    @DisplayName("POST /chat with the AI service down returns 503 ai-service-unavailable")
+    void postChat_aiServiceDown_returns503() throws Exception {
+        when(aiService.chat(any()))
+                .thenThrow(AiServiceException.unavailable(null));
+
+        mockMvc.perform(post("/apiscope/api/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new ChatRequest("How do I create a user?"))))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.kind").value("ai-service-unavailable"));
+    }
+
+    @Test
     @DisplayName("POST /chat with null history role returns 400, null turn tolerated")
     void postChat_historyValidation() throws Exception {
-        when(chatPort.answer(any())).thenReturn(new ChatResponse("ok"));
+        when(aiService.chat(any())).thenReturn(new ChatResponse("ok"));
 
         mockMvc.perform(post("/apiscope/api/chat")
                         .contentType(MediaType.APPLICATION_JSON)

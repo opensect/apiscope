@@ -33,8 +33,9 @@ export function executeTestRequest(request, adminToken) {
 /**
  * Asks the backend to generate realistic mock values for an endpoint's
  * inputs. The LLM is the only generator — there is no fallback: no LLM
- * configured rejects with 503 / kind 'llm-not-configured', an LLM failure
- * or unusable reply with 502 / kind 'llm-error' or 'llm-invalid'.
+ * service down/disabled rejects with 503 / kind
+ * 'ai-service-unavailable', an LLM failure or unusable reply with 502 /
+ * kind 'llm-error' or 'llm-invalid' (proxied from the AI service).
  * Generating mock data never sends the request — the user reviews, edits,
  * then clicks Send. Every call is a fresh backend call (no caching), so
  * Regenerate really asks the LLM again.

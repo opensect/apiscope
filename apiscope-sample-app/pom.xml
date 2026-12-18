@@ -14,7 +14,7 @@
     <artifactId>apiscope-sample-app</artifactId>
     <packaging>jar</packaging>
     <name>APIScope Sample App</name>
-    <description>Runnable demo application showcasing APIScope — AI-powered API exploration and real-time flow tracing for Spring Boot.</description>
+    <description>Runnable demo application showcasing APIScope — API exploration and real-time flow tracing for Spring Boot.</description>
     <url>https://github.com/opensect/apiscope</url>
 
     <!-- Spring Cloud BOM: manages the OpenFeign version used by the
@@ -42,7 +42,7 @@
           here rather than inherited transitively from the APIScope
           starter. The sample CODE is independent of APIScope (no imports
           or annotations); this POM and application.properties are not
-          quite: they carry the starter, the Ollama client library, the
+          quite: they carry the starter, the
           APIScope parent POM and apiscope.* settings as demo wiring.
           Removing the starter dependency (and those settings) leaves a
           fully working Spring Boot application.
@@ -81,10 +81,6 @@
             <groupId>io.github.tharun423</groupId>
             <artifactId>apiscope-spring-boot-starter</artifactId>
             <version>${project.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-starter-model-ollama</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

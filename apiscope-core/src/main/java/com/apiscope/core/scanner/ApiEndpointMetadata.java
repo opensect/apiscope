@@ -4,8 +4,8 @@ import java.util.List;
 
 /**
  * Immutable DTO representing a single REST endpoint discovered in the host
- * application. The {@link #toLlmReadableText()} method produces the text
- * that gets embedded into the vector store.
+ * application. The {@link #toDocumentText()} method produces the
+ * structured text sent to the AI service as one endpoint document.
  *
  * <p>Metadata beyond the original fields is additive: {@code deprecated},
  * {@code authRequired} (security annotations present), {@code serviceName}
@@ -126,9 +126,10 @@ public record ApiEndpointMetadata(
     }
 
     /**
-     * Produces a structured plain-text representation suitable for LLM context injection.
+     * Produces the structured plain-text document for this endpoint; the
+     * AI service indexes it and answers chat questions from it.
      */
-    public String toLlmReadableText() {
+    public String toDocumentText() {
         return """
                 Endpoint         : [%s] %s
                 Service          : %s
@@ -179,7 +180,7 @@ public record ApiEndpointMetadata(
                 .toList());
     }
 
-    /** Flattened {@code name (Type, required, NotBlank)} list for embedding text. */
+    /** Flattened {@code name (Type, required, NotBlank)} list for the document text. */
     private static String describeFields(List<RequestBodyField> fields, String prefix) {
         StringBuilder out = new StringBuilder();
         for (RequestBodyField field : fields) {

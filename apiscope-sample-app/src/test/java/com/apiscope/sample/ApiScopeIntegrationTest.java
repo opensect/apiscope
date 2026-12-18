@@ -2,17 +2,12 @@ package com.apiscope.sample;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.Mockito.mock;
@@ -30,11 +25,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * scanning, MVC routing, CORS configuration, and Bean Validation all fire in the right
  * order when a real Spring context starts.</p>
  *
- * <h2>How LLM dependencies are handled</h2>
- * <p>{@code @MockBean} replaces the real {@link VectorStore} and {@link ChatClient.Builder}
- * beans with no-op mocks <em>before</em> the context is fully started.
- * This means no real LLM API key or Ollama instance is needed to run these tests —
- * they can run in CI with zero external dependencies.</p>
+ * <h2>How AI dependencies are handled</h2>
+ * <p>There are none in Java: AI lives in the separate Python AI service,
+ * disabled here via {@code apiscope.ai-service.enabled=false}. The app
+ * must still boot and serve every non-AI endpoint, and AI endpoints must
+ * answer 503 {@code ai-service-unavailable} — that degradation contract
+ * is asserted below. Tests run in CI with zero external dependencies.</p>
  *
  * <h2>Key scenarios tested</h2>
  * <ul>
@@ -46,46 +42,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
-@Import(ApiScopeIntegrationTest.TestBeans.class)
 @TestPropertySource(properties = {
-        "spring.profiles.active=ollama",
-        // Disable Ollama auto-configuration so no real connection is attempted in CI.
-        // The ChatClient.Builder bean is prototype-scoped (Spring AI) and cannot be
-        // overridden with @MockitoBean — we provide a manual mock via @TestConfiguration instead.
-        "spring.ai.ollama.chat.enabled=false",
-        "spring.ai.ollama.embedding.enabled=false"
+        // AI service disabled: no external process needed in CI, and the
+        // graceful-degradation contract is exercised end to end.
+        "apiscope.ai-service.enabled=false",
 })
 class ApiScopeIntegrationTest {
 
-    /**
-     * Provides singleton mock beans for the LLM infrastructure so no real Ollama
-     * instance or API key is required during CI.
-     *
-     * <p>We use a {@code @TestConfiguration} instead of {@code @MockitoBean} because
-     * Spring AI's {@code ChatClient.Builder} is prototype-scoped and cannot be overridden
-     * by {@code @MockitoBean} (which only works with singleton beans).</p>
-     */
-    @TestConfiguration
-    static class TestBeans {
-        @Bean
-        public ChatClient.Builder chatClientBuilder() {
-            ChatClient.Builder builder = mock(ChatClient.Builder.class);
-            ChatClient client = mock(ChatClient.class);
-            org.mockito.Mockito.when(builder.build()).thenReturn(client);
-            return builder;
-        }
-    }
-
     @Autowired
     private MockMvc mockMvc;
-
-    /**
-     * Replaced with a mock so no EmbeddingModel or real vector DB is needed.
-     * {@code VectorStoreConfig} is {@code @ConditionalOnMissingBean}, so this mock
-     * takes precedence and the real {@code SimpleVectorStore} is never created.
-     */
-    @MockitoBean
-    private VectorStore vectorStore;
 
     // ── Tests ─────────────────────────────────────────────────────────────────
 
@@ -132,5 +97,28 @@ class ApiScopeIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"question\": \"   \"}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("GET /apiscope/api/status — backend ok, AI unavailable when disabled")
+    void status_aiDisabled_backendOk() throws Exception {
+        mockMvc.perform(get("/apiscope/api/status")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.backend").value("ok"))
+                .andExpect(jsonPath("$.index.state").value("unavailable"))
+                .andExpect(jsonPath("$.aiService.enabled").value(false))
+                .andExpect(jsonPath("$.aiService.reachable").value(false))
+                .andExpect(jsonPath("$.llm.configured").value(false));
+    }
+
+    @Test
+    @DisplayName("POST /apiscope/api/chat — 503 ai-service-unavailable when disabled")
+    void chat_aiDisabled_returns503() throws Exception {
+        mockMvc.perform(post("/apiscope/api/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\": \"How do I create a user?\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.kind").value("ai-service-unavailable"));
     }
 }

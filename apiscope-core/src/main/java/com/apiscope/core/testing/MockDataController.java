@@ -1,5 +1,7 @@
 package com.apiscope.core.testing;
 
+import com.apiscope.core.aiservice.AiServiceClient;
+import com.apiscope.core.aiservice.AiServiceException;
 import com.apiscope.core.peers.AggregatedEndpointRepository;
 import com.apiscope.core.peers.ServiceNames;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
@@ -20,13 +22,14 @@ import java.util.Optional;
 /**
  * {@code POST /apiscope/api/testing/mock-data} — generates editable mock
  * inputs for one scanned endpoint. The client sends only method + path;
- * authoritative metadata comes from {@link EndpointRepository}. This only
- * returns values, it never executes the endpoint. Rate-limited like chat
- * (deliberately not in the interceptor exclusions) because it can call an
- * LLM. The LLM is the only generator — there is no fallback: failures
- * answer {@code {error, kind}} with 503 {@code llm-not-configured} or
- * 502 {@code llm-error} / {@code llm-invalid}; unknown endpoints stay 404
- * and rate limiting stays 429.
+ * authoritative metadata comes from {@link EndpointRepository} and is
+ * forwarded in full to the AI service, which is the only generator —
+ * there is no fallback and no AI code in Java. This only returns
+ * values, it never executes the endpoint. Rate-limited like chat
+ * (deliberately not in the interceptor exclusions). Failures answer
+ * {@code {error, kind}}: 503 {@code ai-service-unavailable} when the AI
+ * service is down/disabled, otherwise the service's own error;
+ * unknown endpoints stay 404 and rate limiting stays 429.
  */
 @RestController
 @RequestMapping("/apiscope/api/testing")
@@ -36,21 +39,21 @@ public class MockDataController {
     static final int MAX_PATH_LENGTH = 1000;
 
     private final EndpointRepository endpointRepository;
-    private final MockDataPort mockDataPort;
+    private final AiServiceClient aiService;
     private final ObjectProvider<AggregatedEndpointRepository> aggregatedProvider;
 
     @Autowired
     public MockDataController(EndpointRepository endpointRepository,
-                              MockDataPort mockDataPort,
+                              AiServiceClient aiService,
                               ObjectProvider<AggregatedEndpointRepository> aggregatedProvider) {
         this.endpointRepository = endpointRepository;
-        this.mockDataPort = mockDataPort;
+        this.aiService = aiService;
         this.aggregatedProvider = aggregatedProvider;
     }
 
     /** Compatibility constructor without the aggregated repository. */
-    public MockDataController(EndpointRepository endpointRepository, MockDataPort mockDataPort) {
-        this(endpointRepository, mockDataPort, null);
+    public MockDataController(EndpointRepository endpointRepository, AiServiceClient aiService) {
+        this(endpointRepository, aiService, null);
     }
 
     @PostMapping("/mock-data")
@@ -79,10 +82,10 @@ public class MockDataController {
                             + "Refresh the endpoint list and pick an endpoint from it."));
         }
         try {
-            return ResponseEntity.ok(mockDataPort.generate(endpoint.get()));
-        } catch (MockDataException ex) {
-            return ResponseEntity.status(ex.kind().status())
-                    .body(Map.of("error", ex.getMessage(), "kind", ex.kind().kind()));
+            return ResponseEntity.ok(aiService.mockData(endpoint.get()));
+        } catch (AiServiceException ex) {
+            return ResponseEntity.status(ex.status())
+                    .body(Map.of("error", ex.getMessage(), "kind", ex.kind()));
         }
     }
 

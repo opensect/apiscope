@@ -14,7 +14,7 @@
     <artifactId>apiscope-spring-boot-starter</artifactId>
     <packaging>jar</packaging>
     <name>APIScope Spring Boot Starter</name>
-    <description>Spring Boot starter for APIScope: endpoint scanning, AI chat over your APIs (Ollama/OpenAI/Groq/Gemini or host models), API testing, flow tracing, distributed tracing and the bundled web UI. Requires Java 21+.</description>
+    <description>Spring Boot starter for APIScope: endpoint scanning, AI chat over your APIs (via the separate APIScope AI service), API testing, flow tracing, distributed tracing and the bundled web UI. Requires Java 21+.</description>
     <url>https://github.com/opensect/apiscope</url>
 
     <dependencies>
@@ -32,10 +32,6 @@
             <artifactId>apiscope-flow</artifactId>
             <version>${project.version}</version>
         </dependency>
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-model</artifactId>
-        </dependency>
         <!--
           Runtime dependencies of the shaded apiscope-core / apiscope-flow classes,
           declared directly here so they survive dependency-reduced POM generation
@@ -43,14 +39,6 @@
           consumer POM). Versions are managed by the parent POM / imported BOMs,
           exactly as in apiscope-core/pom.xml and apiscope-flow/pom.xml.
         -->
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-vector-store</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-client-chat</artifactId>
-        </dependency>
         <dependency>
             <groupId>com.bucket4j</groupId>
             <artifactId>bucket4j_jdk17-core</artifactId>
@@ -66,32 +54,6 @@
         <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jsr310</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-starter-model-ollama</artifactId>
-            <optional>true</optional>
-        </dependency>
-        <!--
-          Provider client libraries for apiscope.llm.provider selection.
-          Optional on purpose: Ollama-only (or host-provided-model) users are
-          not forced to carry cloud SDKs. Trade-off: selecting openai/groq/
-          gemini requires adding spring-ai-openai to the host app, and
-          selecting ollama requires spring-ai-starter-model-ollama (or
-          spring-ai-ollama) — documented in README. The per-provider
-          auto-configurations are @ConditionalOnClass-guarded, so a missing
-          library degrades to a not-configured status, never a startup crash.
-          Versions managed by the spring-ai-bom imported in the parent POM.
-        -->
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-openai</artifactId>
-            <optional>true</optional>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-ollama</artifactId>
-            <optional>true</optional>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

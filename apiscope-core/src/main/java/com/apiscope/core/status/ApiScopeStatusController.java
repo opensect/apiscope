@@ -1,17 +1,13 @@
 package com.apiscope.core.status;
 
+import com.apiscope.core.aiservice.AiServiceClient;
 import com.apiscope.core.config.ApiScopeProperties;
-import com.apiscope.core.ingestor.ApiDocumentIngestor;
-import com.apiscope.core.llm.ApiscopeEmbeddingModel;
-import com.apiscope.core.llm.LlmProviderInfo;
-import com.apiscope.core.llm.RuntimeLlmConfig;
 import com.apiscope.core.peers.AggregatedEndpointRepository;
 import com.apiscope.core.peers.PeerAggregationStatus;
 import com.apiscope.core.peers.PeerConfig;
 import com.apiscope.core.peers.PeerConfigParser;
-import com.apiscope.core.port.LlmPort;
 import com.apiscope.core.scanner.EndpointRepository;
-import org.springframework.ai.vectorstore.VectorStore;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.bind.Bindable;
@@ -23,10 +19,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Set;
 
 /**
- * Reports real backend/index health so the web UI can show honest state
- * (and a plain-English failure reason) instead of guessing.
+ * Reports real backend/AI-service health so the web UI can show honest
+ * state (and a plain-English failure reason) instead of guessing.
  *
  * <pre>
  * GET /apiscope/api/status
@@ -37,23 +34,17 @@ import java.util.List;
  *     "state": "ready" | "indexing" | "failed" | "empty" | "unavailable",
  *     "indexedDocuments": 42,
  *     "reindexInProgress": false,
- *     "lastError": "Embedding failed — is the embedding model reachable? (ConnectException)" | null,
+ *     "lastError": "..." | null,
  *     "lastIndexedAt": "2026-12-16T05:37:04Z" | null
  *   },
  *   "llm": {
  *     "configured": true,
- *     "provider": "ollama" | "openai" | "groq" | "gemini" | "host",
+ *     "provider": "ollama" | "openai" | "groq" | "gemini" | null,
  *     "model": "llama-3.3-70b-versatile" | null,
  *     "apiKeyRequired": true,
  *     "apiKeyConfigured": true
  *   },
- *   "embedding": {
- *     "configured": true,
- *     "provider": "ollama" | "openai" | "groq" | "gemini" | "host",
- *     "model": "nomic-embed-text" | null,
- *     "apiKeyRequired": false,
- *     "apiKeyConfigured": false
- *   },
+ *   "embedding": { ... same shape ... },
  *   "vectorStore": { "configured": true },
  *   "adminTokenRequired": false,
  *   "tracing": { "enabled": false, "serviceName": "payments", "peerCount": 1 },
@@ -68,55 +59,43 @@ import java.util.List;
  *   "localServiceName": "payments",
  *   "protection": { "mutatingEndpointsProtected": true,
  *                   "adminTokenConfigured": false,
- *                   "allowRemoteAdmin": false, "allowRemoteAccess": false }
+ *                   "allowRemoteAdmin": false, "allowRemoteAccess": false },
+ *   "aiService": { "enabled": true, "reachable": true }
  * }
  * </pre>
  *
- * <p>State derivation, in order: {@code unavailable} when no
- * {@link VectorStore} bean exists; {@code indexing} while an ingest/reindex
- * is running; {@code ready} when ingestion succeeded (or was verified
- * up-to-date) with documents indexed — a later failed reindex keeps
- * {@code ready} (the old index still serves) with {@code lastError} set;
- * {@code failed} when nothing is ingested and the last attempt failed;
- * otherwise {@code empty} (scan not done yet, or zero endpoints found).</p>
- *
- * <p>Provider identity comes from the {@link LlmProviderInfo} bean the
- * starter registers for an explicitly selected provider
- * ({@code apiscope.llm.provider}); without it both sides report
- * {@code provider="host"}, {@code model=null}, and no API key
- * required/configured by APIScope. A selected cloud provider with a missing
- * key reports {@code configured=false}, its provider name, the
- * selected/default model, {@code apiKeyRequired=true},
- * {@code apiKeyConfigured=false}. {@code llm.configured} means an
- * {@link LlmPort} bean exists; {@code embedding.configured} means APIScope's
- * embedding model or a vector store exists. API key values are never
- * returned.</p>
+ * <p>The {@code index}, {@code llm}, {@code embedding} and
+ * {@code vectorStore} blocks are sourced from the AI service's
+ * {@code GET /internal/v1/index} (short timeout, briefly cached — see
+ * {@code apiscope.ai-service.status-*}). When the service is down,
+ * misconfigured or disabled they report {@code unavailable} /
+ * not-configured with a plain-English {@code lastError}, while
+ * {@code backend} stays {@code "ok"}: scanning, Explorer, API Testing,
+ * Flow, tracing and graphs do not depend on it. Provider key values
+ * are never returned, only whether one is configured.</p>
  *
  * <p>{@code endpointsScanned} is the aggregated local + peer count.
  * Peer state is {@code pending|reachable|stale|unreachable} with the
- * configured label or {@code peer-N}; peer URLs, host names and the peer
- * token are never returned, and {@code tracing.peerCount} counts the
- * effective (shared, else tracing) peers.</p>
- *
- * <p>{@code lastError} is a short plain-English summary recorded by the
- * ingestor at the failure site — never a raw exception message, stack trace,
- * file path, URL, or secret. Read-only and cheap; excluded from rate
- * limiting so the UI can poll it.</p>
+ * configured label or {@code peer-N}; peer URLs, host names and the
+ * peer token are never returned, and {@code tracing.peerCount} counts
+ * the effective (shared, else tracing) peers. Read-only and cheap;
+ * excluded from rate limiting so the UI can poll it.</p>
  */
 @RestController
 @RequestMapping("/apiscope/api")
 public class ApiScopeStatusController {
 
+    private static final Set<String> INDEX_STATES =
+            Set.of("ready", "indexing", "failed", "empty", "unavailable");
+    /** Providers that need an API key (Ollama is local and keyless). */
+    private static final Set<String> KEY_PROVIDERS =
+            Set.of("openai", "groq", "gemini");
+
     private final EndpointRepository endpointRepository;
-    private final ApiDocumentIngestor ingestor;
-    private final ObjectProvider<LlmPort> llmProvider;
-    private final ObjectProvider<VectorStore> vectorStoreProvider;
-    private final ObjectProvider<LlmProviderInfo> providerInfoProvider;
-    private final ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider;
+    private final AiServiceClient aiService;
     private final ApiScopeProperties properties;
     private final Environment environment;
     private final ObjectProvider<AggregatedEndpointRepository> aggregatedProvider;
-    private final ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider;
 
     // Peer entries are static configuration; parsing them on every poll
     // would re-log invalid-entry warnings each time. Cached by value.
@@ -125,66 +104,23 @@ public class ApiScopeStatusController {
 
     @Autowired
     public ApiScopeStatusController(EndpointRepository endpointRepository,
-                                    ApiDocumentIngestor ingestor,
-                                    ObjectProvider<LlmPort> llmProvider,
-                                    ObjectProvider<VectorStore> vectorStoreProvider,
-                                    ObjectProvider<LlmProviderInfo> providerInfoProvider,
-                                    ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider,
-                                    ApiScopeProperties properties,
-                                    Environment environment,
-                                    ObjectProvider<AggregatedEndpointRepository> aggregatedProvider,
-                                    ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider) {
-        this.endpointRepository    = endpointRepository;
-        this.ingestor              = ingestor;
-        this.llmProvider           = llmProvider;
-        this.vectorStoreProvider   = vectorStoreProvider;
-        this.providerInfoProvider  = providerInfoProvider;
-        this.embeddingModelProvider  = embeddingModelProvider;
-        this.properties            = properties;
-        this.environment           = environment;
-        this.aggregatedProvider    = aggregatedProvider;
-        this.runtimeConfigProvider = runtimeConfigProvider;
-    }
-
-    /** Compatibility constructor without runtime LLM configuration. */
-    public ApiScopeStatusController(EndpointRepository endpointRepository,
-                                    ApiDocumentIngestor ingestor,
-                                    ObjectProvider<LlmPort> llmProvider,
-                                    ObjectProvider<VectorStore> vectorStoreProvider,
-                                    ObjectProvider<LlmProviderInfo> providerInfoProvider,
-                                    ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider,
+                                    AiServiceClient aiService,
                                     ApiScopeProperties properties,
                                     Environment environment,
                                     ObjectProvider<AggregatedEndpointRepository> aggregatedProvider) {
-        this(endpointRepository, ingestor, llmProvider, vectorStoreProvider,
-                providerInfoProvider, embeddingModelProvider, properties,
-                environment, aggregatedProvider, null);
+        this.endpointRepository = endpointRepository;
+        this.aiService          = aiService;
+        this.properties         = properties;
+        this.environment        = environment;
+        this.aggregatedProvider = aggregatedProvider;
     }
 
     /** Compatibility constructor without the aggregated repository. */
     public ApiScopeStatusController(EndpointRepository endpointRepository,
-                                    ApiDocumentIngestor ingestor,
-                                    ObjectProvider<LlmPort> llmProvider,
-                                    ObjectProvider<VectorStore> vectorStoreProvider,
-                                    ObjectProvider<LlmProviderInfo> providerInfoProvider,
-                                    ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider,
+                                    AiServiceClient aiService,
                                     ApiScopeProperties properties,
                                     Environment environment) {
-        this(endpointRepository, ingestor, llmProvider, vectorStoreProvider,
-                providerInfoProvider, embeddingModelProvider, properties,
-                environment, null);
-    }
-
-    /** Compatibility constructor without environment (service name from properties only). */
-    public ApiScopeStatusController(EndpointRepository endpointRepository,
-                                    ApiDocumentIngestor ingestor,
-                                    ObjectProvider<LlmPort> llmProvider,
-                                    ObjectProvider<VectorStore> vectorStoreProvider,
-                                    ObjectProvider<LlmProviderInfo> providerInfoProvider,
-                                    ObjectProvider<ApiscopeEmbeddingModel> embeddingModelProvider,
-                                    ApiScopeProperties properties) {
-        this(endpointRepository, ingestor, llmProvider, vectorStoreProvider,
-                providerInfoProvider, embeddingModelProvider, properties, null);
+        this(endpointRepository, aiService, properties, environment, null);
     }
 
     @GetMapping("/status")
@@ -192,61 +128,72 @@ public class ApiScopeStatusController {
         var endpoints = endpointRepository.getScannedEndpoints();
         int endpointsScanned = endpoints == null ? 0 : endpoints.size();
 
-        ApiDocumentIngestor.IngestStatus ingest = ingestor.ingestStatus();
-        boolean vectorStoreConfigured = beanPresent(vectorStoreProvider);
-        RuntimeLlmConfig runtime = runtimeConfig();
-        boolean llmConfigured = runtime != null
-                ? runtime.chatConfigured(beanPresent(llmProvider))
-                : beanPresent(llmProvider);
-        boolean embeddingConfigured = runtime != null
-                ? runtime.embeddingConfigured()
-                : beanPresent(embeddingModelProvider) || vectorStoreConfigured;
-        LlmProviderInfo info = runtime != null
-                ? runtime.effectiveInfo() : providerInfo();
+        AiServiceClient.IndexSnapshot snapshot = aiService.indexSnapshot();
+        JsonNode index = snapshot.reachable() ? snapshot.index() : null;
+        String state = indexState(index);
 
         return ResponseEntity.ok(new ApiScopeStatusResponse(
                 "ok",
                 endpointsScanned,
                 new ApiScopeStatusResponse.IndexStatus(
-                        deriveState(vectorStoreConfigured, ingest),
-                        ingest.indexedDocuments(),
-                        ingest.inProgress(),
-                        ingest.lastError(),
-                        ingest.lastIndexedAt() == null
-                                ? null : ingest.lastIndexedAt().toString()),
-                new ApiScopeStatusResponse.ProviderStatus(llmConfigured,
-                        info.chat().provider(), info.chat().model(),
-                        info.chat().apiKeyRequired(), info.chat().apiKeyConfigured()),
-                new ApiScopeStatusResponse.ProviderStatus(embeddingConfigured,
-                        info.embedding().provider(), info.embedding().model(),
-                        info.embedding().apiKeyRequired(),
-                        info.embedding().apiKeyConfigured()),
-                new ApiScopeStatusResponse.Configured(vectorStoreConfigured),
+                        state,
+                        index == null ? 0
+                                : index.path("documentCount").asInt(0),
+                        "indexing".equals(state),
+                        index == null ? snapshot.error()
+                                : textOrNull(index.get("error")),
+                        index == null ? null
+                                : textOrNull(index.get("lastIndexedAt"))),
+                providerStatus(index == null ? null : index.get("chat")),
+                providerStatus(index == null ? null : index.get("embedding")),
+                // The index/vector store lives in the AI service: it is
+                // "configured" exactly when that service answers. The
+                // index state itself (empty/indexing/failed) is above.
+                new ApiScopeStatusResponse.Configured(snapshot.reachable()),
                 adminTokenRequired(),
                 tracingStatus(),
                 peersStatus(),
                 localServiceName(),
-                protectionStatus()));
+                protectionStatus(),
+                new ApiScopeStatusResponse.AiServiceStatus(
+                        snapshot.enabled(), snapshot.reachable())));
     }
 
-    private RuntimeLlmConfig runtimeConfig() {
-        if (runtimeConfigProvider == null) return null;
-        try {
-            return runtimeConfigProvider.getIfAvailable();
-        } catch (RuntimeException ex) {
-            return null;
-        }
+    private static String indexState(JsonNode index) {
+        if (index == null) return "unavailable";
+        String state = textOrNull(index.get("state"));
+        return state != null && INDEX_STATES.contains(state)
+                ? state : "unavailable";
     }
 
-    /** Provider info, guarded: a broken/ambiguous bean must not 500 status. */
-    private LlmProviderInfo providerInfo() {
-        try {
-            LlmProviderInfo info = providerInfoProvider == null
-                    ? null : providerInfoProvider.getIfAvailable();
-            return info == null ? LlmProviderInfo.host() : info;
-        } catch (RuntimeException ex) {
-            return LlmProviderInfo.host();
+    /**
+     * One provider side ({@code chat} / {@code embedding}) from the AI
+     * service: {@code {provider, model, configured, keyConfigured,
+     * source}}. The service's own {@code configured} flag wins (it knows
+     * about missing keys and chat-only embedding providers); the
+     * provider+key rule is only a fallback for older services.
+     */
+    private static ApiScopeStatusResponse.ProviderStatus providerStatus(
+            JsonNode side) {
+        if (side == null || !side.isObject()) {
+            return new ApiScopeStatusResponse.ProviderStatus(
+                    false, null, null, false, false);
         }
+        String provider = textOrNull(side.get("provider"));
+        boolean keyRequired = provider != null
+                && KEY_PROVIDERS.contains(provider);
+        boolean keyConfigured = side.path("keyConfigured").asBoolean(false);
+        boolean configured = side.has("configured")
+                ? side.path("configured").asBoolean(false)
+                : provider != null && (!keyRequired || keyConfigured);
+        return new ApiScopeStatusResponse.ProviderStatus(configured,
+                provider, textOrNull(side.get("model")),
+                keyRequired, keyConfigured);
+    }
+
+    private static String textOrNull(JsonNode node) {
+        return node != null && node.isTextual() && !node.asText().isBlank()
+                ? node.asText() : null;
     }
 
     /** Parsed peer configs, cached until the configured entries change. */
@@ -260,15 +207,6 @@ public class ApiScopeStatusController {
             cachedPeerEntries = entries;
             return parsed;
         }
-    }
-
-    private static String deriveState(boolean vectorStoreConfigured,
-                                      ApiDocumentIngestor.IngestStatus ingest) {
-        if (!vectorStoreConfigured) return "unavailable";
-        if (ingest.inProgress()) return "indexing";
-        if (ingest.ingested() && ingest.indexedDocuments() > 0) return "ready";
-        if (ingest.lastAttemptFailed()) return "failed";
-        return "empty";
     }
 
     private ApiScopeStatusResponse.TracingStatus tracingStatus() {
@@ -347,17 +285,4 @@ public class ApiScopeStatusController {
         return properties.adminToken() != null && !properties.adminToken().isBlank();
     }
 
-    /**
-     * Whether a bean of the provider's type is present. A bean that exists
-     * but cannot be uniquely resolved or created still counts as configured —
-     * the index state/{@code lastError} carry the failure detail, and this
-     * endpoint must stay up so the UI can show it.
-     */
-    private static boolean beanPresent(ObjectProvider<?> provider) {
-        try {
-            return provider.getIfAvailable() != null;
-        } catch (RuntimeException ex) {
-            return true;
-        }
-    }
 }

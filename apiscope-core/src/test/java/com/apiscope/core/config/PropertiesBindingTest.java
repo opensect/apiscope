@@ -12,9 +12,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Property binding and validation gaps: model-listing settings bind with
- * documented defaults, and out-of-range retrieval/tracing values fail
- * fast instead of silently misbehaving.
+ * Property binding: {@code apiscope.ai-service.*} binds with documented
+ * defaults, and out-of-range tracing values fail fast instead of
+ * silently misbehaving.
  */
 class PropertiesBindingTest {
 
@@ -25,42 +25,43 @@ class PropertiesBindingTest {
     }
 
     @Test
-    @DisplayName("model-listing settings bind from apiscope.llm.* properties")
-    void modelsSettings_bind() {
+    @DisplayName("AI service settings bind from apiscope.ai-service.* properties")
+    void aiServiceSettings_bind() {
         ApiScopeProperties properties = bind(new MockEnvironment()
-                .withProperty("apiscope.llm.provider", "gemini")
-                .withProperty("apiscope.llm.models-timeout-seconds", "25")
-                .withProperty("apiscope.llm.models-page-size", "500"));
+                .withProperty("apiscope.ai-service.enabled", "false")
+                .withProperty("apiscope.ai-service.base-url",
+                        "http://127.0.0.1:9999/")
+                .withProperty("apiscope.ai-service.token", "shared-secret")
+                .withProperty("apiscope.ai-service.connect-timeout-seconds", "3")
+                .withProperty("apiscope.ai-service.read-timeout-seconds", "45")
+                .withProperty("apiscope.ai-service.sync-retry-initial-delay-seconds", "7")
+                .withProperty("apiscope.ai-service.sync-retry-max-delay-seconds", "90")
+                .withProperty("apiscope.ai-service.sync-retry-max-attempts", "4"));
 
-        assertThat(properties.llm().provider()).isEqualTo("gemini");
-        assertThat(properties.llm().modelsTimeoutSeconds()).isEqualTo(25);
-        assertThat(properties.llm().modelsPageSize()).isEqualTo(500);
+        var ai = properties.aiService();
+        assertThat(ai.enabled()).isFalse();
+        assertThat(ai.baseUrl()).isEqualTo("http://127.0.0.1:9999");
+        assertThat(ai.token()).isEqualTo("shared-secret");
+        assertThat(ai.connectTimeoutSeconds()).isEqualTo(3);
+        assertThat(ai.readTimeoutSeconds()).isEqualTo(45);
+        assertThat(ai.syncRetryInitialDelaySeconds()).isEqualTo(7);
+        assertThat(ai.syncRetryMaxDelaySeconds()).isEqualTo(90);
+        assertThat(ai.syncRetryMaxAttempts()).isEqualTo(4);
+        assertThat(ai.toString()).doesNotContain("shared-secret");
     }
 
     @Test
-    @DisplayName("model-listing settings default to 10s timeout and page size 100")
-    void modelsSettings_defaults() {
-        // One property present so the binder materialises the record with
-        // defaults for everything else (as Boot does for the bean).
+    @DisplayName("AI service settings default when only apiscope.enabled is set")
+    void aiServiceSettings_defaults() {
         ApiScopeProperties properties = bind(new MockEnvironment()
                 .withProperty("apiscope.enabled", "true"));
 
-        assertThat(properties.llm().modelsTimeoutSeconds()).isEqualTo(10);
-        assertThat(properties.llm().modelsPageSize()).isEqualTo(100);
-        assertThat(ApiScopeProperties.Llm.none().modelsTimeoutSeconds()).isEqualTo(10);
-        assertThat(ApiScopeProperties.Llm.none().modelsPageSize()).isEqualTo(100);
-    }
-
-    @Test
-    @DisplayName("retrieval min-score outside 0-1 is rejected")
-    void retrievalMinScore_validated() {
-        assertThatThrownBy(() -> new ApiScopeProperties.Retrieval(20, 1.5))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("min-score");
-        assertThatThrownBy(() -> new ApiScopeProperties.Retrieval(20, -0.1))
-                .isInstanceOf(IllegalArgumentException.class);
-        assertThat(new ApiScopeProperties.Retrieval(20, 0.0).minScore()).isZero();
-        assertThat(new ApiScopeProperties.Retrieval(20, 1.0).minScore()).isEqualTo(1.0);
+        assertThat(properties.aiService().enabled()).isTrue();
+        assertThat(properties.aiService().baseUrl())
+                .isEqualTo("http://127.0.0.1:8765");
+        assertThat(properties.aiService().token()).isNull();
+        assertThat(ApiScopeProperties.AiService.defaults().baseUrl())
+                .isEqualTo("http://127.0.0.1:8765");
     }
 
     @Test
@@ -86,18 +87,5 @@ class PropertiesBindingTest {
                 new ApiScopeProperties.Cors(List.of("http://localhost:5173"));
         assertThatThrownBy(() -> cors.allowedOrigins().add("*"))
                 .isInstanceOf(UnsupportedOperationException.class);
-    }
-
-    @Test
-    @DisplayName("llm record normalises blank keys/models to null and lower-cases providers")
-    void llm_normalisation() {
-        ApiScopeProperties.Llm llm = new ApiScopeProperties.Llm(
-                " Gemini ", " OLLAMA ", "  ", "", " model-x ", null, null, null);
-
-        assertThat(llm.provider()).isEqualTo("gemini");
-        assertThat(llm.embeddingProvider()).isEqualTo("ollama");
-        assertThat(llm.apiKey()).isNull();
-        assertThat(llm.embeddingApiKey()).isNull();
-        assertThat(llm.chatModel()).isEqualTo("model-x");
     }
 }

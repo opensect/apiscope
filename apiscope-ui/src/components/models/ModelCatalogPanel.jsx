@@ -7,8 +7,8 @@ import ModelRow from './ModelRow'
 /**
  * "Available models" dialog: lists what the configured API key for the
  * chosen provider can actually use (from GET /apiscope/api/llm/models),
- * so exact model ids can be copied into apiscope.llm.chat-model /
- * embedding-model instead of guessed. Provider tabs come from the
+ * so exact model ids can be picked in the LLM settings instead of
+ * guessed. Provider tabs come from the
  * status payload (chat + embedding providers); loading, empty,
  * missing-key, and error states are all plain English with retry.
  */
@@ -92,9 +92,8 @@ export default function ModelCatalogPanel({ providers, onClose }) {
               Available {label} models
             </h2>
             <p className="mt-0.5 text-sm text-slate-400">
-              {accessText}. Copy an exact id into{' '}
-              <code className="font-mono text-xs">apiscope.llm.chat-model</code> or{' '}
-              <code className="font-mono text-xs">apiscope.llm.embedding-model</code>.
+              {accessText}. Pick an exact id in the LLM settings (gear
+              icon) for chat or embeddings.
             </p>
             {providers.length > 1 && (
               <div

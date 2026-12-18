@@ -12,8 +12,8 @@ import java.util.List;
  *
  * <p>{@code history} is additive and optional: recent turns
  * ({@code [{role, content}]}) let follow-up questions ("what about its
- * delete endpoint?") retrieve the right endpoints. Only the last few turns
- * are used, and only to expand the retrieval query.</p>
+ * delete endpoint?") keep their context. The request is forwarded to
+ * the AI service as-is.</p>
  *
  * <p>Example JSON body:
  * <pre>{@code {"question": "How do I create a new payment?",

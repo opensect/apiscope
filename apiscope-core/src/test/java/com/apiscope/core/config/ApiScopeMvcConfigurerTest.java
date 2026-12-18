@@ -16,7 +16,7 @@ class ApiScopeMvcConfigurerTest {
 
     private CorsConfiguration corsConfig(List<String> allowedOrigins) {
         ApiScopeProperties properties = new ApiScopeProperties(
-                true, 5, null, "./apiscope-vector-store.json",
+                true,
                 new ApiScopeProperties.RateLimit(true, 20, List.of()),
                 new ApiScopeProperties.Cors(allowedOrigins), null);
         ApiScopeMvcConfigurer configurer =
@@ -59,7 +59,7 @@ class ApiScopeMvcConfigurerTest {
     @Test
     void rootAndLegacyAliasRedirectToUi() throws Exception {
         ApiScopeProperties properties = new ApiScopeProperties(
-                true, 5, null, "./apiscope-vector-store.json",
+                true,
                 new ApiScopeProperties.RateLimit(true, 20, List.of()),
                 new ApiScopeProperties.Cors(List.of()), null);
         ApiScopeMvcConfigurer configurer =

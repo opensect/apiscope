@@ -90,6 +90,27 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
               '(HTTP 429). Wait a little, then retry.' +
               (serverMessage ? ` Server said: ${serverMessage}` : ''),
           )
+        } else if (kind === 'index-not-ready') {
+          fail(
+            'The knowledge index is not ready yet',
+            (serverMessage ? `${serverMessage} ` : '') +
+              'Check the index status above, then retry.',
+          )
+        } else if (kind === 'llm-not-configured') {
+          fail(
+            'No chat provider is configured',
+            (serverMessage ? `${serverMessage} ` : '') +
+              'Configure one in the LLM settings (gear icon), then retry.',
+          )
+        } else if (kind === 'ai-service-unavailable' || response.status === 503) {
+          fail(
+            'The AI service is not reachable',
+            (serverMessage
+              ? `${serverMessage} `
+              : 'The APIScope AI service did not answer. ') +
+              'Explorer, API Testing and Flow still work — start the AI ' +
+              'service, then retry. No restart of this app is needed.',
+          )
         } else if (kind === 'llm-error' || response.status === 502) {
           fail(
             'The AI model could not answer',
@@ -144,7 +165,8 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
         } else if (eventName === 'done') {
           settle(onDone)
         } else if (eventName === 'error') {
-          // Backend sends JSON { error, kind } (kind 'llm-error').
+          // Backend sends JSON { error, kind } (e.g. 'llm-error',
+          // 'ai-service-unavailable').
           let serverMessage = extractServerMessage(data)
           let kind = null
           try {
@@ -153,9 +175,15 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
             serverMessage = serverMessage ?? (data.trim() || null)
           }
           fail(
-            kind === 'llm-error'
-              ? 'The AI model could not answer'
-              : 'The AI could not answer',
+            kind === 'ai-service-unavailable'
+              ? 'The AI service is not reachable'
+              : kind === 'index-not-ready'
+                ? 'The knowledge index is not ready yet'
+                : kind === 'llm-not-configured'
+                  ? 'No chat provider is configured'
+                  : kind === 'llm-error'
+                    ? 'The AI model could not answer'
+                    : 'The AI could not answer',
             (serverMessage
               ? `${serverMessage} `
               : 'The backend reported an error while generating the answer. ') +

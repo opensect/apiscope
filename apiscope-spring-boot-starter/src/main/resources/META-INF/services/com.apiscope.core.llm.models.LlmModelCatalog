@@ -1,4 +1,0 @@
-com.apiscope.autoconfigure.llm.models.OllamaModelCatalog
-com.apiscope.autoconfigure.llm.models.OpenAiModelCatalog
-com.apiscope.autoconfigure.llm.models.GroqModelCatalog
-com.apiscope.autoconfigure.llm.models.GeminiModelCatalog

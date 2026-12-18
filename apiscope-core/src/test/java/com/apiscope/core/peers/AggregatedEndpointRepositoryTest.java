@@ -1,21 +1,15 @@
 package com.apiscope.core.peers;
 
 import com.apiscope.core.config.ApiScopeProperties;
-import com.apiscope.core.ingestor.ApiDocumentIngestor;
+import com.apiscope.core.aiservice.DocumentSyncService;
 import com.apiscope.core.peers.PeerTestSupport.FakeTransport;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.springframework.ai.document.Document;
-import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.StandardEnvironment;
 
-import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -23,12 +17,10 @@ import static com.apiscope.core.peers.PeerTestSupport.endpoint;
 import static com.apiscope.core.peers.PeerTestSupport.props;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 class AggregatedEndpointRepositoryTest {
 
@@ -40,16 +32,16 @@ class AggregatedEndpointRepositoryTest {
             """;
 
     private final FakeTransport transport = new FakeTransport();
-    private final ApiDocumentIngestor ingestor = mock(ApiDocumentIngestor.class);
+    private final DocumentSyncService documentSync = mock(DocumentSyncService.class);
     private final List<ApiEndpointMetadata> local =
             List.of(endpoint("payments", "GET", "/api/users"));
 
     private AggregatedEndpointRepository repository(
             AtomicReference<ApiScopeProperties> properties,
             List<ApiEndpointMetadata> localEndpoints,
-            ApiDocumentIngestor ingestorToUse) {
+            DocumentSyncService syncToUse) {
         return new AggregatedEndpointRepository(
-                () -> localEndpoints, properties::get, ingestorToUse,
+                () -> localEndpoints, properties::get, syncToUse,
                 new PeerEndpointClient(transport), new StandardEnvironment(),
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
@@ -62,20 +54,20 @@ class AggregatedEndpointRepositoryTest {
     @Test
     void noPeersIsTransparentPassThrough() {
         var properties = new AtomicReference<>(props(List.of(), null));
-        var repository = repository(properties, local, ingestor);
+        var repository = repository(properties, local, documentSync);
 
         assertThat(repository.getScannedEndpoints()).isSameAs(local);
         repository.refreshPeers();
         assertThat(repository.getScannedEndpoints()).isSameAs(local);
         assertThat(repository.peerStatus().configured()).isFalse();
-        verify(ingestor, never()).refreshIngest(anyList());
+        verify(documentSync, never()).syncAsync(anyList());
         assertThat(transport.calls).isZero();
     }
 
     @Test
     void sameMethodAndPathFromTwoServicesAreBothKept() {
         transport.respondWith(BILLING_USERS);
-        var repository = repository(billingProps(), local, ingestor);
+        var repository = repository(billingProps(), local, documentSync);
 
         // Before the first fetch the peer is pending, local still serves.
         assertThat(repository.peerStatus().peers().get(0).state())
@@ -93,13 +85,13 @@ class AggregatedEndpointRepositoryTest {
         assertThat(peer.endpointCount()).isEqualTo(1);
         assertThat(peer.lastFetchedAt()).isEqualTo(NOW);
         assertThat(repository.peerStatus().totalEndpoints()).isEqualTo(1);
-        verify(ingestor, times(1)).refreshIngest(anyList());
+        verify(documentSync, times(1)).syncAsync(anyList());
     }
 
     @Test
     void peerDownAfterSuccessKeepsLastKnownEndpointsAsStale() {
         transport.respondWith(BILLING_USERS);
-        var repository = repository(billingProps(), local, ingestor);
+        var repository = repository(billingProps(), local, documentSync);
         repository.refreshPeers();
 
         transport.failWith("The peer could not be reached.");
@@ -115,7 +107,7 @@ class AggregatedEndpointRepositoryTest {
     @Test
     void peerNeverReachableContributesNothingButLocalServes() {
         transport.failWith("The peer could not be reached.");
-        var repository = repository(billingProps(), local, ingestor);
+        var repository = repository(billingProps(), local, documentSync);
 
         repository.refreshPeers();
 
@@ -126,16 +118,16 @@ class AggregatedEndpointRepositoryTest {
         assertThat(peer.state()).isEqualTo("unreachable");
         assertThat(peer.endpointCount()).isZero();
         assertThat(peer.lastFetchedAt()).isNull();
-        // Aggregated (local) set is still ingested once: the ingestor
-        // skipped its local-only startup ingest because peers exist.
-        verify(ingestor, times(1)).refreshIngest(anyList());
+        // Aggregated (local) set is still synced once: document sync
+        // skipped its local-only startup push because peers exist.
+        verify(documentSync, times(1)).syncAsync(anyList());
     }
 
     @Test
     void peerRemovedFromConfigDropsItsEndpointsOnRefresh() {
         transport.respondWith(BILLING_USERS);
         var properties = billingProps();
-        var repository = repository(properties, local, ingestor);
+        var repository = repository(properties, local, documentSync);
         repository.refreshPeers();
         assertThat(repository.getScannedEndpoints()).hasSize(2);
 
@@ -146,46 +138,46 @@ class AggregatedEndpointRepositoryTest {
                 .extracting(ApiEndpointMetadata::serviceName)
                 .containsExactly("payments");
         assertThat(repository.peerStatus().configured()).isFalse();
-        // Ingest ran again with the smaller set so stale documents delete.
-        verify(ingestor, times(2)).refreshIngest(anyList());
+        // Sync ran again with the smaller set, replacing the AI
+        // service's documents without the removed peer.
+        verify(documentSync, times(2)).syncAsync(anyList());
     }
 
     @Test
-    void refreshPeerEndpointsFetchesWithoutIngesting() {
+    void refreshPeerEndpointsFetchesWithoutSyncing() {
         transport.respondWith(BILLING_USERS);
-        var repository = repository(billingProps(), local, ingestor);
+        var repository = repository(billingProps(), local, documentSync);
 
         List<ApiEndpointMetadata> aggregated = repository.refreshPeerEndpoints();
 
         assertThat(aggregated).hasSize(2);
-        verify(ingestor, never()).refreshIngest(anyList());
+        verify(documentSync, never()).syncAsync(anyList());
     }
 
     @Test
-    void failedIngestIsRetriedOnNextRefreshEvenWhenUnchanged() {
+    void unchangedRefreshDoesNotSyncAgain() {
+        // Document sync itself retries a down AI service with backoff,
+        // so aggregation only queues a new set when something changed.
         transport.respondWith(BILLING_USERS);
-        doThrow(new ApiDocumentIngestor.IngestionException("embedding down"))
-                .doNothing()
-                .when(ingestor).refreshIngest(anyList());
-        var repository = repository(billingProps(), local, ingestor);
+        var repository = repository(billingProps(), local, documentSync);
 
         repository.refreshPeers();
         repository.refreshPeers();
 
-        verify(ingestor, times(2)).refreshIngest(anyList());
+        verify(documentSync, times(1)).syncAsync(anyList());
     }
 
     @Test
-    void localEmptyButPeerPresentStillIngestsPeerEndpoints() {
+    void localEmptyButPeerPresentStillSyncsPeerEndpoints() {
         transport.respondWith(BILLING_USERS);
-        var repository = repository(billingProps(), List.of(), ingestor);
+        var repository = repository(billingProps(), List.of(), documentSync);
 
         repository.refreshPeers();
 
         assertThat(repository.getScannedEndpoints())
                 .extracting(ApiEndpointMetadata::serviceName)
                 .containsExactly("billing");
-        verify(ingestor, times(1)).refreshIngest(anyList());
+        verify(documentSync, times(1)).syncAsync(anyList());
     }
 
     @Test
@@ -195,7 +187,7 @@ class AggregatedEndpointRepositoryTest {
                   "controllerName": "UserController", "methodName": "handleUsers",
                   "description": "List users", "serviceName": "payments"}]
                 """);
-        var repository = repository(billingProps(), local, ingestor);
+        var repository = repository(billingProps(), local, documentSync);
 
         repository.refreshPeers();
 
@@ -209,38 +201,26 @@ class AggregatedEndpointRepositoryTest {
     }
 
     @Test
-    void removalDeletesPeerDocumentsFromVectorStore(@TempDir Path tempDir) {
+    void removalSyncsSmallerSetWithoutPeerDocuments() {
         transport.respondWith(BILLING_USERS);
-        VectorStore vectorStore = mock(VectorStore.class);
-        @SuppressWarnings("unchecked")
-        ObjectProvider<VectorStore> provider = mock(ObjectProvider.class);
-        when(provider.getIfAvailable()).thenReturn(vectorStore);
-        String storePath = tempDir.resolve("store.json").toString();
-        var properties = new AtomicReference<>(props(
-                List.of("billing=http://billing.internal:8080"), null,
-                List.of(), null, ApiScopeProperties.Index.defaults(), storePath));
-        ApiDocumentIngestor realIngestor =
-                new ApiDocumentIngestor(provider, properties.get());
-        var repository = repository(properties, local, realIngestor);
+        var properties = billingProps();
+        var repository = repository(properties, local, documentSync);
 
         repository.refreshPeers();
-        List<String> addedIds = new ArrayList<>();
-        verify(vectorStore, times(1)).add(anyList());
-        org.mockito.ArgumentCaptor<List<Document>> captor =
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<List<ApiEndpointMetadata>> captor =
                 org.mockito.ArgumentCaptor.forClass(List.class);
-        verify(vectorStore).add(captor.capture());
-        captor.getValue().forEach(doc -> addedIds.add(doc.getId()));
-        assertThat(addedIds).hasSize(2);
+        verify(documentSync, times(1)).syncAsync(captor.capture());
+        assertThat(captor.getValue())
+                .extracting(ApiEndpointMetadata::serviceName)
+                .containsExactly("payments", "billing");
 
-        properties.set(props(List.of(), null, List.of(), null,
-                ApiScopeProperties.Index.defaults(), storePath));
+        properties.set(props(List.of(), null));
         repository.refreshPeers();
 
-        @SuppressWarnings("unchecked")
-        org.mockito.ArgumentCaptor<List<String>> deleted =
-                org.mockito.ArgumentCaptor.forClass(List.class);
-        verify(vectorStore).delete(deleted.capture());
-        assertThat(deleted.getValue()).hasSize(1);
-        assertThat(addedIds).containsAll(deleted.getValue());
+        verify(documentSync, times(2)).syncAsync(captor.capture());
+        assertThat(captor.getValue())
+                .extracting(ApiEndpointMetadata::serviceName)
+                .containsExactly("payments");
     }
 }

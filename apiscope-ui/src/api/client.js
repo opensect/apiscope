@@ -8,7 +8,7 @@ import { extractServerMessage } from '../utils/errors'
  *   - err.data          parsed response body (object or text)
  *   - err.serverMessage plain-English message from the body, if any
  *   - err.kind          'network' | 'timeout' | backend kind (e.g.
- *                       'llm-error' from a { error, kind } body)
+ *                       'ai-service-unavailable' from a { error, kind } body)
  * so callers can show a plain-English explanation instead of "HTTP 500".
  *
  * options.timeoutMs aborts the request after that long (kind 'timeout');

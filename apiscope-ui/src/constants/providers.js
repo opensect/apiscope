@@ -2,7 +2,7 @@
  * Plain-English labels for the chat / embedding provider status.
  *
  * A provider config from GET /apiscope/api/status looks like:
- *   { configured, provider: 'ollama'|'openai'|'groq'|'gemini'|'host'|null,
+ *   { configured, provider: 'ollama'|'openai'|'groq'|'gemini'|null,
  *     model: string|null, apiKeyRequired, apiKeyConfigured }
  * `configured` may be null when an older backend does not report that part
  * at all (unknown — not the same as "not configured").
@@ -14,7 +14,6 @@ const PROVIDER_LABELS = {
   openai: 'OpenAI',
   groq: 'Groq',
   gemini: 'Gemini',
-  host: 'host-configured',
 }
 
 const PROVIDER_API_KEY_ENV = {
@@ -24,10 +23,7 @@ const PROVIDER_API_KEY_ENV = {
 }
 
 /** "Ollama / OpenAI / Groq / Gemini" — derived from the one mapping above. */
-export const PROVIDER_NAMES_TEXT = Object.entries(PROVIDER_LABELS)
-  .filter(([key]) => key !== 'host')
-  .map(([, label]) => label)
-  .join(' / ')
+export const PROVIDER_NAMES_TEXT = Object.values(PROVIDER_LABELS).join(' / ')
 
 export function providerLabel(provider) {
   return PROVIDER_LABELS[provider] ?? null
@@ -35,18 +31,16 @@ export function providerLabel(provider) {
 
 /**
  * Short value for a status-strip item, e.g. "Groq · llama-3.3-70b-versatile",
- * "Ollama · nomic-embed-text", "host-configured", "Not configured".
+ * "Ollama · nomic-embed-text", "Not configured".
  */
 export function describeProvider(config) {
   if (!config || config.configured === null) return 'Unknown'
   if (!config.configured) {
     const label = providerLabel(config.provider)
-    return label && config.provider !== 'host'
-      ? `${label} selected, not ready`
-      : 'Not configured'
+    return label ? `${label} selected, not ready` : 'Not configured'
   }
-  if (config.provider === 'host' || !config.provider) {
-    return config.model ? `host-configured · ${config.model}` : 'host-configured'
+  if (!config.provider) {
+    return config.model ? `Configured · ${config.model}` : 'Configured'
   }
   const label = providerLabel(config.provider)
   return config.model ? `${label} · ${config.model}` : label
@@ -57,7 +51,6 @@ export function missingApiKey(config) {
   return Boolean(
     config &&
       config.provider &&
-      config.provider !== 'host' &&
       config.provider !== 'ollama' &&
       config.apiKeyRequired &&
       !config.apiKeyConfigured,
@@ -65,23 +58,16 @@ export function missingApiKey(config) {
 }
 
 /**
- * Fix-it sentence for a missing API key, naming the exact environment
- * variable. Pass `property` (CONFIG_PROPERTIES.llmApiKey for chat) to also name
- * the configuration property; omit it where the property is not known.
+ * Fix-it sentence for a missing API key. Keys live in the AI service
+ * (its environment, or entered in the LLM settings dialog) — never in
+ * this Java app's properties.
  */
-export function apiKeyFix(config, property) {
+export function apiKeyFix(config) {
   const label = providerLabel(config.provider) ?? 'The selected provider'
   const envVar = PROVIDER_API_KEY_ENV[config.provider]
-  if (envVar && property) {
-    return (
-      `${label} is selected but no API key is set — set ${envVar} ` +
-      `(or ${property}) and restart the app.`
-    )
-  }
-  if (envVar) {
-    return `${label} is selected but no API key is set — set ${envVar} and restart the app.`
-  }
-  return property
-    ? `${label} is selected but no API key is set — set ${property} and restart the app.`
-    : `${label} is selected but no API key is set — configure one and restart the app.`
+  return envVar
+    ? `${label} is selected but no API key is set — set ${envVar} for ` +
+        'the AI service, or enter a key in the LLM settings (gear icon).'
+    : `${label} is selected but no API key is set — enter one in the ` +
+        'LLM settings (gear icon).'
 }

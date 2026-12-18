@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+tests/
+.env
+apiscope-vector-store.json
+apiscope-vector-store.json.meta
+apiscope-vector-store.json.quarantined-*

@@ -1,4 +1,0 @@
-com.apiscope.autoconfigure.llm.OllamaLlmProviderConfig$Definition
-com.apiscope.autoconfigure.llm.OpenAiLlmProviderConfig$Definition
-com.apiscope.autoconfigure.llm.GroqLlmProviderConfig$Definition
-com.apiscope.autoconfigure.llm.GeminiLlmProviderConfig$Definition

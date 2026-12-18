@@ -69,7 +69,7 @@ class PeerEndpointClientTest {
                 .isEqualTo("email");
         assertThat(endpoint.responseFields().get(1).fields().get(0).constraints())
                 .containsExactly("Email");
-        assertThat(endpoint.toLlmReadableText())
+        assertThat(endpoint.toDocumentText())
                 .contains("Service          : billing")
                 .contains("customer.email");
     }

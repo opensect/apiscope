@@ -5,9 +5,8 @@ import java.util.List;
 /**
  * Response body returned by the {@code POST /apiscope/api/chat} endpoint.
  *
- * @param answer  the LLM-generated answer (or a friendly fallback message)
- * @param sources endpoints retrieved for this answer, attached server-side
- *                whether or not the LLM remembered to cite them
+ * @param answer  the AI service's answer
+ * @param sources endpoints the AI service used for this answer
  */
 public record ChatResponse(String answer, List<Source> sources) {
 
@@ -21,7 +20,7 @@ public record ChatResponse(String answer, List<Source> sources) {
     }
 
     /**
-     * One retrieved endpoint cited as a source. {@code serviceName} says
+     * One endpoint cited as a source. {@code serviceName} says
      * which service owns it in a multi-service index; blank means this
      * application and is reported as {@code "local"}.
      */

@@ -2,14 +2,15 @@ import { apiClient } from './client'
 import { STATUS_URL } from '../constants/apiUrls'
 
 const INDEX_STATES = new Set(['ready', 'indexing', 'failed', 'empty', 'unavailable'])
-const PROVIDERS = new Set(['ollama', 'openai', 'groq', 'gemini', 'host'])
+const PROVIDERS = new Set(['ollama', 'openai', 'groq', 'gemini'])
 const PEER_STATES = new Set(['reachable', 'stale', 'unreachable', 'pending'])
 
 /**
  * Normalises one provider block (llm / embedding). Defensive against older
- * backends: a missing block is "unknown" (configured: null), a configured
- * provider with no provider name is treated as host-configured, and no
- * model name is ever invented.
+ * backends: a missing block is "unknown" (configured: null), an unknown
+ * provider name becomes null, and no model name is ever invented. There
+ * is no host-configured provider any more — providers live in the AI
+ * service.
  */
 function normalizeProvider(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -24,7 +25,7 @@ function normalizeProvider(raw) {
   const configured = raw.configured === true
   return {
     configured,
-    provider: PROVIDERS.has(raw.provider) ? raw.provider : configured ? 'host' : null,
+    provider: PROVIDERS.has(raw.provider) ? raw.provider : null,
     model: typeof raw.model === 'string' && raw.model ? raw.model : null,
     apiKeyRequired: raw.apiKeyRequired === true,
     apiKeyConfigured: raw.apiKeyConfigured === true,
@@ -86,6 +87,14 @@ function normalizeStatus(raw) {
     llm: normalizeProvider(raw?.llm),
     embedding: normalizeProvider(raw?.embedding),
     vectorStore: { configured: raw?.vectorStore?.configured === true },
+    // Separate AI service: absent on older backends -> null (unknown).
+    aiService:
+      raw?.aiService && typeof raw.aiService === 'object'
+        ? {
+            enabled: raw.aiService.enabled === true,
+            reachable: raw.aiService.reachable === true,
+          }
+        : null,
     adminTokenRequired: raw?.adminTokenRequired === true,
     localServiceName:
       typeof raw?.localServiceName === 'string' && raw.localServiceName

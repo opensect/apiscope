@@ -4,7 +4,7 @@ import java.util.Locale;
 
 /**
  * Service identity normalisation shared by aggregation, document IDs,
- * retrieval and mock-data lookup. A blank service name means this
+ * document sync and mock-data lookup. A blank service name means this
  * application's own endpoints and is displayed as {@code "local"};
  * identity comparisons are case-insensitive and ignore surrounding space,
  * so {@code " Billing "} and {@code "billing"} are the same service.

@@ -3,11 +3,12 @@ import { extractServerMessage } from '../utils/errors'
 import { ADMIN_TOKEN_HEADER, LIMITS } from '../constants/config'
 
 /**
- * POST /apiscope/api/admin/reindex — re-embeds every scanned endpoint into
- * the vector store so AI Chat answers from fresh data.
+ * POST /apiscope/api/admin/reindex — syncs every scanned endpoint to
+ * the AI service and asks it to re-index, so AI Chat answers from
+ * fresh data. Indexing itself is asynchronous in the AI service.
  *
  * Never throws for an expected outcome; returns one of:
- *   { outcome: 'done' }             200 — reindex finished
+ *   { outcome: 'done' }             200 — AI service accepted the reindex
  *   { outcome: 'already-running' }  409 — a reindex is already in progress
  *   { outcome: 'forbidden', serverMessage } 403 — caller not loopback,
  *                                    no valid admin token, not logged in

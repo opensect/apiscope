@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RateLimiterServiceTest {
 
     private static ApiScopeProperties properties(boolean enabled, int perMinute) {
-        return new ApiScopeProperties(true, 5, null, "./store.json",
+        return new ApiScopeProperties(true,
                 new ApiScopeProperties.RateLimit(enabled, perMinute, List.of()),
                 new ApiScopeProperties.Cors(List.of()), null);
     }

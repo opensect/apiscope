@@ -85,7 +85,7 @@ class ResponseSchemaScannerTest {
     void responseFieldsReachTheEmbeddedDocumentText() {
         ApiEndpointMetadata user = endpoint(scan(), "user");
 
-        assertThat(user.toLlmReadableText())
+        assertThat(user.toDocumentText())
                 .contains("Response Fields")
                 .contains("user_name (String, required, NotBlank)")
                 .contains("address.city (String)");

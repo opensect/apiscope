@@ -34,15 +34,15 @@ export const LIMITS = {
   traceRequestTimeoutMs: 30_000,
   /** Give up on a graph request after this long. */
   graphRequestTimeoutMs: 30_000,
-  /** Give up listing LLM models after this long. */
+  /** Give up listing models (via the AI service) after this long. */
   modelsRequestTimeoutMs: 30_000,
-  /** Give up on an LLM settings/usage request after this long. */
+  /** Give up on an AI settings/usage request after this long. */
   settingsRequestTimeoutMs: 30_000,
   /** API Testing send: the target endpoint may legitimately be slow. */
   testingExecuteTimeoutMs: 90_000,
-  /** Mock-data generation waits on the LLM, so it gets longer. */
+  /** Mock-data generation waits on the AI service, so it gets longer. */
   mockDataTimeoutMs: 120_000,
-  /** Reindex embeds everything; allow several minutes before giving up. */
+  /** Reindex syncs documents to the AI service; allow several minutes. */
   reindexTimeoutMs: 300_000,
   /** Try It calls the host endpoint directly; allow slow endpoints. */
   tryItTimeoutMs: 60_000,
@@ -59,9 +59,8 @@ export const LIMITS = {
 /** Backend configuration property names shown in fix-it guidance. */
 export const CONFIG_PROPERTIES = {
   adminToken: 'apiscope.admin-token',
-  llmProvider: 'apiscope.llm.provider',
-  llmApiKey: 'apiscope.llm.api-key',
-  embeddingProvider: 'apiscope.llm.embedding-provider',
+  aiServiceEnabled: 'apiscope.ai-service.enabled',
+  aiServiceBaseUrl: 'apiscope.ai-service.base-url',
   flowAllowRemoteAccess: 'apiscope.flow.allow-remote-access',
   tracingEnabled: 'apiscope.tracing.enabled',
   graphEnabled: 'apiscope.graph.enabled',

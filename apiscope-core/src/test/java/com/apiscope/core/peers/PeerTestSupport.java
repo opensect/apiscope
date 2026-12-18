@@ -16,22 +16,21 @@ final class PeerTestSupport {
 
     static ApiScopeProperties props(List<String> peers, String peerToken) {
         return props(peers, peerToken, List.of(), null,
-                ApiScopeProperties.Index.defaults(), "./test-vector-store.json");
+                ApiScopeProperties.Index.defaults());
     }
 
     static ApiScopeProperties props(List<String> peers, String peerToken,
                                     List<String> tracingPeers, String tracingToken,
-                                    ApiScopeProperties.Index index,
-                                    String vectorStorePath) {
+                                    ApiScopeProperties.Index index) {
         return new ApiScopeProperties(
-                true, 5, null, vectorStorePath,
+                true,
                 new ApiScopeProperties.RateLimit(true, 20, List.of()),
                 new ApiScopeProperties.Cors(List.of()), null,
-                ApiScopeProperties.Llm.none(),
-                ApiScopeProperties.Retrieval.defaults(),
+                ApiScopeProperties.AiService.defaults(),
                 new ApiScopeProperties.Tracing(true, null, tracingPeers,
                         tracingToken, 1.0, 10000, 2),
-                peers, peerToken, index, ApiScopeProperties.Security.defaults());
+                peers, peerToken, index, ApiScopeProperties.Security.defaults(),
+                ApiScopeProperties.Graph.defaults());
     }
 
     static ApiEndpointMetadata endpoint(String service, String method, String path) {

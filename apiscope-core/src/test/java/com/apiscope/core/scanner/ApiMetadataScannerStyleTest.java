@@ -55,7 +55,7 @@ class ApiMetadataScannerStyleTest {
         // The internal-package exclusion is intentional: APIScope's own
         // endpoints must never be scanned as host APIs (host fixtures live
         // in com.example.fixtures for exactly this reason).
-        var own = new ApiScopeStatusController(null, null, null, null, null, null, null);
+        var own = new ApiScopeStatusController(null, null, null, null);
         assertThat(ApiMetadataScanner.isApiEndpoint(handler(own, "status"))).isFalse();
     }
 

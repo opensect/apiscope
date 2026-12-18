@@ -12,7 +12,10 @@ work offline / on a LAN.
   token-by-token (SSE). Failures appear in the conversation with a Retry
   button, and a health banner explains index/provider problems (indexing
   failed/empty, missing API key, no embedding provider, backend down)
-  with the fix and, for index problems, a Reindex button. Recent turns are
+  with the fix and, for index problems, a Reindex button. If the
+  separate Python AI service is down or disabled, the banner says so
+  (with Check again / Reindex) while the other views keep working;
+  while indexing runs, chat answers from the previous index. Recent turns are
   sent as history so follow-ups work; each answer shows its source
   endpoints as chips (open in API Explorer, or prefilled in API Testing),
   and "Assumption:" lines render as amber callouts.
@@ -62,11 +65,13 @@ work offline / on a LAN.
   preserved across enter/exit.
 - **LLM Settings** — gear icon (sidebar / mobile top bar) opens a dialog
   (`src/components/settings/`) to configure chat and embedding provider,
-  model and API key at runtime, fetch and pick from the provider's
-  available models (using the key typed in the form, before saving), and
-  see LLM usage per provider/model. Keys are masked, never pre-filled,
-  and cleared from the form after saving; protected actions prompt for
-  the admin token on `403`.
+  model and API key at runtime in the AI service (source shown as
+  runtime / AI-service environment / not configured), fetch and pick from
+  the provider's available models (using the key typed in the form,
+  before saving), and see LLM usage per provider/model. Keys are masked,
+  never pre-filled, cleared from the form after saving, and held only in
+  the AI service's memory; protected actions prompt for the admin token
+  on `403`.
 
 Navigation is a sidebar on desktop and a top bar + bottom tab bar on
 narrow screens. Asset and API URLs are relative/context-path aware, so
@@ -77,14 +82,15 @@ the UI works under a servlet context path (e.g. `/ctx/apiscope/`).
 There is no always-on status bar. A single poller
 (`src/context/StatusContext.jsx`) still hits `GET /apiscope/api/status`
 every 10 seconds and on window focus, but the data is shown where it
-matters: index/provider failure banners in AI Chat (with Reindex),
-per-view loading/empty/error states, the models dialog, and graph
-states. Older backends without the provider/embedding fields are handled
-defensively (shown as Unknown / host-configured).
+matters: index/provider/AI-service failure banners in AI Chat (with
+Reindex / Check again), per-view loading/empty/error states, the models
+dialog, and graph states. Older backends without the provider/embedding
+fields are handled defensively (shown as Unknown).
 
 ## Reindex & tokens
 
-Reindex (`POST /apiscope/api/admin/reindex`) is one shared flow
+Reindex (`POST /apiscope/api/admin/reindex`, documents synced to the AI
+service with a forced re-embedding) is one shared flow
 (`src/hooks/useReindex.js` + `src/components/ReindexControl.jsx`) used by
 AI Chat and API Explorer. Reindex is protected by default: loopback
 callers just work, remote callers need the admin token or a login. The

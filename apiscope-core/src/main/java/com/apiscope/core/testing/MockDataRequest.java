@@ -3,7 +3,7 @@ package com.apiscope.core.testing;
 /**
  * Body of {@code POST /apiscope/api/testing/mock-data}. Only the endpoint
  * identity is accepted — the backend resolves authoritative metadata from
- * the scanner, so a client cannot steer the prompt with invented fields.
+ * the scanner, so a client cannot steer generation with invented fields.
  * {@code serviceName} is optional: in a multi-service index it selects
  * which service's endpoint to use when several services expose the same
  * method+path; when absent the local service is preferred.

@@ -3,18 +3,13 @@ package com.apiscope.sample;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -40,32 +35,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
-@Import(SampleFixesIntegrationTest.TestBeans.class)
 @TestPropertySource(properties = {
-        "spring.profiles.active=ollama",
-        "spring.ai.ollama.chat.enabled=false",
-        "spring.ai.ollama.embedding.enabled=false",
-        "apiscope.vector-store-path=/tmp/apiscope-billing-test-vector.json",
+        "apiscope.ai-service.enabled=false",
         "sample.downstream.base-url=http://[::1]:1",
         "sample.downstream.connect-timeout=500ms",
         "sample.downstream.read-timeout=1s",
         "management.endpoint.health.show-details=always"
 })
 class SampleFixesIntegrationTest {
-
-    @TestConfiguration
-    static class TestBeans {
-        @Bean
-        public ChatClient.Builder chatClientBuilder() {
-            ChatClient.Builder builder = mock(ChatClient.Builder.class);
-            ChatClient client = mock(ChatClient.class);
-            org.mockito.Mockito.when(builder.build()).thenReturn(client);
-            return builder;
-        }
-    }
-
-    @MockitoBean
-    private VectorStore vectorStore;
 
     @Autowired
     private MockMvc mockMvc;

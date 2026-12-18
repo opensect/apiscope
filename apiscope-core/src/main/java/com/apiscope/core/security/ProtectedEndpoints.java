@@ -25,14 +25,14 @@ public final class ProtectedEndpoints {
     public static final String MOCK_DATA_PATH = "/apiscope/api/testing/mock-data";
     public static final String TESTING_EXECUTE_PATH = "/apiscope/api/testing/execute";
     public static final String FLOW_EXECUTE_PATH = "/apiscope/api/flow/execute";
-    /** Runtime LLM configuration from the UI (provider/model/API key). */
+    /** AI provider configuration from the UI, proxied to the AI service. */
     public static final String LLM_CONFIG_CHAT_PATH = "/apiscope/api/llm/config/chat";
     public static final String LLM_CONFIG_EMBEDDING_PATH = "/apiscope/api/llm/config/embedding";
     public static final String LLM_CONFIG_CHAT_CLEAR_PATH = "/apiscope/api/llm/config/chat/clear";
     public static final String LLM_CONFIG_EMBEDDING_CLEAR_PATH = "/apiscope/api/llm/config/embedding/clear";
     /** Model listing with a key entered in the UI (key in POST body only). */
     public static final String LLM_MODELS_PATH = "/apiscope/api/llm/models";
-    /** Clearing LLM usage counters. */
+    /** Clearing AI usage counters. */
     public static final String LLM_USAGE_RESET_PATH = "/apiscope/api/llm/usage/reset";
     /** Read endpoint peer services fetch; peer-token checked when configured. */
     public static final String ENDPOINTS_PATH = "/apiscope/api/endpoints";

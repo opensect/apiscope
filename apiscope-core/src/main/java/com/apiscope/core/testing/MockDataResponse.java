@@ -9,11 +9,12 @@ import java.util.Map;
  * generating mock data never sends the request; the user reviews, edits,
  * then clicks Send in the UI.
  *
- * @param source   always {@code "llm"} — the configured LLM is the only
- *                 generator; failures are errors, never fallback values
- * @param provider LLM provider that produced the values
- *                 ({@code ollama|openai|groq|gemini}), or null for
- *                 host-provided models APIScope cannot name
+ * @param source   always {@code "llm"} — the AI service's model is the
+ *                 only generator; failures are errors, never fallback
+ *                 values
+ * @param provider provider that produced the values
+ *                 ({@code ollama|openai|groq|gemini}), as reported by
+ *                 the AI service
  * @param message  plain-English explanation shown in the UI
  * @param values   generated inputs, keyed exactly like the execute request
  */

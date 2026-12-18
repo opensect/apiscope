@@ -57,7 +57,7 @@ class PeerConfigParserTest {
         ApiScopeProperties shared = props(
                 List.of("shared=http://shared.internal:8080"), "shared-token",
                 List.of("legacy=http://legacy.internal:8080"), "legacy-token",
-                ApiScopeProperties.Index.defaults(), "./store.json");
+                ApiScopeProperties.Index.defaults());
         assertThat(shared.effectivePeers())
                 .containsExactly("shared=http://shared.internal:8080");
         assertThat(shared.effectivePeerToken()).isEqualTo("shared-token");
@@ -70,7 +70,7 @@ class PeerConfigParserTest {
         ApiScopeProperties legacyOnly = props(
                 List.of(), null,
                 List.of("legacy=http://legacy.internal:8080"), "legacy-token",
-                ApiScopeProperties.Index.defaults(), "./store.json");
+                ApiScopeProperties.Index.defaults());
         assertThat(legacyOnly.effectivePeers())
                 .containsExactly("legacy=http://legacy.internal:8080");
         assertThat(legacyOnly.effectivePeerToken()).isEqualTo("legacy-token");

@@ -6,7 +6,7 @@ import java.util.List;
 
 /**
  * Domain event fired by {@link ApiMetadataScanner} when endpoint discovery is complete.
- * Downstream listeners (e.g. {@link com.apiscope.core.ingestor.ApiDocumentIngestor})
+ * Downstream listeners (e.g. {@link com.apiscope.core.aiservice.DocumentSyncService})
  * react to this instead of the generic Spring {@code ContextRefreshedEvent},
  * keeping the trigger explicit and removing {@code @Order} coupling.
  */

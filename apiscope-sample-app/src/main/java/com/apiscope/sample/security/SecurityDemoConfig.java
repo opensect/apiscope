@@ -17,8 +17,8 @@ import org.springframework.security.web.SecurityFilterChain;
 
 /**
  * Spring Security demo, OFF by default. Only with
- * {@code --spring.profiles.active=security-demo} (plus the ollama profile
- * if you want APIScope chat) does this configuration exist: HTTP Basic
+ * {@code --spring.profiles.active=security-demo} does this
+ * configuration exist: HTTP Basic
  * auth, stateless sessions, billing endpoints authenticated, and refunds
  * restricted to ADMIN by {@code @PreAuthorize} on the controller method.
  * Without the profile, {@link OpenSecurityConfig} keeps the app exactly

@@ -9,6 +9,7 @@ module map, and the code rules every change is expected to follow.
 |------|---------|-------|
 | Java | 21+ | To build this repo and for host apps (Java 21 bytecode, virtual threads) |
 | Maven | 3.9+ | No Maven wrapper is bundled; install Maven yourself |
+| Python | 3.11+ | For the AI service (`apiscope-ai-service/`) |
 | Node.js | 20+ (CI uses 24) | Only for UI work |
 | Ollama | Latest | Optional; only for live local-LLM testing |
 
@@ -17,6 +18,11 @@ module map, and the code rules every change is expected to follow.
 ```bash
 # Full backend build + tests (all modules)
 mvn test
+
+# Python AI service tests (from apiscope-ai-service/)
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest
 
 # Package everything, including the shaded starter JAR
 mvn clean package
@@ -29,22 +35,28 @@ cd .. && mvn install -DskipTests -pl apiscope-spring-boot-starter -am
                 # puts the rebuilt bundle into your local Maven repo
 ```
 
-CI (`.github/workflows/ci.yml`) runs two jobs on every push/PR to `main`
-or `develop`: **Build & Test (Java 21)** (`mvn verify`) and **Lint
+CI (`.github/workflows/ci.yml`) runs three jobs on every push/PR to
+`main` or `develop`: **Build & Test (Java 21)** (`mvn verify`), **Lint
 Frontend** (`npm ci`, `npm run lint`, `npm run build`, plus a check that
-the committed UI bundle in the starter is not stale). Both must be green.
+the committed UI bundle in the starter is not stale), and **Test AI
+Service (Python 3.12)** (`pip install -e ".[dev]"`, `pytest`). All must
+be green.
 
 ## Run the sample app
 
 ```bash
 mvn clean install -DskipTests
+# Terminal 1: AI service (Ollama example; see README for cloud providers)
+cd apiscope-ai-service && APISCOPE_LLM_PROVIDER=ollama .venv/bin/python -m apiscope_ai
+# Terminal 2: sample app
 cd apiscope-sample-app
 mvn spring-boot:run
 ```
 
 Then open <http://localhost:8080/apiscope/>. For local AI chat, install
 Ollama, pull `llama3.2` + `nomic-embed-text`, and keep `ollama serve`
-running (see the README for provider alternatives). For UI development,
+running. Without the AI service the sample still boots — only AI
+features report unavailable. For UI development,
 run `npm run dev` in `apiscope-ui/` (Vite on port 5173, proxying to the
 backend on 8080); run `npm run build` afterwards so the bundled UI in the
 starter stays current.
@@ -53,9 +65,10 @@ starter stays current.
 
 | Module | Responsibility |
 |--------|----------------|
-| `apiscope-core` | Endpoint scanning, ingestion/RAG retrieval, chat, status, API-testing mock data, rate limiting, security guards, peer aggregation, graph beans/database/traffic |
+| `apiscope-core` | Endpoint scanning, status, rate limiting, security guards, peer aggregation, graph beans/database/traffic, thin AI-service client (document sync + proxying; no AI code or keys) |
 | `apiscope-flow` | Flow Tracer (AOP call/SQL capture), API-testing execution, distributed tracing, graph topology |
-| `apiscope-spring-boot-starter` | Auto-configuration, per-provider LLM configs, bundled pre-built UI; this is what users depend on (core + flow are shaded into it) |
+| `apiscope-spring-boot-starter` | Auto-configuration and bundled pre-built UI; this is what users depend on (core + flow are shaded into it) |
+| `apiscope-ai-service` | Python AI service: LLM providers (one file each), embeddings, vector index, hybrid retrieval, chat, model catalogues, runtime settings, usage, mock data. Internal HTTP API only; keys live here, never in Java |
 | `apiscope-sample-app` | Runnable demo host app: payments/billing areas, service-to-service client demos, security-demo profile. Its code has no APIScope imports; the POM/config carry demo wiring |
 | `apiscope-ui` | React frontend source (Vite + Tailwind) |
 
@@ -77,17 +90,20 @@ rules:
   ~200 lines and split past ~300 as a guideline, not a hard rule — a few
   cohesive files (properties records, large controllers in the sample
   app) legitimately run longer; do not split them mechanically. Backend packages by responsibility
-  (chat/config/ingestor/llm/retrieval/scanner/status/testing/tracing/…);
+  (aiservice/chat/config/scanner/status/testing/tracing/… in Java;
+  providers/llm/index/retrieval/chat/mock/api in Python);
   frontend components render, hooks own state, `src/api` fetches,
   `src/constants` holds config.
 - **SOLID.** Adding an LLM provider (or model catalogue, peer source, …)
   should mean adding one new file plus registration — not editing
-  existing providers or core logic. Core depends on ports/abstractions;
-  provider SDK specifics live only in provider files.
+  existing providers or core logic. Providers live only in the Python
+  service (`apiscope_ai/providers/`, one file each, native REST — no
+  provider SDKs); Java never gains AI dependencies.
 - **No hardcoded values.** URLs, model names, timeouts, limits and
-  thresholds are `apiscope.*` properties with documented defaults
-  (README Configuration Reference). Truly fixed strings (header names,
-  path prefixes) are named constants in one obvious place.
+  thresholds are `apiscope.*` properties (Java) or environment variables
+  (AI service) with documented defaults (README Configuration
+  Reference). Truly fixed strings (header names, path prefixes) are
+  named constants in one obvious place.
 - **Secrets stay secret.** API keys and tokens come from config/environment
   only; never log them, never return them from an endpoint, never store
   them in browser web storage.

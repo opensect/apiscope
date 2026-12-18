@@ -37,7 +37,9 @@ export function useReindex() {
           case 'done':
             setPhase('done')
             setMessage(
-              'Reindex complete. The AI chat now answers from the refreshed endpoint index.',
+              'Reindex started in the AI service. Watch the Knowledge index ' +
+                'status above — AI Chat answers from the refreshed index ' +
+                'once it is ready.',
             )
             break
           case 'already-running':
@@ -83,7 +85,7 @@ export function useReindex() {
               `Reindexing failed on the server (HTTP ${result.status}). ` +
                 (result.serverMessage ? `Server said: ${result.serverMessage} ` : '') +
                 'Check the application logs — common causes are the embedding model ' +
-                'or the vector store being unavailable — fix the cause, then try again.',
+                'or the AI service being unavailable — fix the cause, then try again.',
             )
         }
       } finally {

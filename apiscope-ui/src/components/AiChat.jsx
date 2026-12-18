@@ -20,11 +20,12 @@ import {
 import { CONFIG_PROPERTIES } from '../constants/config'
 
 /**
- * Health banner inside the chat. This is where ingestion/provider failures
- * surface: if indexing failed, the index is empty, a provider is missing
- * its API key, embeddings are not configured, or the backend is down, the
- * chat says so in plain English with the fix — and a Reindex button for
- * index problems — instead of silently giving bad answers.
+ * Health banner inside the chat. This is where AI-service/index/provider
+ * failures surface: if the AI service is down or disabled, indexing
+ * failed, the index is empty, a provider is missing its API key, or the
+ * backend is down, the chat says so in plain English with the fix — and
+ * a Reindex / Check again button — instead of silently giving bad
+ * answers.
  */
 function ChatHealthBanner({ reindex }) {
   const { phase, status, error, refresh } = useStatus()
@@ -57,6 +58,44 @@ function ChatHealthBanner({ reindex }) {
         </p>
       </Notice>,
     )
+  } else if (
+    status.aiService &&
+    (!status.aiService.enabled || !status.aiService.reachable)
+  ) {
+    const disabled = !status.aiService.enabled
+    notices.push(
+      <Notice
+        key="ai-service-down"
+        tone="error"
+        icon={WifiOff}
+        title={
+          disabled
+            ? 'AI features are turned off in this app'
+            : 'The APIScope AI service is not reachable'
+        }
+        actions={
+          <>
+            <SecondaryButton onClick={refresh}>
+              <RefreshCw size={14} aria-hidden="true" /> Check again
+            </SecondaryButton>
+            {!disabled && <ReindexButton reindex={reindex} />}
+          </>
+        }
+      >
+        <p>
+          {disabled
+            ? `This app set ${CONFIG_PROPERTIES.aiServiceEnabled}=false, so ` +
+              'chat and mock-data generation are unavailable. '
+            : 'Chat, indexing and mock-data generation run in the separate ' +
+              'AI service, which did not answer. Start it (or check ' +
+              `${CONFIG_PROPERTIES.aiServiceBaseUrl}), then check again — ` +
+              'no restart of this app is needed, and documents sync ' +
+              'automatically once it is back. '}
+          API Explorer, API Testing, Flow Tracer and graphs still work.
+          {status.index?.lastError && ` Last error: ${status.index.lastError}`}
+        </p>
+      </Notice>,
+    )
   } else {
     const { llm, embedding, index, vectorStore, endpointsScanned } = status
 
@@ -69,7 +108,7 @@ function ChatHealthBanner({ reindex }) {
           title={`${providerLabel(llm.provider)} API key missing — chat cannot answer`}
         >
           <p>
-            {apiKeyFix(llm, CONFIG_PROPERTIES.llmApiKey)} Until then AI Chat is disabled;
+            {apiKeyFix(llm)} Until then AI Chat is disabled;
             API Explorer and Flow Tracer still work.
           </p>
         </Notice>,
@@ -83,9 +122,9 @@ function ChatHealthBanner({ reindex }) {
           title="No chat provider configured — chat cannot answer"
         >
           <p>
-            Configure a chat model ({PROVIDER_NAMES_TEXT}) in your application
-            configuration and restart. API Explorer and
-            Flow Tracer still work without one.
+            Configure a chat model ({PROVIDER_NAMES_TEXT}) in the LLM
+            settings (gear icon) or the AI service configuration. API
+            Explorer and Flow Tracer still work without one.
           </p>
         </Notice>,
       )
@@ -116,12 +155,13 @@ function ChatHealthBanner({ reindex }) {
           <p>
             Endpoints are embedded into the knowledge index before the AI can answer
             from them, and no embedding provider is configured, so chat answers will
-            have no API knowledge. Configure an embedding provider and restart.
+            have no API knowledge. Configure one in the LLM settings (gear
+            icon) or the AI service configuration.
             {(llm.provider === 'groq' || embedding.provider === 'groq') &&
               ` Note: ${providerLabel('groq')} has no embeddings — pair ` +
                 `${providerLabel('groq')} chat with ${providerLabel('ollama')}, ` +
                 `${providerLabel('gemini')} or ${providerLabel('openai')} ` +
-                `embeddings via ${CONFIG_PROPERTIES.embeddingProvider}.`}
+                'embeddings in the LLM settings.'}
           </p>
         </Notice>,
       )
@@ -132,8 +172,9 @@ function ChatHealthBanner({ reindex }) {
       notices.push(
         <Notice key="indexing" tone="info" icon={Loader2} title="Indexing your endpoints…">
           <p>
-            Ingestion is running now. Answers may be incomplete until it finishes —
-            watch the Knowledge index status above.
+            Ingestion is running now. You can already ask — answers come from
+            the previous index and may be incomplete until it finishes. Watch
+            the Knowledge index status above.
           </p>
         </Notice>,
       )
@@ -150,8 +191,10 @@ function ChatHealthBanner({ reindex }) {
             {index.lastError
               ? `Indexing failed with: ${index.lastError} `
               : 'The last indexing run failed. '}
-            Until indexing succeeds, AI answers may be missing or wrong. Fix the cause
-            (check the application logs, embedding provider and vector store), then
+            Until indexing succeeds, AI answers come from the previous index
+            if there is one (and are blocked with an explanation if there is
+            not). Fix the cause
+            (check the AI service, its embedding provider and logs), then
             reindex.
             {lastIndexed && ` Last successful index: ${lastIndexed}.`}
           </p>
@@ -168,12 +211,12 @@ function ChatHealthBanner({ reindex }) {
         >
           <p>
             Ingestion has not indexed any endpoints, so the AI has no knowledge of
-            your API and answers may be missing or wrong.
+            your API and chat is blocked until indexing succeeds.
             {embedding.configured === false || missingApiKey(embedding)
               ? ' Fix the embedding provider above first, then reindex.'
               : ' Run a reindex to embed the scanned endpoints.'}
             {!vectorStore.configured &&
-              ' A vector store also needs to be configured before indexing can store anything.'}
+              ' The AI service index also needs to be available before indexing can store anything.'}
           </p>
         </Notice>,
       )
@@ -187,12 +230,9 @@ function ChatHealthBanner({ reindex }) {
           actions={<ReindexButton reindex={reindex} />}
         >
           <p>
-            {vectorStore.configured
-              ? 'The index could not be reached, so the AI has no endpoint knowledge ' +
-                'to answer from. Check the application logs, then reindex.'
-              : 'No vector store is configured, so indexed endpoints have nowhere to ' +
-                'be stored and the AI has no API knowledge. Configure a vector store, ' +
-                'restart, then reindex.'}
+            {'The AI service index could not be reached, so the AI has no ' +
+              'endpoint knowledge to answer from. Check the AI service, ' +
+              'then reindex.'}
             {index.lastError && ` Last error: ${index.lastError}`}
           </p>
         </Notice>,
@@ -236,8 +276,14 @@ function chatDisabledReason(phase, status) {
     return 'Backend unreachable — chat is unavailable until your app is reachable again.'
   }
   if (phase !== 'ready' || !status) return null
+  if (status.aiService && !status.aiService.enabled) {
+    return 'AI features are turned off in this app — chat is unavailable.'
+  }
+  if (status.aiService && !status.aiService.reachable) {
+    return 'The APIScope AI service is not reachable — chat is unavailable until it is back.'
+  }
   if (missingApiKey(status.llm)) {
-    return `${providerLabel(status.llm.provider)} API key missing — chat is unavailable until the key is set and the app restarted.`
+    return `${providerLabel(status.llm.provider)} API key missing — chat is unavailable until a key is set in the LLM settings or the AI service.`
   }
   if (status.llm.configured === false) {
     return 'No chat provider configured — chat is unavailable until one is set up.'

@@ -12,10 +12,10 @@ final class GraphTestSupport {
 
     static ApiScopeProperties props(ApiScopeProperties.Graph graph) {
         return new ApiScopeProperties(
-                true, 5, null, "./apiscope-vector-store.json",
+                true,
                 new ApiScopeProperties.RateLimit(true, 20, List.of()),
                 new ApiScopeProperties.Cors(List.of()), null,
-                null, null, null, List.of(), null, null, null, graph);
+                null, null, List.of(), null, null, null, graph);
     }
 
     static ApiScopeProperties props() {

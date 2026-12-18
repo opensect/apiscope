@@ -62,10 +62,10 @@ export default function LlmSideSection({
     : 'Not configured'
   const sourceLabel =
     side?.source === 'runtime'
-      ? 'set from this UI (in memory only)'
-      : side?.source === 'host'
-        ? 'host-configured'
-        : 'from application properties'
+      ? 'set from this UI (in the AI service, memory only)'
+      : side?.source === 'environment'
+        ? 'from the AI service environment'
+        : 'not configured'
 
   const act = async (kind, action, successText) => {
     setBusy(kind)
@@ -163,14 +163,14 @@ export default function LlmSideSection({
             {options.map((option) => (
               <option key={option.provider} value={option.provider}>
                 {providerLabel(option.provider) ?? option.provider}
-                {option.clientAvailable ? '' : ' (library missing)'}
+                {option.clientAvailable ? '' : ' (not available)'}
               </option>
             ))}
           </select>
           {selected && !selected.clientAvailable && (
             <p className="mt-1 text-xs text-amber-300">
-              The {selected.dependency} library is not on the classpath — add
-              it and restart before this provider can be used.
+              This provider is not available in the AI service
+              {selected.dependency ? ` (${selected.dependency})` : ''}.
             </p>
           )}
         </div>
@@ -213,8 +213,8 @@ export default function LlmSideSection({
           />
           <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
             <KeyRound size={12} aria-hidden="true" />
-            Sent only to this app's backend, kept in memory only, never shown
-            again. Restarting the app clears it.
+            Sent through this app's backend to the AI service only — never
+            stored in Java and never shown again.
             {selected?.apiKeyEnvVar && (
               <> Or set {selected.apiKeyEnvVar} in the environment.</>
             )}
@@ -255,7 +255,7 @@ export default function LlmSideSection({
             ) : (
               <RotateCcw size={14} aria-hidden="true" />
             )}
-            Clear (back to properties)
+            Clear (back to AI service configuration)
           </SecondaryButton>
         )}
       </div>

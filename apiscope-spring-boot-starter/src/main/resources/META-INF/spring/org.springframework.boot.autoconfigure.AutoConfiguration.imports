@@ -1,6 +1,1 @@
-com.apiscope.autoconfigure.llm.LlmProviderInfoAutoConfiguration
-com.apiscope.autoconfigure.llm.OllamaLlmProviderConfig
-com.apiscope.autoconfigure.llm.OpenAiLlmProviderConfig
-com.apiscope.autoconfigure.llm.GroqLlmProviderConfig
-com.apiscope.autoconfigure.llm.GeminiLlmProviderConfig
 com.apiscope.autoconfigure.ApiScopeAutoConfiguration

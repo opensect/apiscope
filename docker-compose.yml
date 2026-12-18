@@ -1,0 +1,73 @@
+# Optional convenience only — APIScope does not require Docker.
+# The Java starter runs in your Spring Boot app; this file runs the
+# separate Python AI service (and, with profiles, Ollama / the sample).
+#
+#   docker compose up -d ai-service
+#   docker compose --profile ollama up -d        # + local Ollama
+#   mvn clean package -DskipTests                # build the sample jar
+#   docker compose --profile sample up -d        # + sample app on :8080
+#
+# Provider example (Ollama on the host or via the ollama profile):
+#   APISCOPE_LLM_PROVIDER=ollama docker compose --profile ollama up -d
+# Cloud example: APISCOPE_LLM_PROVIDER=gemini GEMINI_API_KEY=... \
+#   docker compose up -d ai-service
+# Set APISCOPE_AI_TOKEN here and apiscope.ai-service.token in the Java
+# app to the same value if anything else can reach port 8765.
+
+services:
+  ai-service:
+    build:
+      context: ./apiscope-ai-service
+    image: apiscope-ai-service:local
+    environment:
+      APISCOPE_AI_HOST: "0.0.0.0"
+      APISCOPE_AI_PORT: "8765"
+      APISCOPE_AI_TOKEN: "${APISCOPE_AI_TOKEN:-}"
+      APISCOPE_LLM_PROVIDER: "${APISCOPE_LLM_PROVIDER:-}"
+      APISCOPE_LLM_EMBEDDING_PROVIDER: "${APISCOPE_LLM_EMBEDDING_PROVIDER:-}"
+      APISCOPE_LLM_CHAT_MODEL: "${APISCOPE_LLM_CHAT_MODEL:-}"
+      APISCOPE_LLM_EMBEDDING_MODEL: "${APISCOPE_LLM_EMBEDDING_MODEL:-}"
+      APISCOPE_LLM_API_KEY: "${APISCOPE_LLM_API_KEY:-}"
+      APISCOPE_LLM_EMBEDDING_API_KEY: "${APISCOPE_LLM_EMBEDDING_API_KEY:-}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://ollama:11434}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+    ports:
+      # Loopback only on the host: the Java app is the only caller.
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ai-service-data:/data
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+    # Pull models once after first start:
+    #   docker compose exec ollama ollama pull llama3.2
+    #   docker compose exec ollama ollama pull nomic-embed-text
+
+  sample-app:
+    image: eclipse-temurin:21-jre
+    profiles: ["sample"]
+    depends_on:
+      - ai-service
+    command: >
+      java -jar /sample/apiscope-sample-app.jar
+      --apiscope.ai-service.base-url=http://ai-service:8765
+      --apiscope.ai-service.token=${APISCOPE_AI_TOKEN:-}
+    volumes:
+      # Build first: mvn clean package -DskipTests
+      - ./apiscope-sample-app/target/apiscope-sample-app-1.0.4.jar:/sample/apiscope-sample-app.jar:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+volumes:
+  ai-service-data:
+  ollama-data:

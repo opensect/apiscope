@@ -1,7 +1,7 @@
 package com.apiscope.core.peers;
 
 import com.apiscope.core.config.ApiScopeProperties;
-import com.apiscope.core.ingestor.ApiDocumentIngestor;
+import com.apiscope.core.aiservice.DocumentSyncService;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import com.apiscope.core.scanner.ApiScanCompletedEvent;
 import com.apiscope.core.scanner.EndpointRepository;
@@ -22,22 +22,23 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * Multi-service aggregated index: wraps the local scanner and merges in
- * endpoints fetched from operator-configured peer APIScope services, so
- * Explorer, chat retrieval, mock data and status see every service.
+ * Multi-service aggregated endpoint set: wraps the local scanner and
+ * merges in endpoints fetched from operator-configured peer APIScope
+ * services, so Explorer, chat, mock data and status see every service.
  * Registered {@code @Primary} so existing {@link EndpointRepository}
  * consumers get the aggregated view without wiring changes.
  *
  * <p>With no effective peers this is a transparent pass-through to the
- * local scanner (same list reference, no executor, no ingest) — zero
+ * local scanner (same list reference, no executor, no sync) — zero
  * behaviour change. With peers, the first fetch runs asynchronously
  * after the local scan so a down or slow peer never blocks boot, then
  * refreshes periodically ({@code apiscope.index.peer-refresh-seconds},
- * 0 disables). Peer endpoints are embedded locally through the existing
- * ingestor; vectors are never imported. A peer that goes down keeps its
- * last-known endpoints ({@code stale}); a peer removed from the
- * configuration drops out on the next refresh and its documents are
- * deleted by the ingestor's stale-document cleanup.</p>
+ * 0 disables). The aggregated endpoint documents are pushed to the AI
+ * service through {@link DocumentSyncService} (which retries with
+ * backoff when it is down); no vectors are ever imported. A peer that
+ * goes down keeps its last-known endpoints ({@code stale}); a peer
+ * removed from the configuration drops out on the next refresh and
+ * the next document sync replaces the AI service's set without it.</p>
  */
 @Component
 @Primary
@@ -48,7 +49,7 @@ public class AggregatedEndpointRepository implements EndpointRepository {
 
     private final EndpointRepository localRepository;
     private final Supplier<ApiScopeProperties> properties;
-    private final ApiDocumentIngestor ingestor;
+    private final DocumentSyncService documentSync;
     private final PeerEndpointClient client;
     private final Environment environment;
     private final Clock clock;
@@ -56,7 +57,7 @@ public class AggregatedEndpointRepository implements EndpointRepository {
     private final Object refreshLock = new Object();
     private final PeerRefreshScheduler scheduler = new PeerRefreshScheduler();
 
-    private volatile boolean ingestDirty;
+    private volatile boolean syncDirty;
     private List<ApiEndpointMetadata> cachedAggregated;
     private List<ApiEndpointMetadata> cachedLocal;
     private long cachedPeerVersion = -1;
@@ -65,31 +66,31 @@ public class AggregatedEndpointRepository implements EndpointRepository {
     public AggregatedEndpointRepository(
             @Qualifier("apiMetadataScanner") EndpointRepository localRepository,
             ApiScopeProperties properties,
-            ApiDocumentIngestor ingestor,
+            DocumentSyncService documentSync,
             Environment environment) {
-        this(localRepository, () -> properties, ingestor,
+        this(localRepository, () -> properties, documentSync,
                 new PeerEndpointClient(new HttpPeerTransport()),
                 environment, Clock.systemUTC());
     }
 
     AggregatedEndpointRepository(EndpointRepository localRepository,
                                  Supplier<ApiScopeProperties> properties,
-                                 ApiDocumentIngestor ingestor,
+                                 DocumentSyncService documentSync,
                                  PeerEndpointClient client,
                                  Environment environment,
                                  Clock clock) {
         this.localRepository = localRepository;
         this.properties = properties;
-        this.ingestor = ingestor;
+        this.documentSync = documentSync;
         this.client = client;
         this.environment = environment;
         this.clock = clock == null ? Clock.systemUTC() : clock;
         List<PeerConfig> configs = configuredPeers();
         tracker.reconcile(configs);
-        // The ingestor skips its local-only startup ingest when peers are
-        // configured, so the first refresh must ingest the aggregated set
+        // Document sync skips its local-only startup push when peers are
+        // configured, so the first refresh must sync the aggregated set
         // even when every peer is down.
-        this.ingestDirty = !properties.get().effectivePeers().isEmpty();
+        this.syncDirty = !properties.get().effectivePeers().isEmpty();
     }
 
     @Override
@@ -145,11 +146,10 @@ public class AggregatedEndpointRepository implements EndpointRepository {
     }
 
     /**
-     * Fetches every peer now, updates last-known state, and re-ingests the
-     * aggregated set (non-forced) when it changed or a previous ingest
-     * failed. Never throws: peer or embedding failures are logged in
-     * plain English and local endpoints keep serving. Safe to call from
-     * an admin reindex before a forced reindex.
+     * Fetches every peer now, updates last-known state, and re-syncs the
+     * aggregated documents to the AI service when the set changed.
+     * Never throws: peer failures are logged in plain English and local
+     * endpoints keep serving. Safe to call from an admin reindex.
      */
     public void refreshPeers() {
         synchronized (refreshLock) {
@@ -159,7 +159,7 @@ public class AggregatedEndpointRepository implements EndpointRepository {
 
     /**
      * Fetches every peer now and returns the aggregated endpoints without
-     * ingesting, for callers that run their own (forced) reindex next.
+     * syncing, for callers that run their own reindex next.
      * Never throws for peer failures.
      */
     public List<ApiEndpointMetadata> refreshPeerEndpoints() {
@@ -168,15 +168,15 @@ public class AggregatedEndpointRepository implements EndpointRepository {
         }
     }
 
-    private List<ApiEndpointMetadata> refresh(boolean ingest) {
+    private List<ApiEndpointMetadata> refresh(boolean sync) {
         ApiScopeProperties props = properties.get();
         List<PeerConfig> configs = PeerConfigParser.parse(props.effectivePeers());
-        if (configs.isEmpty() && tracker.isEmpty() && !ingestDirty) {
+        if (configs.isEmpty() && tracker.isEmpty() && !syncDirty) {
             return getScannedEndpoints();
         }
         List<ApiEndpointMetadata> before = getScannedEndpoints();
         boolean configChanged = tracker.reconcile(configs);
-        if (configChanged) ingestDirty = true;
+        if (configChanged) syncDirty = true;
         Duration timeout = Duration.ofSeconds(props.index().peerTimeoutSeconds());
         int maxBytes = props.index().peerMaxResponseKb() * 1024;
         for (PeerConfig peer : configs) {
@@ -199,30 +199,23 @@ public class AggregatedEndpointRepository implements EndpointRepository {
             }
         }
         List<ApiEndpointMetadata> aggregated = getScannedEndpoints();
-        if (ingest && (ingestDirty || !aggregated.equals(before))) {
-            ingestAggregated(aggregated);
+        if (sync && (syncDirty || !aggregated.equals(before))) {
+            syncAggregated(aggregated);
         } else if (!aggregated.equals(before)) {
-            ingestDirty = true;
+            syncDirty = true;
         }
         return aggregated;
     }
 
-    private void ingestAggregated(List<ApiEndpointMetadata> aggregated) {
-        if (ingestor == null) {
-            ingestDirty = false;
+    private void syncAggregated(List<ApiEndpointMetadata> aggregated) {
+        if (documentSync == null) {
+            syncDirty = false;
             return;
         }
-        try {
-            ingestor.refreshIngest(aggregated);
-            ingestDirty = false;
-        } catch (RuntimeException ex) {
-            // Keep the dirty flag: the next refresh retries the ingest
-            // even when the endpoint set itself has not changed again.
-            ingestDirty = true;
-            log.warn("[APIScope] Aggregated index update failed ({}). "
-                    + "It will be retried on the next peer refresh.",
-                    ex.getClass().getSimpleName());
-        }
+        // Async and self-retrying: a down AI service never blocks peer
+        // refresh, and the pending set is pushed when it recovers.
+        documentSync.syncAsync(aggregated);
+        syncDirty = false;
     }
 
     private void refreshPeersQuietly() {

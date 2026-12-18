@@ -3,7 +3,7 @@
 
 [![CI](https://github.com/opensect/apiscope/actions/workflows/ci.yml/badge.svg)](https://github.com/opensect/apiscope/actions/workflows/ci.yml)
 
-**APIScope** is a Spring Boot starter that turns static API documentation (like Swagger) into an interactive AI agent. Add one dependency to your Spring Boot app and it scans your REST endpoints, indexes them for AI search (RAG), and serves a built-in web UI at `/apiscope/` — no annotations or extra config required. Provider, API-key and peer misconfiguration degrades gracefully (your app still starts and the UI explains what to fix); invalid property *values* (for example `apiscope.top-k=0`) fail startup validation with a clear message, like any Spring Boot configuration error.
+**APIScope** turns static API documentation (like Swagger) into an interactive AI agent. It has two parts: a **Spring Boot starter** (Java) that scans your REST endpoints and serves a built-in web UI at `/apiscope/`, and a separate **Python AI service** (`apiscope-ai-service/`) that does everything AI — LLM chat (RAG over your endpoints), embeddings and the vector index, model catalogues, runtime LLM settings, usage counters, and mock-data generation. The Java app contains **no AI code, no provider SDKs and no API keys** (Spring AI is not used at all); it syncs endpoint documents to the AI service over a small internal HTTP API and proxies the UI's AI calls to it. If the AI service is down, misconfigured or disabled, your app still starts and the UI explains what to fix in plain English — Explorer, API Testing, Flow Tracer and graphs keep working; invalid Java property *values* fail startup validation with a clear message, like any Spring Boot configuration error.
 
 **What you get:**
 
@@ -12,16 +12,17 @@
 - **API Testing** — send real requests to your own app from the UI, with **LLM-generated mock data** filling the fields from what the API takes as input.
 - **Flow Tracer** — watch the live method-call + SQL chain as an endpoint executes, and **distributed tracing** across microservices with OpenTelemetry-compatible trace context (service-to-service latency, failures, trace IDs).
 - **Interactive Graph** — click through live service topology (animated traffic flow, error/latency heat), a function-call graph that lights up as a request executes, endpoint traffic charts, the Spring bean dependency graph, and the database schema linked to endpoints. Every node fetches live data from the backend.
-- **Your choice of LLM** — Ollama (local, free), OpenAI, Groq or Google Gemini, one small provider file each; or keep your own Spring AI beans.
+- **Your choice of LLM** — Ollama (local, free), OpenAI, Groq or Google Gemini, one small provider file each in the Python AI service (Gemini included: chat, streaming, embeddings and model listing over Google's REST endpoints, no Google SDK needed). Provider keys live only in the AI service, never in your Java app.
 - **Failures are visible** — in-chat banners and per-view error states show backend/index/provider health in plain English where it matters. No silent failures.
-- **Configure the LLM from the UI** — the LLM Settings dialog (gear icon) sets the chat and embedding provider, model and API key at runtime, fetches the models your key can use so you can pick one, and shows LLM usage (requests and provider-reported tokens). Keys are held in memory only and never returned.
+- **Configure the LLM from the UI** — the LLM Settings dialog (gear icon) sets the chat and embedding provider, model and API key at runtime in the AI service, fetches the models your key can use so you can pick one, and shows LLM usage (requests and provider-reported tokens). Keys are held in the AI service's memory only and never returned.
 - **Works for monoliths and microservices** — all common controller styles, parameter types and DTO shapes; hundreds of endpoints are fine.
-- **Multi-service index** — optionally aggregate peer services' endpoints into one chat/Explorer (embedded locally, service-labelled, stale-safe when a peer is down).
+- **Multi-service index** — optionally aggregate peer services' endpoints into one chat/Explorer (embedded in the AI service, service-labelled, stale-safe when a peer is down).
 - **Protected by default** — reindex, mock generation and execute endpoints require loopback, an admin token, or a logged-in user; read-only views keep working (see [Security](#security) for exactly which reads are open).
 
 ---
 
 ## Table of Contents
+- [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Project Structure](#project-structure)
 - [Setup & Running](#setup--running)
@@ -40,9 +41,53 @@
 - [How Chat Retrieval Works](#how-chat-retrieval-works)
 - [Security](#security)
 - [Contributing](#contributing)
+- [Known Limits](#known-limits)
 - [Known Issues & Fixes](#known-issues--fixes)
 - [What Is It?](#what-is-it)
 - [Use Case: Streamlining Microservice Integration](#use-case-streamlining-microservice-integration)
+
+---
+
+## Architecture
+
+```
+Browser ──► Spring Boot app + APIScope starter (Java 21)
+              │  scans endpoints, serves UI at /apiscope/,
+              │  Explorer / API Testing / Flow / graphs / tracing
+              │  syncs endpoint documents, proxies AI calls
+              ▼  http://127.0.0.1:8765/internal/v1  (optional shared token)
+            APIScope AI service (Python 3.11+, FastAPI)
+              │  chat (RAG) · embeddings · vector index (JSON file)
+              │  model catalogues · LLM settings · usage · mock data
+              ▼
+            LLM provider: Ollama / OpenAI / Groq / Gemini
+```
+
+**Why the split?** AI dependencies (provider SDKs, vector stores) are heavy and fast-moving; your Java app should not carry them. The starter stays small and key-free, the AI service can be restarted, upgraded or pointed at a different provider without touching the host app, and a down AI service degrades only the AI features — never the host. Document sync retries in the background, and if the AI service restarts with an empty index the Java app re-syncs its documents automatically (no Java restart). One AI service serves one document set: give each aggregating app its own AI service.
+
+What runs where:
+
+| Piece | Runs | Owns |
+|-------|------|------|
+| `apiscope-spring-boot-starter` (+ core/flow shaded in) | Inside your Spring Boot app | Endpoint scanning, UI, Explorer, API Testing execute, Flow Tracer, tracing, graphs, security/rate limiting, document sync + AI proxying |
+| `apiscope-ai-service` | Separate Python process (or Docker) | LLM providers and keys, embeddings, vector index file, hybrid retrieval, chat, mock data, model lists, runtime settings, usage |
+| Ollama (optional) | Separate local process | Local chat/embedding models when you pick the `ollama` provider |
+
+The internal API (Java → AI service; full detail in
+[`apiscope-ai-service/README.md`](apiscope-ai-service/README.md)). Every
+error is plain-English `{error, kind}`:
+
+| Route | Notes |
+|-------|-------|
+| `GET /health` | Unauthenticated, `{"status":"ok"}` only |
+| `GET /internal/v1/index` | `{state, documentCount (indexed/searchable), retainedDocumentCount, error, lastIndexedAt, chat:{provider,model,configured,keyConfigured,source}, embedding:{...}}`; state `empty\|indexing\|ready\|failed`, source `runtime\|environment\|none` |
+| `POST /internal/v1/documents/sync` | Full-set sync `{documents, fingerprint, force}` → `202`; embeds new/changed (all when `force`), reuses unchanged vectors, deletes missing, persists |
+| `POST /internal/v1/index/reindex` | Re-embed retained documents in the background → `202` |
+| `POST /internal/v1/chat` / `/chat/stream` | `{question, history}` → `{answer, sources}` / SSE `sources` → `token` → `done` (`error` event on failure, then `done`) |
+| `POST /internal/v1/mock-data` | LLM-only mock inputs, no fallback |
+| `GET\|POST /internal/v1/models` | Model catalogue (POST carries an entered key, never stored) |
+| `GET /internal/v1/config`, `POST .../config/chat\|embedding[/clear]` | Runtime LLM settings; embedding changes reindex in the service |
+| `GET /internal/v1/usage`, `POST .../usage/reset` | Usage counters |
 
 ---
 
@@ -52,8 +97,9 @@
 |------|---------|-------|
 | Java | 21+ (to build this repo and for host apps — the starter is Java 21 bytecode and uses virtual threads) | [Download](https://adoptium.net/) |
 | Maven | 3.9+ (no Maven wrapper is bundled; install Maven yourself) | [Download](https://maven.apache.org/download.cgi) |
+| Python | 3.11+ | For the AI service (`apiscope-ai-service/`) |
 | Node.js | 20+ (CI uses 24) | Only needed for UI development |
-| Ollama | Latest | Only needed for the local LLM — [Download](https://ollama.com/download) |
+| Ollama | Latest | Only for the local LLM provider — [Download](https://ollama.com/download) |
 
 
 
@@ -63,11 +109,13 @@
 
 ```
 APIScope/
-├── apiscope-core/                 # Core RAG scanning, chat logic & status endpoint
+├── apiscope-core/                 # Scanning, status, security, AI-service client
 ├── apiscope-flow/                 # Flow Tracer (execution tracing)
-├── apiscope-spring-boot-starter/  # Auto-configuration, LLM providers & bundled UI
+├── apiscope-spring-boot-starter/  # Auto-configuration & bundled UI (what you depend on)
+├── apiscope-ai-service/           # Python AI service: LLM, embeddings, index, chat
 ├── apiscope-sample-app/           # Runnable demo application
-└── apiscope-ui/                   # React frontend source (Vite)
+├── apiscope-ui/                   # React frontend source (Vite)
+└── docker-compose.yml             # Optional: AI service (+ Ollama/sample profiles)
 ```
 
 ---
@@ -91,28 +139,44 @@ This builds all modules in order: `core` → `flow` → `spring-boot-starter` �
 
 ---
 
-### 3. Run with Ollama (Local, Free)
+### 3. Start the AI service (with Ollama, local and free)
 
-> Runs entirely on your machine — no API key, no cost, no SSL issues.
+> Runs entirely on your machine — no API key, no cost. For a cloud
+> provider instead, skip Ollama and set e.g.
+> `APISCOPE_LLM_PROVIDER=gemini GEMINI_API_KEY=...` for the AI service
+> (see [LLM Providers](#llm-providers)).
 
-**Step 1:** Install Ollama from [https://ollama.com/download](https://ollama.com/download)
+**Step 1:** Install Ollama from [https://ollama.com/download](https://ollama.com/download), pull the models (one-time; never pulled automatically), and start it:
 
-**Step 2:** Pull the required models (one-time setup):
 ```bash
 ollama pull llama3.2
 ollama pull nomic-embed-text
-```
-
-**Step 3:** Start Ollama:
-```bash
 ollama serve
 ```
 
-**Step 4:** Run the sample app:
+**Step 2:** Install and start the Python AI service (binds `127.0.0.1:8765` by default):
+
+```bash
+cd apiscope-ai-service
+python3 -m venv .venv
+.venv/bin/pip install .
+APISCOPE_LLM_PROVIDER=ollama .venv/bin/python -m apiscope_ai
+# equivalent entry point: .venv/bin/apiscope-ai-service
+# or with uvicorn: .venv/bin/uvicorn apiscope_ai.main:app --host 127.0.0.1 --port 8765
+```
+
+Check it: `curl http://127.0.0.1:8765/health` → `{"status":"ok"}`.
+
+**Step 3:** Run the sample app (or your own app with the starter):
+
 ```bash
 cd apiscope-sample-app
 mvn spring-boot:run
 ```
+
+Then open <http://localhost:8080/apiscope/>. The app scans its endpoints, syncs them to the AI service, and AI Chat answers once the index is `ready` (watch `GET /apiscope/api/status`). Start order does not matter: if the AI service comes up later, documents sync automatically.
+
+**Optional Docker:** `docker compose up -d ai-service` runs just the AI service (loopback-published, data in a named volume); `--profile ollama` adds Ollama, and `--profile sample` adds the sample app (build its jar first with `mvn clean package -DskipTests`). Compose is a convenience, never required. See `docker-compose.yml` for the provider/token environment variables.
 
 ---
 
@@ -130,23 +194,30 @@ Spring Boot 3.x app on **Java 21+**:
 </dependency>
 ```
 
-Pick an LLM provider (see [LLM Providers](#llm-providers)) — for example,
-local and free with Ollama:
+That is the only dependency your app needs — no provider SDK, no Spring
+AI, no API keys in Java. AI features additionally need the Python AI
+service running (Step 3 above, or the Docker image): by default the
+starter talks to `http://127.0.0.1:8765`, so on the same machine there
+is nothing to configure. Elsewhere, point it at the service and set a
+shared token on both sides:
 
 ```properties
-apiscope.llm.provider=ollama
+apiscope.ai-service.base-url=http://ai-service-host:8765
+apiscope.ai-service.token=<same value as APISCOPE_AI_TOKEN in the AI service>
+# apiscope.ai-service.enabled=false   # turn AI features off entirely
 ```
 
-plus the provider's client library (`spring-ai-starter-model-ollama` for
-Ollama, `spring-ai-openai` for OpenAI/Groq/Gemini — they are optional
-dependencies of the starter so you only carry the SDK you use). Start your
-app and open `http://localhost:8080/apiscope/` (`/` and `/apiscope`
-redirect there, context-path aware). Your
-endpoints are scanned and indexed automatically; provider/key/peer
-misconfiguration (missing API key, embedding model down, peer unreachable)
-never stops your app starting — the UI and status endpoint explain what to
-fix. Invalid property values are different: they fail startup validation
-with a clear message, so a typo'd limit cannot silently do the wrong thing.
+Start your app and open `http://localhost:8080/apiscope/` (`/` and
+`/apiscope` redirect there, context-path aware). Your endpoints are
+scanned and synced to the AI service automatically; AI-service/provider/
+key/peer misconfiguration (service down, missing API key, embedding
+model down, peer unreachable) never stops your app starting — the UI and
+status endpoint explain what to fix, and everything non-AI keeps
+working. Invalid property values are different: they fail startup
+validation with a clear message, so a typo'd limit cannot silently do
+the wrong thing. Host-provided Spring AI `ChatModel`/`EmbeddingModel`/
+`VectorStore` beans are **not** used any more — the AI service owns
+models and the vector index (see [Known Limits](#known-limits)).
 
 Optional switches: `apiscope.flow.enabled=true` for the Flow Tracer,
 `apiscope.tracing.enabled=true` for distributed tracing,
@@ -160,23 +231,19 @@ See the [Configuration Reference](#configuration-reference).
 
 ## Running the Sample App
 
-Once started, the backend runs on **http://localhost:8080**.
-
-You can also pass the profile at runtime:
-
-```bash
-mvn spring-boot:run -Dspring-boot.run.profiles=ollama
-```
+Once started, the backend runs on **http://localhost:8080**. Start the
+AI service first (or later — sync recovers on its own) for AI Chat and
+mock data; without it the sample still boots and Explorer / API Testing
+/ Flow / graphs work.
 
 The sample app's **code** is independent of APIScope: no APIScope
-annotations, imports or API calls anywhere in the sample source. The build
-and configuration carry deliberate demo wiring — the starter dependency and
-the Ollama client library in `apiscope-sample-app/pom.xml`, the APIScope
-parent POM, `apiscope.*` settings in `application.properties`, and an
-`ollama` profile. Delete the starter dependency and those settings and it
-is still a fully working Spring Boot app. That is the point: it shows what
-a real host application looks like, with APIScope observing it from the
-outside.
+annotations, imports or API calls anywhere in the sample source. The only
+coupling is the starter dependency in `apiscope-sample-app/pom.xml` (plus
+the APIScope parent POM and `apiscope.*` settings in
+`application.properties`). Delete the starter dependency and those
+settings and it is still a fully working Spring Boot app. That is the
+point: it shows what a real host application looks like, with APIScope
+observing it from the outside.
 
 Beyond the original demo controllers, the sample app implements the
 techniques a real project uses, all inside the same app (no extra module):
@@ -228,21 +295,22 @@ Run the same app twice — `payment-service` calling `billing-service` — to
 see multi-service aggregation and a merged cross-service trace:
 
 ```bash
-# Terminal 1: downstream billing instance
+# Terminal 1: downstream billing instance (peer only — its own AI
+# features are off; the aggregating instance indexes its endpoints)
 cd apiscope-sample-app
 mvn spring-boot:run -Dspring-boot.run.arguments="\
   --server.port=8081 --spring.application.name=billing-service \
   --apiscope.tracing.enabled=true --apiscope.peer-token=demo-peer-token \
-  --apiscope.vector-store-path=/tmp/billing-vector-store.json"
+  --apiscope.ai-service.enabled=false"
 
 # Terminal 2: payment instance, downstream + peer pointing at billing
+# (AI service running on 127.0.0.1:8765 as in Setup)
 mvn spring-boot:run -Dspring-boot.run.arguments="\
   --server.port=8080 --spring.application.name=payment-service \
   --sample.downstream.base-url=http://localhost:8081 \
   --apiscope.tracing.enabled=true \
   --apiscope.peers=billing-service=http://localhost:8081 \
-  --apiscope.peer-token=demo-peer-token \
-  --apiscope.vector-store-path=/tmp/payment-vector-store.json"
+  --apiscope.peer-token=demo-peer-token"
 ```
 
 Then open `http://localhost:8080/apiscope`: the Explorer/chat index contains
@@ -266,7 +334,7 @@ forced off. CSRF is disabled because the demo is a stateless Basic-auth
 API with no session cookie; re-enable it if you add cookie login:
 
 ```bash
-mvn spring-boot:run -Dspring-boot.run.arguments="--spring.profiles.active=ollama,security-demo"
+mvn spring-boot:run -Dspring-boot.run.arguments="--spring.profiles.active=security-demo"
 curl -u user:user123 http://localhost:8080/api/v1/billing/invoices          # 200
 curl -u user:user123 -X POST http://localhost:8080/api/v1/billing/invoices/1/refunds \
   -H 'Content-Type: application/json' -d '{"amount":10.00,"reason":"demo"}'  # 403
@@ -325,19 +393,19 @@ the UI lives at `/ctx/apiscope/` and its API calls stay under `/ctx`.
 | Method | URL | Description |
 |--------|-----|-------------|
 | `GET` | `/apiscope/api/endpoints` | Returns JSON list of scanned REST endpoints — local plus aggregated peers when configured (includes `serviceName`, `pathParams`, `queryParams`, `requestBodyType`, `requestBodyFields`, `responseType`, `responseFields`). When a peer token is configured, remote callers without the peer/admin token or a login get `403` (see [Security](#security)) |
-| `GET` | `/apiscope/api/status` | Backend/index/LLM-provider health — index state (`ready`/`indexing`/`failed`/`empty`/`unavailable`), last error, chat & embedding provider/model/key-configured flags, per-peer aggregation state (labels/counts only, never URLs/token), and protection state |
-| `POST` | `/apiscope/api/chat` | RAG chat — body: `{"question": "...", "history": [{"role": "user", "content": "..."}]}` (history optional), response: `{"answer": "...", "sources": [{"method": "GET", "path": "/api/users", "serviceName": "user-service"}]}`. An LLM failure answers `502 {error, kind: "llm-error"}` |
-| `POST` | `/apiscope/api/chat/stream` | Streaming RAG chat (SSE: `sources` JSON array first, then `token`, `done`, and `error` events whose data is JSON `{error, kind}`) |
-| `POST` | `/apiscope/api/admin/reindex` | Refresh peers + force a full re-embedding of all endpoints (rate-limited; protected — loopback, valid `X-ApiScope-Admin-Token`, or logged-in user; see [Security](#security)) |
+| `GET` | `/apiscope/api/status` | Backend/index/LLM-provider health — index state (`ready`/`indexing`/`failed`/`empty`/`unavailable`), indexed document count, last error, chat & embedding provider/model/key-configured flags, `aiService: {enabled, reachable}`, per-peer aggregation state (labels/counts only, never URLs/token), and protection state. AI blocks come from the AI service; when it is down they report `unavailable`/not-configured with a plain-English `lastError` while `backend` stays `"ok"` |
+| `POST` | `/apiscope/api/chat` | RAG chat via the AI service — body: `{"question": "...", "history": [{"role": "user", "content": "..."}]}` (history optional), response: `{"answer": "...", "sources": [{"method": "GET", "path": "/api/users", "serviceName": "user-service"}]}`. Failures are plain-English `{error, kind}`: `503 ai-service-unavailable` (service down/disabled), `503 llm-not-configured`, `503 index-not-ready` (nothing indexed yet — a previous index keeps serving during/after a reindex), `502 llm-error` |
+| `POST` | `/apiscope/api/chat/stream` | Streaming RAG chat (SSE: `sources` JSON array first, then `token` events, then `done` with `[DONE]`; a failure arrives as an `error` event whose data is JSON `{error, kind}`, followed by `done`) |
+| `POST` | `/apiscope/api/admin/reindex` | Refresh peers + sync documents to the AI service with a forced full re-embedding in one indexing job (rate-limited; protected — loopback, valid `X-ApiScope-Admin-Token`, or logged-in user; see [Security](#security)). `200` means accepted — watch `/status` for `ready` |
 | `POST` | `/apiscope/api/testing/execute` | API Testing: run one real request against your own app (protected; see [Security](#security)) |
 | `POST` | `/apiscope/api/testing/mock-data` | API Testing: generate mock input values for an endpoint (protected; LLM only, no fallback; never sends anything; optional `serviceName` selects a peer endpoint) |
 | `GET` | `/apiscope/api/llm/models?provider=gemini` | List models your API key can use, with capability/token-limit details (see LLM Providers). Readable remotely and rate-limited, because each call spends a request against your key |
 | `POST` | `/apiscope/api/llm/models` | Same list, but with an API key entered in LLM Settings (body `{provider, apiKey}`; the key is used for that one call, never stored/logged/echoed; protected like reindex) |
-| `GET` | `/apiscope/api/llm/config` | Current effective chat/embedding provider, model, source (runtime/properties/host) and key-set flags for LLM Settings — never the keys |
-| `POST` | `/apiscope/api/llm/config/chat` | Set runtime chat provider/model/key from the UI (protected; in memory only; overrides properties until cleared or restart) |
+| `GET` | `/apiscope/api/llm/config` | Current effective chat/embedding provider, model, source (`runtime` = set from the UI, `environment` = AI service env vars, `none` = not configured) and key-set flags for LLM Settings — never the keys |
+| `POST` | `/apiscope/api/llm/config/chat` | Set runtime chat provider/model/key from the UI (protected; held in the AI service's memory only; overrides its environment until cleared or the AI service restarts) |
 | `POST` | `/apiscope/api/llm/config/embedding` | Set runtime embedding provider/model/key (protected; triggers a background reindex because the embedding identity changed) |
-| `POST` | `/apiscope/api/llm/config/chat/clear` | Drop the runtime chat override, back to properties/host beans (protected) |
-| `POST` | `/apiscope/api/llm/config/embedding/clear` | Drop the runtime embedding override and reindex with the property/host model (protected) |
+| `POST` | `/apiscope/api/llm/config/chat/clear` | Drop the runtime chat override, back to the AI service environment (protected) |
+| `POST` | `/apiscope/api/llm/config/embedding/clear` | Drop the runtime embedding override and reindex with the environment model (protected) |
 | `GET` | `/apiscope/api/llm/usage` | LLM usage counters per provider/model/capability: requests, successes, errors, provider-reported tokens (unavailable when unreported), last used, since timestamp. Counters only — no prompts, responses or keys |
 | `POST` | `/apiscope/api/llm/usage/reset` | Reset the usage counters (protected) |
 | `GET` | `/apiscope/api/endpoint-metrics` | Per-endpoint request counts, success rate, response times (when Actuator metrics exist) |
@@ -372,7 +440,7 @@ cap apply. A target 4xx/5xx still returns HTTP 200 with the target's code in
 
 **Generate mock data** (`POST /apiscope/api/testing/mock-data`, body
 `{"httpMethod":"GET","path":"/api/users/{id}"}`) fills the form for you: the
-configured LLM (Ollama/OpenAI/Groq/Gemini or your host model) reads the
+configured LLM in the AI service (Ollama/OpenAI/Groq/Gemini) reads the
 endpoint's params and request-body fields and invents realistic,
 context-aware fake values (consistent names/emails, amounts, dates and IDs;
 nested bodies generated in full). The reply is strictly validated (only
@@ -383,7 +451,8 @@ placeholders like `test-password-123`). Success answers
 The LLM is the **only** generator — there is no fallback. Failures fill
 nothing and answer `{error, kind}` in plain English: `503`
 `llm-not-configured` when no LLM is configured or its API key is missing
-(the message names what is missing and how to configure it), `502`
+(the message names what is missing and how to configure it), `503`
+`ai-service-unavailable` when the AI service itself is down/disabled, `502`
 `llm-error` when the LLM call fails, and `502` `llm-invalid` when the
 reply is not complete, valid mock data. Unknown endpoints stay `404` and
 rate limiting stays `429`. Generating mock data never sends the request;
@@ -416,10 +485,25 @@ Inputs & Outputs panel shows both sides, and chat context includes them.
 
 Recent work (see git history for details):
 
+- **Python AI service split** — all AI (LLM chat/RAG, embeddings, vector
+  index, retrieval, model catalogues, runtime LLM settings, usage,
+  mock data) moved out of the Java app into `apiscope-ai-service/`
+  (Python 3.11+, FastAPI + httpx, one provider file each incl. a
+  dedicated Gemini module). Java keeps scanning/UI/Explorer/Testing/
+  Flow/graphs and a thin AI-service client: **Spring AI and every
+  provider SDK are gone from the Java dependency tree**, provider keys
+  live only in the AI service, and `apiscope.llm.*` properties plus
+  host `ChatModel`/`EmbeddingModel`/`VectorStore` support are removed
+  (configure the AI service by environment, or from LLM Settings).
+  The UI contract is unchanged. A down AI service degrades only AI
+  features, with plain-English banners; recovery (including an AI
+  service restarted with an empty index) needs no Java restart.
+  Optional `docker-compose.yml` + AI-service `Dockerfile` added.
+
 - **Hardening pass** — Java 21+ host requirement stated honestly,
   context-path-aware UI redirects, peer-token protection on the endpoints
   payload, loopback-only trace/graph reads, chat LLM failures as
-  `502 {error, kind}`, `apiscope.llm.timeout-seconds`, automatic re-ingest
+  `502 {error, kind}`, automatic re-ingest
   when the embedding provider/model changes, and a sample app whose H2
   console is off by default and whose demo clients propagate downstream
   status/Location honestly.
@@ -429,7 +513,7 @@ Recent work (see git history for details):
   dependency graph and database schema view; see
   [Interactive Graph](#interactive-graph).
 - **Multi-service aggregated index** — `apiscope.peers` aggregates peer
-  services' endpoints into one chat/Explorer, embedded locally with
+  services' endpoints into one chat/Explorer, embedded in the AI service with
   service-labelled sources; see
   [Multi-Service Aggregation](#multi-service-aggregation).
 - **Response schema extraction** — `responseFields` mirror request-body
@@ -440,8 +524,9 @@ Recent work (see git history for details):
   commands, module map and code rules.
 
 - **Multi-provider LLM** — Ollama, OpenAI, Groq and Google Gemini, one small
-  provider file each, selected with `apiscope.llm.provider`; separate
-  embedding provider (Groq chat pairs with Ollama embeddings by default).
+  provider file each in the AI service, selected with
+  `APISCOPE_LLM_PROVIDER`; separate embedding provider (Groq chat pairs
+  with Ollama embeddings by default).
   **View available models** asks the provider which models your key can use.
 - **API Testing** — send real requests from the UI with LLM-generated mock
   data (LLM only, no fallback), through the same guarded execution path as
@@ -471,86 +556,80 @@ Recent work (see git history for details):
 
 ## LLM Providers
 
-APIScope can build its own chat and embedding models for a selected provider,
-or (default) use whatever `ChatClient.Builder` / `EmbeddingModel` beans your
-app already provides.
+Providers are configured **in the AI service**, by environment variable
+(or at runtime from LLM Settings below). The Java app holds no provider
+configuration and no keys. Set `APISCOPE_LLM_PROVIDER` for the AI
+service process:
 
-Set `apiscope.llm.provider` to select a provider explicitly:
-
-| Provider | `apiscope.llm.provider` | API key env var | Default chat model | Default embedding model | Notes |
+| Provider | `APISCOPE_LLM_PROVIDER` | API key env var | Default chat model | Default embedding model | Notes |
 |----------|------------------------|-----------------|--------------------|------------------------|-------|
-| Ollama (local) | `ollama` | — (no key) | `llama3.2` | `nomic-embed-text` | Free, offline; requires `ollama serve` + pulled models. Add `spring-ai-starter-model-ollama` to your app. |
-| OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | `text-embedding-3-small` | Add `spring-ai-openai` to your app. |
-| Groq | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` | — | **Groq has no embeddings API** — chat pairs with Ollama embeddings by default (see below). Add `spring-ai-openai` to your app. |
-| Google Gemini | `gemini` | `GEMINI_API_KEY` | `gemini-4-hydrogen` | `gemini-embedding-001` | AI Studio key via Google's OpenAI-compatible endpoint. Add `spring-ai-openai` to your app. |
-| Host-provided (default) | *(unset)* | — | your app's model | your app's model | Original behaviour: APIScope uses your Spring AI beans as-is. |
+| Ollama (local) | `ollama` | — (no key) | `llama3.2` | `nomic-embed-text` | Free, offline; requires `ollama serve` + pulled models (`OLLAMA_BASE_URL`, default `http://localhost:11434`) |
+| OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | `text-embedding-3-small` | `OPENAI_BASE_URL` default `https://api.openai.com/v1` |
+| Groq | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` | — | **Groq has no embeddings API** — chat pairs with Ollama embeddings by default (see below). `GROQ_BASE_URL` default `https://api.groq.com/openai/v1` |
+| Google Gemini | `gemini` | `GEMINI_API_KEY` | `gemini-4-hydrogen` | `gemini-embedding-001` | Dedicated module (`apiscope_ai/providers/gemini.py`): chat/streaming/embeddings over Google's OpenAI-compatible `v1beta/openai` base, model listing over native `v1beta/models`. Native REST via httpx — the `google-genai` SDK is deliberately not used: REST covers chat, streaming, embeddings, usage and catalogues, and stays lighter. `GEMINI_BASE_URL` overrides the base |
 
-> **Why the extra dependency?** The provider client libraries
-> (`spring-ai-openai`, `spring-ai-starter-model-ollama`) are *optional* dependencies of the
-> starter, so Ollama-only or host-model users are not forced to carry cloud
-> SDKs. The trade-off is one extra dependency line when you select a cloud
-> provider. If the library is missing, APIScope logs a warning naming the
-> dependency and reports that side as not configured — your app still starts
-> and the API Explorer still works.
+Unset provider = AI not configured: the Java app and UI still work, and
+chat/settings say so in plain English. There is no host-bean fallback.
 
 ### Examples
 
 Groq chat + Ollama embeddings (default pairing, since Groq has no embeddings):
 
-```properties
-apiscope.llm.provider=groq
-# export GROQ_API_KEY=...   (or apiscope.llm.api-key=...)
-# embedding-provider defaults to ollama for groq; keep ollama serve running
+```bash
+export GROQ_API_KEY=...
+APISCOPE_LLM_PROVIDER=groq .venv/bin/python -m apiscope_ai
+# keep `ollama serve` running for embeddings
 ```
 
 Gemini for both chat and embeddings:
 
-```properties
-apiscope.llm.provider=gemini
-# export GEMINI_API_KEY=...
+```bash
+export GEMINI_API_KEY=...
+APISCOPE_LLM_PROVIDER=gemini .venv/bin/python -m apiscope_ai
 ```
 
-Mix and match — embedding provider is independent of chat provider:
+Mix and match — the embedding provider is independent of chat:
 
-```properties
-apiscope.llm.provider=groq
-apiscope.llm.embedding-provider=gemini
-# export GROQ_API_KEY=... and GEMINI_API_KEY=...
+```bash
+export GROQ_API_KEY=... GEMINI_API_KEY=...
+APISCOPE_LLM_PROVIDER=groq APISCOPE_LLM_EMBEDDING_PROVIDER=gemini \
+  .venv/bin/python -m apiscope_ai
 ```
 
 ### Behaviour notes
 
-- **Missing/invalid key or provider** never crashes your app: that side is
-  simply not configured, a warning names the env var to set, and
-  `GET /apiscope/api/status` shows `configured: false` with the selected
-  provider/model and `apiKeyRequired`/`apiKeyConfigured` flags. Keys are
-  never logged or returned by any endpoint.
-- When a provider is explicitly selected, APIScope does **not** silently
-  fall back to host models, and its models are not registered as
-  `ChatModel`/`EmbeddingModel` beans, so your own Spring AI wiring is never
-  hijacked or made ambiguous. A host-defined `LlmPort` or `VectorStore`
-  bean still wins.
+- **Missing/invalid key or provider** never crashes anything: that side
+  is simply not configured, and `GET /apiscope/api/status` shows
+  `configured: false` with the selected provider/model and
+  `apiKeyRequired`/`apiKeyConfigured` flags; the settings dialog shows
+  the plain-English problem. Keys are never logged, persisted or
+  returned by any endpoint.
 - Changing the embedding provider/model changes the vector space: the
-  persisted store's marker records the embedding provider/model, and a
-  mismatch (or an old marker without that record) triggers one automatic
-  re-ingest at startup. You can also force it any time with
-  `POST /apiscope/api/admin/reindex`.
-- Chat/embedding HTTP calls APIScope makes itself carry explicit timeouts:
-  `apiscope.llm.timeout-seconds` (default 180, clamped to 1–600) is the
-  read timeout; a hung provider surfaces as a `502 llm-error` chat answer
-  instead of blocking forever. Host-provided models keep your own
-  client timeouts.
+  AI service's persisted store marker records the embedding
+  provider/model, and a mismatch (or a missing marker) quarantines the
+  store and re-embeds the retained documents automatically. You can
+  also force it any time with `POST /apiscope/api/admin/reindex`.
+  While a reindex runs — or after it fails — a previously indexed set
+  keeps serving chat (the UI banner says answers may be incomplete);
+  chat is blocked with `503 index-not-ready` only when nothing is
+  indexed yet.
+- Provider HTTP calls carry explicit timeouts:
+  `APISCOPE_LLM_TIMEOUT_SECONDS` (default 180) in the AI service; a hung
+  provider surfaces as a `502 llm-error` chat answer instead of blocking
+  forever. Java-side waits are bounded by
+  `apiscope.ai-service.read-timeout-seconds` /
+  `stream-timeout-seconds` (`504 ai-service-timeout`).
 
 ### Which models can my API key use?
 
 Model names change as providers evolve, so APIScope can ask the provider
-directly. In the UI, **View available models** (AI Chat header) lists every
-model your configured key can use — display name, exact model id with a
-copy button, chat/embedding capability, token limits where the provider
-reports them, and a marker on the model you are currently configured with.
-Copy an id into `apiscope.llm.chat-model` or
-`apiscope.llm.embedding-model` — or skip properties entirely and use LLM
-Settings below.
+directly (through the AI service). In the UI, **View available models**
+(AI Chat header) lists every model your configured key can use — display
+name, exact model id with a copy button, chat/embedding capability, token
+limits where the provider reports them, and a marker on the model you
+are currently configured with. Copy an id into
+`APISCOPE_LLM_CHAT_MODEL` / `APISCOPE_LLM_EMBEDDING_MODEL` — or skip
+environment edits entirely and use LLM Settings below.
 
 The same data is available as an API:
 
@@ -560,12 +639,13 @@ GET /apiscope/api/llm/models?provider=gemini
 
 `provider` is `ollama`, `openai`, `groq` or `gemini` and defaults to the
 configured chat provider. The provider does not have to be selected — with
-only `GEMINI_API_KEY` set, `?provider=gemini` already works, which makes it
-easy to sanity-check model names before switching. Gemini is queried via
-Google's native `GET /v1beta/models` API (key in the `x-goog-api-key`
-header, all pages merged) for the richest details; OpenAI/Groq use their
-OpenAI-compatible `GET /models`, Ollama uses `GET /api/tags`. The response
-is `{provider, configuredChatModel, configuredEmbeddingModel, models[]}`
+only `GEMINI_API_KEY` set in the AI service, `?provider=gemini` already
+works, which makes it easy to sanity-check model names before switching.
+Gemini is queried via Google's native `GET /v1beta/models` API (key in
+the `x-goog-api-key` header, all pages merged) for the richest details;
+OpenAI/Groq use their OpenAI-compatible `GET /models`, Ollama uses
+`GET /api/tags`. The response is
+`{provider, configuredChatModel, configuredEmbeddingModel, models[]}`
 with each model carrying `id`, `displayName`, `description`,
 `inputTokenLimit`, `outputTokenLimit`, `supportedMethods`, `chat`,
 `embedding`, `configuredChat`, `configuredEmbedding`, sorted chat-capable
@@ -573,7 +653,8 @@ first. The endpoint is rate-limited (each call spends a request against
 your key); the key itself is never returned. Failures answer
 `{error, kind}` in plain English: `503 llm-not-configured` (no
 provider/key — the message names the env var to set), `502
-llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
+llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`, and
+`503 ai-service-unavailable` when the AI service itself is down.
 
 ### Configure from the frontend (LLM Settings)
 
@@ -582,45 +663,56 @@ The gear icon in the sidebar (or the top bar on small screens) opens
 a provider dropdown, a model field, a masked API-key field, **Fetch
 models**, **Save** and **Clear**. This is the quickest way to try Gemini:
 pick Gemini, paste your key, fetch the models your key can use, click one
-to fill the model field, and Save — no restart, no properties edit.
+to fill the model field, and Save — no restart, no environment edit.
 
-- **Runtime only, in memory**: settings apply immediately and override
-  `apiscope.llm.*` properties. They are never written to disk, never
-  logged, and never returned to the frontend (only "key set / not set").
-  Restarting the app clears them; **Clear** reverts that side to the
-  properties/host configuration at once.
+- **Runtime only, in the AI service's memory**: settings apply
+  immediately there and override its environment (`source: "runtime"`
+  vs `"environment"`/`"none"` in the config API). They are never written
+  to disk, never logged, and never returned to the frontend (only "key
+  set / not set"). Java only forwards them in the protected request
+  body. Restarting the AI service clears them; **Clear** reverts that
+  side to the environment configuration at once.
 - **Chat and embeddings are independent**: changing chat never touches
-  embeddings. Changing embeddings rebuilds the embedding client and
-  triggers a background reindex (the vector identity changed); the chat
-  view shows the index state while it runs. This needs APIScope's own
-  vector store — with a host-provided `VectorStore` bean the embedding
-  side stays host-owned and the dialog says so.
+  embeddings. Changing embeddings triggers a background reindex in the
+  AI service (the vector identity changed); the chat view shows the
+  index state while it runs.
 - **Fetch models** uses the key currently typed in the form (even before
   saving) or the already-configured key. The entered key is sent once to
-  the protected backend endpoint — never in a URL, never stored.
+  the protected backend endpoint and forwarded to the AI service — never
+  in a URL, never stored.
 - **Usage**: the dialog shows in-memory usage per provider + model +
   capability (chat/embedding) — requests, errors, last used, and prompt/
   completion/total tokens **only where the provider reports them**
   (otherwise "unavailable"; numbers are never estimated). Covers chat
   (including streaming), mock-data generation and embedding calls. Reset
-  is protected; counters clear on restart.
+  is protected; counters clear when the AI service restarts.
 - **Protection**: saving/clearing config, fetching models with an entered
   key, and resetting usage require loopback, the admin token, or a
   logged-in user — the same policy as reindex. The dialog prompts for the
   admin token on `403`. Use HTTPS before entering a key from anywhere
   beyond your own machine. Disable the whole feature with
-  `apiscope.llm.runtime-config-enabled=false`.
+  `APISCOPE_LLM_RUNTIME_CONFIG_ENABLED=false` in the AI service.
 
 ---
 
 ## Configuration Reference
 
+### Java starter (`apiscope.*` properties)
+
 | Property | Default | Description |
 |----------|---------|-------------|
 | `apiscope.enabled` | `true` | Enable/disable APIScope entirely — chat, Explorer, API Testing, Flow Tracer, tracing and Graph all turn off |
-| `apiscope.system-prompt` | built-in prompt | Custom chat system prompt. Must contain the `{context}` placeholder where retrieved API documentation goes; a prompt without it is ignored (with a startup warning) and the built-in prompt is used instead |
-| `apiscope.top-k` | `5` | Documents retrieved per chat question (1–50) |
-| `apiscope.vector-store-path` | `./apiscope-vector-store.json` | Persisted vector store file (plus `.meta` sidecar) |
+| `apiscope.ai-service.enabled` | `true` | `false` turns every AI feature off (chat, mock data, models, settings, usage, reindex/document sync) while scanning, Explorer, API Testing execute, Flow, tracing and graphs keep working |
+| `apiscope.ai-service.base-url` | `http://127.0.0.1:8765` | Base URL of the Python AI service (its internal API lives under `/internal/v1`) |
+| `apiscope.ai-service.token` | *(unset)* | Shared secret sent as `X-APIScope-AI-Token` on every AI-service call; set the same value as `APISCOPE_AI_TOKEN` in the AI service. Never logged/returned |
+| `apiscope.ai-service.connect-timeout-seconds` | `2` | Connect timeout for AI-service calls |
+| `apiscope.ai-service.read-timeout-seconds` | `120` | Read timeout for AI-service calls (chat, mock data, models, settings) |
+| `apiscope.ai-service.stream-timeout-seconds` | `300` | Streaming chat timeout / SSE emitter lifetime |
+| `apiscope.ai-service.status-timeout-seconds` | `2` | Index-status call timeout (keeps `/status` cheap when the service is down) |
+| `apiscope.ai-service.status-cache-seconds` | `5` | How long the index snapshot is cached for `/status` polling (`0` = no cache) |
+| `apiscope.ai-service.sync-retry-initial-delay-seconds` | `5` | First document-sync retry delay when the AI service is down (doubles each attempt) |
+| `apiscope.ai-service.sync-retry-max-delay-seconds` | `60` | Retry-delay cap; also the reconciliation interval that re-syncs documents if the AI service restarted with an empty index |
+| `apiscope.ai-service.sync-retry-max-attempts` | `0` | Max sync attempts (`0` = keep retrying until the service answers, so recovery needs no Java restart) |
 | `apiscope.admin-token` | *(unset)* | Shared secret for protected endpoints: non-loopback callers may send a matching `X-ApiScope-Admin-Token` header (constant-time compared; never logged/returned) |
 | `apiscope.peers` | *(empty)* | Shared peer list for aggregation **and** tracing: optionally labelled base URLs (`billing=http://billing:8080`), comma-separated. Wins over `apiscope.tracing.peers` when set |
 | `apiscope.peer-token` | *(unset)* | Shared peer token sent as `X-ApiScope-Peer-Token` for aggregation + span collection. Wins over `apiscope.tracing.peer-token` when set |
@@ -632,19 +724,6 @@ to fill the model field, and Save — no restart, no properties edit.
 | `apiscope.rate-limit.requests-per-minute` | `20` | Rate limit budget per IP |
 | `apiscope.rate-limit.trusted-proxies` | *(empty)* | Exact proxy IPs whose `X-Forwarded-For` may be trusted; empty = never trust it |
 | `apiscope.cors.allowed-origins` | *(empty = same-origin only)* | Explicit CORS allowlist for `/apiscope/api/**`; set e.g. `http://localhost:5173` only when running the UI dev server separately. Never a wildcard, never with credentials |
-| `apiscope.llm.provider` | *(unset = host beans)* | Chat provider: `ollama`, `openai`, `groq` or `gemini` |
-| `apiscope.llm.embedding-provider` | chat provider (Groq → `ollama`) | Embedding provider: `ollama`, `openai` or `gemini` (Groq has no embeddings) |
-| `apiscope.llm.api-key` | env var per provider | Chat API key (`GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY`) |
-| `apiscope.llm.embedding-api-key` | embedding env var, then `api-key` if same provider | Embedding API key |
-| `apiscope.llm.chat-model` | per provider (see table) | Chat model override |
-| `apiscope.llm.embedding-model` | per provider (see table) | Embedding model override |
-| `apiscope.llm.base-url` | per provider | Chat endpoint base URL override |
-| `apiscope.llm.embedding-base-url` | `base-url` if same provider, else per provider | Embedding endpoint base URL override |
-| `apiscope.llm.timeout-seconds` | `180` | Read timeout for chat/embedding calls APIScope makes itself (clamped to 1–600) |
-| `apiscope.llm.models-timeout-seconds` | `10` | Timeout for the list-models call (`GET /apiscope/api/llm/models`) |
-| `apiscope.llm.models-page-size` | `100` | Page size for providers that page their model list (Gemini; max 1000) |
-| `apiscope.llm.runtime-config-enabled` | `true` | Allow configuring chat/embedding provider, model and API key at runtime from the LLM Settings dialog (in memory only; protected endpoints) |
-| `apiscope.llm.usage-max-entries` | `100` | Cap on tracked provider/model/capability usage combinations (overflow folds into an `other` row) |
 | `apiscope.flow.enabled` | `false` | Enable the Flow Tracer |
 | `apiscope.tracing.enabled` | `false` | Enable distributed tracing (W3C trace context, spans, peer collection) |
 | `apiscope.tracing.service-name` | `spring.application.name` | Service name shown on spans |
@@ -665,17 +744,48 @@ to fill the model field, and Save — no restart, no properties edit.
 | `apiscope.graph.max-beans` | `300` | Bean-graph node cap |
 | `apiscope.graph.recent-traces-limit` | `20` | Traces returned per node/edge click |
 | `apiscope.graph.record-all-requests` | `true` | With tracing on, record server spans for ordinary traffic too (sampling applies) so Topology has data; `false` restores header-only tracing |
-| `apiscope.retrieval.candidate-pool-size` | `20` | Hybrid-search candidates gathered before reranking |
-| `apiscope.retrieval.min-score` | `0.15` | Minimum reranked score (0–1); below it chat answers "not found in the scanned APIs" |
 | `apiscope.testing.connect-timeout-seconds` | `5` | API Testing execute connect timeout |
 | `apiscope.testing.read-timeout-seconds` | `30` | API Testing execute read timeout |
 | `apiscope.testing.max-request-body-chars` | `100000` | API Testing execute request-body cap |
 | `apiscope.testing.max-response-kb` | `256` | API Testing execute response-body cap |
 | `apiscope.flow.connect-timeout-seconds` | `5` | Flow Tracer connect timeout |
 | `apiscope.flow.read-timeout-seconds` | `45` | Flow Tracer read timeout |
-| `spring.ai.ollama.base-url` | `http://localhost:11434` | Ollama server URL (host-provided Ollama only; ignored when `apiscope.llm.provider` is set) |
-| `spring.ai.ollama.chat.options.model` | `llama3.2` | Ollama chat model (host-provided Ollama only) |
-| `spring.ai.ollama.embedding.options.model` | `nomic-embed-text` | Ollama embedding model (host-provided Ollama only) |
+
+### Python AI service (environment variables)
+
+Full list with comments in
+[`apiscope-ai-service/.env.example`](apiscope-ai-service/.env.example);
+see also [`apiscope-ai-service/README.md`](apiscope-ai-service/README.md).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `APISCOPE_AI_HOST` / `APISCOPE_AI_PORT` | `127.0.0.1` / `8765` | Bind address (loopback by default — keep it that way, or set a token) |
+| `APISCOPE_AI_TOKEN` | *(unset)* | Shared secret; when set, every `/internal/v1/*` request needs header `X-APIScope-AI-Token` (constant-time compared). `GET /health` stays unauthenticated and minimal |
+| `APISCOPE_LLM_PROVIDER` | *(unset = AI not configured)* | Chat provider: `ollama`, `openai`, `groq` or `gemini` |
+| `APISCOPE_LLM_EMBEDDING_PROVIDER` | chat provider (Groq → `ollama`) | Embedding provider: `ollama`, `openai` or `gemini` (Groq has no embeddings) |
+| `APISCOPE_LLM_CHAT_MODEL` / `APISCOPE_LLM_EMBEDDING_MODEL` | per provider (see table) | Model overrides |
+| `APISCOPE_LLM_API_KEY` / `APISCOPE_LLM_EMBEDDING_API_KEY` | provider env var | Generic keys for the selected provider(s) |
+| `APISCOPE_LLM_BASE_URL` / `APISCOPE_LLM_EMBEDDING_BASE_URL` | per provider | Generic base-URL overrides |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama endpoint (no key) |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — / `https://api.openai.com/v1` | OpenAI |
+| `GROQ_API_KEY` / `GROQ_BASE_URL` | — / `https://api.groq.com/openai/v1` | Groq (chat only) |
+| `GEMINI_API_KEY` / `GEMINI_BASE_URL` | — / `https://generativelanguage.googleapis.com/v1beta/openai/` | Gemini |
+| `APISCOPE_VECTOR_STORE_PATH` | `./apiscope-vector-store.json` | Persisted vector index file (plus `.meta` marker sidecar) |
+| `APISCOPE_TOP_K` | `5` | Documents retrieved per chat question (1–50) |
+| `APISCOPE_RETRIEVAL_CANDIDATE_POOL_SIZE` | `20` | Hybrid-search candidates gathered before reranking |
+| `APISCOPE_RETRIEVAL_MIN_SCORE` | `0.15` | Minimum reranked score (0–1); below it chat answers "not found in the scanned APIs" |
+| `APISCOPE_SYSTEM_PROMPT` | built-in prompt | Custom chat system prompt. Must contain the `{context}` placeholder; a prompt without it is ignored (with a warning) and the built-in prompt is used |
+| `APISCOPE_LLM_TIMEOUT_SECONDS` | `180` | Provider call timeout (connect capped at 10s) |
+| `APISCOPE_LLM_MODELS_TIMEOUT_SECONDS` | `10` | List-models timeout (whole Gemini pagination) |
+| `APISCOPE_LLM_MODELS_PAGE_SIZE` | `100` | Gemini catalogue page size (max 1000) |
+| `APISCOPE_LLM_RUNTIME_CONFIG_ENABLED` | `true` | Allow configuring provider/model/key at runtime from LLM Settings (AI-service memory only) |
+| `APISCOPE_LLM_USAGE_MAX_ENTRIES` | `100` | Cap on tracked provider/model/capability usage combinations (overflow folds into an `other` row) |
+
+Removed in the split: every `apiscope.llm.*` property, `apiscope.top-k`,
+`apiscope.vector-store-path`, `apiscope.system-prompt`,
+`apiscope.retrieval.*` and all `spring.ai.*` settings — their equivalents
+are the AI-service environment variables above. Host Spring AI beans
+(`ChatModel` / `EmbeddingModel` / `VectorStore`) are no longer consulted.
 
 ## Compatibility
 
@@ -683,7 +793,8 @@ to fill the model field, and Save — no restart, no properties edit.
   The starter is compiled to Java 21 bytecode and the Flow Tracer runs
   executions on virtual threads, so a Java 17 host cannot load it
   (servlet) is the supported target. The sample app and starter are built
-  and tested against Boot 3.4 / Spring AI 1.0.
+  and tested against Boot 3.4. The AI service needs Python 3.11+ and
+  has no Java/Spring dependency; the Java side has no AI dependency.
 - **Boot 2.x (javax) is not supported** — APIScope uses jakarta APIs.
 - **WebFlux is not supported**: APIScope activates only in servlet web
   applications, so annotation controllers and `RouterFunction` endpoints
@@ -822,13 +933,17 @@ apiscope.peer-token=${APISCOPE_PEER_TOKEN:}   # optional, sent to peers
   `apiscope.tracing.peer-token` still work as fallback; the shared
   property wins when both are set. With no peers configured there is zero
   behaviour change.
-- **Fetch + local embedding**: each peer's `GET /apiscope/api/endpoints`
-  payload is fetched (http/https only, redirects not followed, timeout
-  and size cap from `apiscope.index.*`, peer-token header when configured;
-  with a peer token set, that endpoint answers `403` to remote callers
-  without the peer/admin token or a login)
-  and embedded **locally** with the local embedding model — peer vectors
-  are never imported, so everything lives in one consistent vector space.
+- **Fetch + embedding in the AI service**: each peer's
+  `GET /apiscope/api/endpoints` payload is fetched by the aggregating
+  Java app (http/https only, redirects not followed, timeout and size
+  cap from `apiscope.index.*`, peer-token header when configured; with a
+  peer token set, that endpoint answers `403` to remote callers without
+  the peer/admin token or a login), turned into documents, and synced to
+  the aggregating app's AI service, which embeds them with its embedding
+  model — peer vectors are never imported, so everything lives in one
+  consistent vector space. Peers do not need their own AI service for
+  aggregation (set `apiscope.ai-service.enabled=false` there if they
+  have none).
   Peers are operator-configured URLs: only point this at services you
   trust, exactly as you would a service-discovery entry.
 - **Service identity**: every document carries its service in metadata,
@@ -854,15 +969,15 @@ apiscope.peer-token=${APISCOPE_PEER_TOKEN:}   # optional, sent to peers
 
 ## How chat retrieval works
 
-Chat uses **hybrid retrieval**: BM25 keyword scoring over endpoint metadata
+Chat retrieval runs in the AI service and uses **hybrid retrieval**: BM25 keyword scoring over endpoint metadata
 (path segments, method, controller/package, parameter and body-field names,
 description) plus vector similarity, fused with reciprocal rank fusion
 (ranks are comparable even though BM25 and embedding scores are not), then
 reranked with metadata signals from your question (method/path/controller
 mentions, exact parameter names). Exact path/parameter hits outrank vague
-semantic matches. The best `apiscope.top-k` endpoints become the LLM
+semantic matches. The best `APISCOPE_TOP_K` endpoints become the LLM
 context and are returned as `sources` (and as the first SSE `sources`
-event when streaming). Below `apiscope.retrieval.min-score`, chat answers
+event when streaming). Below `APISCOPE_RETRIEVAL_MIN_SCORE`, chat answers
 that nothing relevant was found in the scanned APIs instead of guessing;
 anything the LLM adds beyond the retrieved docs must be labelled
 `Assumption:`. Optional `history` in the chat request expands follow-up
@@ -930,10 +1045,22 @@ like an admin surface:
   flow/trace reads — except the exempt polls: `status`, `endpoints`,
   `endpoint-metrics` and `graph/*`. `X-Forwarded-For` is trusted only
   from `apiscope.rate-limit.trusted-proxies`.
-- **API keys** come from config/environment, or from LLM Settings at
-  runtime (in memory only, protected endpoints, cleared on restart), and
-  are never logged or returned — status and config responses report only
-  key-configured booleans. Enter keys over HTTPS beyond your own machine.
+- **API keys live only in the AI service**: from its environment, or
+  from LLM Settings at runtime (forwarded by Java in the protected
+  request body, held in the AI service's memory only, cleared when it
+  restarts). Keys are never stored/logged/echoed by Java, never
+  persisted or logged by the AI service, and never returned — status and
+  config responses report only key-configured booleans. Enter keys over
+  HTTPS beyond your own machine.
+- **The AI service is an internal API**: it binds loopback
+  (`127.0.0.1:8765`) by default and the Java app is its only caller.
+  If anything else can reach it, set the shared secret on both sides
+  (`APISCOPE_AI_TOKEN` / `apiscope.ai-service.token`, sent as
+  `X-APIScope-AI-Token`, constant-time compared) — without it, anyone
+  who can reach the port can spend your LLM budget and read the index
+  state. `GET /health` is the only unauthenticated route and returns
+  just `{"status":"ok"}`. Provider calls go direct (no ambient proxy)
+  and keys travel in headers, never URLs.
 - **Status reports protection state** (`protection` in
   `GET /apiscope/api/status`: whether mutating endpoints are protected,
   whether an admin token is configured, and the two opt-out flags) —
@@ -950,9 +1077,41 @@ like an admin surface:
 See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, build/test/lint
 commands, the module map, code rules and PR expectations.
 
+## Known Limits
+
+Stated honestly, so nothing here surprises you in production:
+
+- **Two processes**: AI features need the Python AI service running
+  (Python 3.11+). Without it, Explorer / API Testing execute / Flow /
+  tracing / graphs work and AI features report
+  `ai-service-unavailable` in plain English. Docker Compose is optional.
+- **One AI service per document set**: the service holds one full-set
+  index. Two Java apps syncing to the same AI service would overwrite
+  each other's documents — give each aggregating app its own service
+  (peers being aggregated do not need one).
+- **Host AI beans are not used**: Spring AI `ChatModel` /
+  `EmbeddingModel` / `VectorStore` beans in your app are ignored
+  (support removed in the split); providers and the vector index live
+  in the AI service. The index is a JSON file with a validity marker —
+  sized for hundreds of endpoints, not a general vector database.
+- **Runtime settings and usage are in-memory** in the AI service:
+  restarting it reverts LLM Settings to its environment and clears
+  usage counters. Keys are never persisted, by design.
+- **No automatic model downloads**: Ollama models must be pulled by you;
+  cloud model names are yours to keep current (Fetch models helps).
+- **Chat answers only from the index**: while indexing runs or after it
+  fails, a previous index keeps serving (banner says answers may be
+  incomplete); with nothing indexed, chat answers
+  `503 index-not-ready` instead of guessing. Mock data is LLM-only with
+  no fallback — failures fill nothing.
+- The sample app, tracing retention and graph caps keep their documented
+  demo/developer-tool limits (see those sections).
+
 ## Known Issues & Fixes
 
-Historical fixes from early development (kept for reference):
+Historical fixes from early development (kept for reference). Issues 2–3
+were Spring AI dependency problems from before the Python split — that
+whole class of failure is gone now that Java carries no AI dependencies:
 
 | # | Issue | Fix |
 |---|-------|-----|
@@ -991,11 +1150,11 @@ The agent reads your project's REST endpoints and generates the specific **React
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | Java 21+ (build and host apps) + Spring Boot 3.4.0 |
-| AI / RAG | Spring AI 1.0.0 GA, hybrid vector + BM25 retrieval |
+| Backend | Java 21+ (build and host apps) + Spring Boot 3.4.0; Python 3.11+ AI service |
+| AI / RAG | Python AI service (FastAPI + httpx), hybrid vector + BM25 retrieval |
 | LLM (cloud) | OpenAI `gpt-4o-mini`, Groq `llama-3.3-70b-versatile`, Google Gemini |
 | LLM (local) | Ollama `llama3.2` + `nomic-embed-text` |
-| Vector Store | Spring AI `SimpleVectorStore` (in-memory, persisted to disk with validity marker) |
+| Vector index | JSON file in the AI service (persisted with validity marker, quarantined on mismatch) |
 | Tracing | W3C Trace Context, OpenTelemetry span conventions |
 | Frontend | React 18 + Vite + Tailwind CSS |
 

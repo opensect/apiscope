@@ -15,11 +15,26 @@ import java.util.List;
  * Configuration properties for APIScope (prefix: {@code apiscope}).
  * Validated at startup — invalid values cause a clear failure instead of a silent runtime bug.
  *
+ * <p>All AI work (chat, embeddings, indexing, mock-data generation, model
+ * listing, provider settings and usage) lives in the separate Python
+ * APIScope AI service. This Java side only scans endpoints and talks to
+ * that service over HTTP; see {@code apiscope.ai-service.*} below. There
+ * are no LLM provider, API-key, embedding or vector-store properties in
+ * Java any more.</p>
+ *
  * <pre>
  * apiscope.enabled=true
- * apiscope.top-k=5                          # 1-50
- * apiscope.system-prompt=...{context}...    # optional; must contain {context}
- * apiscope.vector-store-path=./apiscope-vector-store.json
+ * apiscope.ai-service.enabled=true          # false = AI features off, everything else works
+ * apiscope.ai-service.base-url=http://127.0.0.1:8765
+ * apiscope.ai-service.token=...             # optional; sent as X-APIScope-AI-Token
+ * apiscope.ai-service.connect-timeout-seconds=2
+ * apiscope.ai-service.read-timeout-seconds=120
+ * apiscope.ai-service.stream-timeout-seconds=300
+ * apiscope.ai-service.status-timeout-seconds=2
+ * apiscope.ai-service.status-cache-seconds=5
+ * apiscope.ai-service.sync-retry-initial-delay-seconds=5
+ * apiscope.ai-service.sync-retry-max-delay-seconds=60
+ * apiscope.ai-service.sync-retry-max-attempts=0   # 0 = keep retrying until the service is back
  * apiscope.rate-limit.enabled=true
  * apiscope.rate-limit.requests-per-minute=20
  * apiscope.rate-limit.trusted-proxies=10.0.0.1,10.0.0.2  # optional; empty = never trust X-Forwarded-For
@@ -28,25 +43,6 @@ import java.util.List;
  *                                           # e.g. http://localhost:5173
  * apiscope.admin-token=...                  # optional; when set, POST /admin/reindex requires
  *                                           # a matching X-ApiScope-Admin-Token header
- * apiscope.llm.provider=groq                # optional; ollama|openai|groq|gemini.
- *                                           # Unset = use the host app's own ChatClient.Builder
- *                                           # + EmbeddingModel beans (original behaviour)
- * apiscope.llm.embedding-provider=ollama    # optional; defaults to the chat provider, except
- *                                           # groq (no embeddings API) which defaults to ollama
- * apiscope.llm.api-key=...                  # optional; or GROQ_API_KEY / GEMINI_API_KEY /
- *                                           # OPENAI_API_KEY environment variable
- * apiscope.llm.embedding-api-key=...        # optional; defaults to the embedding provider's
- *                                           # env var, then api-key if same provider
- * apiscope.llm.chat-model=...               # optional; provider default otherwise
- * apiscope.llm.embedding-model=...          # optional; provider default otherwise
- * apiscope.llm.base-url=...                 # optional; provider default otherwise
- * apiscope.llm.embedding-base-url=...       # optional; defaults to base-url if same provider
- * apiscope.llm.models-timeout-seconds=10    # list-models call timeout (GET /apiscope/api/llm/models)
- * apiscope.llm.models-page-size=100         # list-models page size where the provider pages (max 1000)
- * apiscope.llm.runtime-config-enabled=true  # allow LLM provider/model/key to be set from the UI at runtime
- * apiscope.llm.usage-max-entries=100        # max provider/model/capability combos tracked for LLM usage
- * apiscope.retrieval.candidate-pool-size=20 # hybrid-search candidates before reranking
- * apiscope.retrieval.min-score=0.15         # below this, chat says "not found"
  * apiscope.tracing.enabled=false            # distributed tracing (flow module)
  * apiscope.tracing.service-name=            # default: spring.application.name
  * apiscope.tracing.peers=                   # peer base URLs, optionally label=url
@@ -79,15 +75,10 @@ import java.util.List;
 @Validated
 public record ApiScopeProperties(
         @DefaultValue("true")                              boolean   enabled,
-        @DefaultValue("5")   @Min(1) @Max(50)             int       topK,
-        String                                             systemPrompt,
-        @DefaultValue("./apiscope-vector-store.json")
-        @NotBlank                                          String    vectorStorePath,
         @DefaultValue @Valid                               RateLimit rateLimit,
         @DefaultValue @Valid                               Cors      cors,
         String                                             adminToken,
-        @DefaultValue @Valid                               Llm       llm,
-        @DefaultValue @Valid                               Retrieval retrieval,
+        @DefaultValue @Valid                               AiService aiService,
         @DefaultValue @Valid                               Tracing   tracing,
         List<String>                                       peers,
         String                                             peerToken,
@@ -96,13 +87,14 @@ public record ApiScopeProperties(
         @DefaultValue @Valid                               Graph     graph
 ) {
 
-    // @ConstructorBinding: with the compatibility constructors below, Boot
+    // @ConstructorBinding: with the convenience constructors below, Boot
     // cannot infer which constructor binds apiscope.* and would fall back
     // to a (nonexistent) default constructor, failing context startup.
     @ConstructorBinding
     public ApiScopeProperties {
-        llm = llm == null ? Llm.none() : llm;
-        retrieval = retrieval == null ? Retrieval.defaults() : retrieval;
+        rateLimit = rateLimit == null ? new RateLimit(true, 20, List.of()) : rateLimit;
+        cors = cors == null ? new Cors(List.of()) : cors;
+        aiService = aiService == null ? AiService.defaults() : aiService;
         tracing = tracing == null ? Tracing.defaults() : tracing;
         peers = peers == null ? List.of() : List.copyOf(peers);
         peerToken = peerToken == null || peerToken.isBlank() ? null : peerToken.trim();
@@ -111,25 +103,20 @@ public record ApiScopeProperties(
         graph = graph == null ? Graph.defaults() : graph;
     }
 
-    /** Compatibility constructor predating {@code apiscope.graph.*}. */
-    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
-                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
-                                 String adminToken, Llm llm, Retrieval retrieval,
-                                 Tracing tracing, List<String> peers, String peerToken,
-                                 Index index, Security security) {
-        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
-                llm, retrieval, tracing, peers, peerToken, index, security,
-                Graph.defaults());
+    /** Convenience constructor with defaults for everything else. */
+    public ApiScopeProperties(boolean enabled, RateLimit rateLimit, Cors cors,
+                              String adminToken) {
+        this(enabled, rateLimit, cors, adminToken, AiService.defaults(),
+                Tracing.defaults(), List.of(), null, Index.defaults(),
+                Security.defaults(), Graph.defaults());
     }
 
-    /** Compatibility constructor predating shared peers/index/security settings. */
-    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
-                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
-                                 String adminToken, Llm llm, Retrieval retrieval,
-                                 Tracing tracing) {
-        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
-                llm, retrieval, tracing, List.of(), null, Index.defaults(),
-                Security.defaults());
+    /** Convenience constructor with explicit AI-service settings. */
+    public ApiScopeProperties(boolean enabled, RateLimit rateLimit, Cors cors,
+                              String adminToken, AiService aiService) {
+        this(enabled, rateLimit, cors, adminToken, aiService,
+                Tracing.defaults(), List.of(), null, Index.defaults(),
+                Security.defaults(), Graph.defaults());
     }
 
     /**
@@ -152,137 +139,103 @@ public record ApiScopeProperties(
 
     @Override
     public String toString() {
-        return "ApiScopeProperties[enabled=" + enabled + ", topK=" + topK
-                + ", vectorStorePath=" + vectorStorePath
+        return "ApiScopeProperties[enabled=" + enabled
                 + ", adminToken=" + (adminToken == null ? "unset" : "***")
+                + ", aiService=" + aiService
                 + ", peerCount=" + effectivePeers().size()
                 + ", peerToken=" + (effectivePeerToken() == null ? "unset" : "***")
                 + ", index=" + index + ", security=" + security
                 + ", graph=" + graph + "]";
     }
 
-
-    /** Compatibility constructor predating {@code apiscope.tracing.*}. */
-    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
-                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
-                                 String adminToken, Llm llm, Retrieval retrieval) {
-        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
-                llm, retrieval, Tracing.defaults());
-    }
-
-    /** Compatibility constructor predating {@code apiscope.retrieval.*}. */
-    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
-                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
-                                 String adminToken, Llm llm) {
-        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
-                llm, Retrieval.defaults());
-    }
-
-    /** Compatibility constructor for callers predating {@code apiscope.llm.*}. */
-    public ApiScopeProperties(boolean enabled, int topK, String systemPrompt,
-                                 String vectorStorePath, RateLimit rateLimit, Cors cors,
-                                 String adminToken) {
-        this(enabled, topK, systemPrompt, vectorStorePath, rateLimit, cors, adminToken,
-                Llm.none());
-    }
-
     /**
-     * LLM provider selection — maps to {@code apiscope.llm.*}.
+     * Connection to the separate Python APIScope AI service — maps to
+     * {@code apiscope.ai-service.*}. Java holds no provider configuration
+     * or API keys; it only forwards UI settings calls to this service.
      *
-     * <p>All values are optional and deliberately unvalidated here: an
-     * unknown provider or a missing API key must degrade to "AI chat not
-     * configured" with a clear warning, never crash the host app at startup.
-     * Resolution (defaults, embedding pairing, environment-variable key
-     * fallback) lives in {@code com.apiscope.core.llm.LlmSettings}. API keys
-     * are never logged or returned by any endpoint.</p>
+     * <p>{@code enabled=false} turns every AI feature off (chat, mock
+     * data, model listing, settings, usage, reindex) while scanning,
+     * Explorer, API Testing execute, Flow, tracing and graphs keep
+     * working. A service that is down or misconfigured degrades the same
+     * way and never blocks host startup: document sync retries in the
+     * background with exponential backoff
+     * ({@code sync-retry-initial-delay-seconds} doubling up to
+     * {@code sync-retry-max-delay-seconds};
+     * {@code sync-retry-max-attempts=0} keeps retrying until the service
+     * answers, so recovery needs no Java restart).</p>
      *
-     * <p>Blank values normalise to {@code null}; provider names are
-     * lower-cased so {@code Groq} and {@code groq} are equivalent.</p>
+     * <p>{@code token}, when set, is sent as the
+     * {@code X-APIScope-AI-Token} header on every call and is never
+     * logged or returned. {@code statusTimeoutSeconds} /
+     * {@code statusCacheSeconds} keep the polled status endpoint cheap
+     * when the service is down.</p>
      */
-    public record Llm(
-            String provider,
-            String embeddingProvider,
-            String apiKey,
-            String embeddingApiKey,
-            String chatModel,
-            String embeddingModel,
-            String baseUrl,
-            String embeddingBaseUrl,
-            @DefaultValue("10") @Min(1) @Max(120) int modelsTimeoutSeconds,
-            @DefaultValue("100") @Min(1) @Max(1000) int modelsPageSize,
-            @DefaultValue("true") boolean runtimeConfigEnabled,
-            @DefaultValue("100") @Min(1) @Max(10000) int usageMaxEntries
+    public record AiService(
+            @DefaultValue("true") boolean enabled,
+            @DefaultValue("http://127.0.0.1:8765") @NotBlank String baseUrl,
+            String token,
+            @DefaultValue("2") @Min(1) @Max(60) int connectTimeoutSeconds,
+            @DefaultValue("120") @Min(1) @Max(3600) int readTimeoutSeconds,
+            @DefaultValue("300") @Min(1) @Max(3600) int streamTimeoutSeconds,
+            @DefaultValue("2") @Min(1) @Max(60) int statusTimeoutSeconds,
+            @DefaultValue("5") @Min(0) @Max(3600) int statusCacheSeconds,
+            @DefaultValue("5") @Min(1) @Max(3600) int syncRetryInitialDelaySeconds,
+            @DefaultValue("60") @Min(1) @Max(86400) int syncRetryMaxDelaySeconds,
+            @DefaultValue("0") @Min(0) @Max(100000) int syncRetryMaxAttempts
     ) {
-        // @ConstructorBinding: with the compatibility constructor below,
-        // Boot cannot infer which constructor binds apiscope.llm.*.
-        @ConstructorBinding
-        public Llm {
-            provider          = normaliseProvider(provider);
-            embeddingProvider = normaliseProvider(embeddingProvider);
-            apiKey            = blankToNull(apiKey);
-            embeddingApiKey   = blankToNull(embeddingApiKey);
-            chatModel         = blankToNull(chatModel);
-            embeddingModel    = blankToNull(embeddingModel);
-            baseUrl           = blankToNull(baseUrl);
-            embeddingBaseUrl  = blankToNull(embeddingBaseUrl);
-            // Direct construction (tests, Llm.none()) passes 0 for the
-            // model-listing settings; normalise to the documented defaults
-            // instead of failing validation on a value nobody set.
-            if (modelsTimeoutSeconds <= 0) modelsTimeoutSeconds = 10;
-            if (modelsPageSize <= 0) modelsPageSize = 100;
-            if (usageMaxEntries <= 0) usageMaxEntries = 100;
+        public AiService {
+            baseUrl = baseUrl == null || baseUrl.isBlank()
+                    ? "http://127.0.0.1:8765" : stripTrailingSlashes(baseUrl.trim());
+            token = token == null || token.isBlank() ? null : token.trim();
+            // Direct construction (tests) may pass zeros; normalise to the
+            // documented defaults instead of failing on unset values.
+            if (connectTimeoutSeconds <= 0) connectTimeoutSeconds = 2;
+            if (readTimeoutSeconds <= 0) readTimeoutSeconds = 120;
+            if (streamTimeoutSeconds <= 0) streamTimeoutSeconds = 300;
+            if (statusTimeoutSeconds <= 0) statusTimeoutSeconds = 2;
+            if (statusCacheSeconds < 0) statusCacheSeconds = 5;
+            if (syncRetryInitialDelaySeconds <= 0) syncRetryInitialDelaySeconds = 5;
+            if (syncRetryMaxDelaySeconds <= 0) syncRetryMaxDelaySeconds = 60;
+            if (syncRetryMaxDelaySeconds < syncRetryInitialDelaySeconds) {
+                syncRetryMaxDelaySeconds = syncRetryInitialDelaySeconds;
+            }
+            if (syncRetryMaxAttempts < 0) syncRetryMaxAttempts = 0;
         }
 
-        /** Compatibility constructor predating the model-listing settings. */
-        public Llm(String provider, String embeddingProvider, String apiKey,
-                   String embeddingApiKey, String chatModel, String embeddingModel,
-                   String baseUrl, String embeddingBaseUrl) {
-            this(provider, embeddingProvider, apiKey, embeddingApiKey, chatModel,
-                    embeddingModel, baseUrl, embeddingBaseUrl, 10, 100, true, 100);
+        public static AiService defaults() {
+            return new AiService(true, "http://127.0.0.1:8765", null,
+                    2, 120, 300, 2, 5, 5, 60, 0);
         }
 
-        /** Compatibility constructor predating runtime LLM configuration. */
-        public Llm(String provider, String embeddingProvider, String apiKey,
-                   String embeddingApiKey, String chatModel, String embeddingModel,
-                   String baseUrl, String embeddingBaseUrl,
-                   int modelsTimeoutSeconds, int modelsPageSize) {
-            this(provider, embeddingProvider, apiKey, embeddingApiKey, chatModel,
-                    embeddingModel, baseUrl, embeddingBaseUrl,
-                    modelsTimeoutSeconds, modelsPageSize, true, 100);
+        /** Copy pointing at another base URL (tests, embedding). */
+        public AiService withBaseUrl(String newBaseUrl) {
+            return new AiService(enabled, newBaseUrl, token,
+                    connectTimeoutSeconds, readTimeoutSeconds,
+                    streamTimeoutSeconds, statusTimeoutSeconds,
+                    statusCacheSeconds, syncRetryInitialDelaySeconds,
+                    syncRetryMaxDelaySeconds, syncRetryMaxAttempts);
         }
 
-        /** No provider selected: host-provided chat/embedding beans are used. */
-        public static Llm none() {
-            return new Llm(null, null, null, null, null, null, null, null);
-        }
-
-        private static String normaliseProvider(String value) {
-            String trimmed = blankToNull(value);
-            return trimmed == null ? null : trimmed.toLowerCase(java.util.Locale.ROOT);
-        }
-
-        private static String blankToNull(String value) {
-            if (value == null) return null;
-            String trimmed = value.trim();
-            return trimmed.isEmpty() ? null : trimmed;
+        private static String stripTrailingSlashes(String url) {
+            int end = url.length();
+            while (end > 0 && url.charAt(end - 1) == '/') end--;
+            return end == 0 ? url : url.substring(0, end);
         }
 
         @Override
         public String toString() {
-            // Never leak API keys or URL userinfo into logs.
-            return "Llm[provider=" + provider
-                    + ", embeddingProvider=" + embeddingProvider
-                    + ", apiKey=" + (apiKey == null ? "unset" : "***")
-                    + ", embeddingApiKey="
-                    + (embeddingApiKey == null ? "unset" : "***")
-                    + ", chatModel=" + chatModel
-                    + ", embeddingModel=" + embeddingModel
+            // Never leak the token or URL userinfo into logs.
+            return "AiService[enabled=" + enabled
                     + ", baseUrl=" + stripUserInfo(baseUrl)
-                    + ", embeddingBaseUrl=" + stripUserInfo(embeddingBaseUrl)
-                    + ", modelsTimeoutSeconds=" + modelsTimeoutSeconds
-                    + ", modelsPageSize=" + modelsPageSize
-                    + ", runtimeConfigEnabled=" + runtimeConfigEnabled
-                    + ", usageMaxEntries=" + usageMaxEntries + "]";
+                    + ", token=" + (token == null ? "unset" : "***")
+                    + ", connectTimeoutSeconds=" + connectTimeoutSeconds
+                    + ", readTimeoutSeconds=" + readTimeoutSeconds
+                    + ", streamTimeoutSeconds=" + streamTimeoutSeconds
+                    + ", statusTimeoutSeconds=" + statusTimeoutSeconds
+                    + ", statusCacheSeconds=" + statusCacheSeconds
+                    + ", syncRetryInitialDelaySeconds=" + syncRetryInitialDelaySeconds
+                    + ", syncRetryMaxDelaySeconds=" + syncRetryMaxDelaySeconds
+                    + ", syncRetryMaxAttempts=" + syncRetryMaxAttempts + "]";
         }
 
         private static String stripUserInfo(String url) {
@@ -434,30 +387,6 @@ public record ApiScopeProperties(
                     + ", peerToken=" + (peerToken == null ? "unset" : "***")
                     + ", samplingRatio=" + samplingRatio + ", maxSpans=" + maxSpans
                     + ", peerTimeoutSeconds=" + peerTimeoutSeconds + "]";
-        }
-    }
-
-    /**
-     * Hybrid retrieval settings — maps to {@code apiscope.retrieval.*}.
-     * {@code candidatePoolSize} endpoints are gathered from keyword +
-     * vector search, reranked, and the best {@code apiscope.top-k} are
-     * passed to the LLM. Candidates scoring below {@code minScore}
-     * (0-1, after fusion/reranking) are dropped; when none survive, chat
-     * answers "not found in the scanned APIs" instead of guessing.
-     */
-    public record Retrieval(
-            @DefaultValue("20") @Min(1) @Max(200) int candidatePoolSize,
-            @DefaultValue("0.15") double minScore
-    ) {
-        public Retrieval {
-            if (!(minScore >= 0.0 && minScore <= 1.0)) {
-                throw new IllegalArgumentException(
-                        "apiscope.retrieval.min-score must be between 0 and 1");
-            }
-        }
-
-        public static Retrieval defaults() {
-            return new Retrieval(20, 0.15);
         }
     }
 

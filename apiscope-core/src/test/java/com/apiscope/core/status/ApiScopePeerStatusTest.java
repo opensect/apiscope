@@ -1,17 +1,13 @@
 package com.apiscope.core.status;
 
+import com.apiscope.core.aiservice.AiServiceClient;
 import com.apiscope.core.config.ApiScopeProperties;
-import com.apiscope.core.ingestor.ApiDocumentIngestor;
-import com.apiscope.core.llm.ApiscopeEmbeddingModel;
-import com.apiscope.core.llm.LlmProviderInfo;
 import com.apiscope.core.peers.AggregatedEndpointRepository;
 import com.apiscope.core.peers.PeerAggregationStatus;
-import com.apiscope.core.port.LlmPort;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.StandardEnvironment;
 
@@ -37,36 +33,29 @@ class ApiScopePeerStatusTest {
             AggregatedEndpointRepository aggregated,
             ApiScopeProperties properties,
             List<ApiEndpointMetadata> endpoints) {
-        ApiDocumentIngestor ingestor = mock(ApiDocumentIngestor.class);
-        when(ingestor.ingestStatus()).thenReturn(
-                new ApiDocumentIngestor.IngestStatus(
-                        false, true, endpoints.size(), null,
-                        Instant.parse("2026-12-16T06:00:00Z"), false));
-        ObjectProvider<LlmPort> llm = mock(ObjectProvider.class);
-        ObjectProvider<VectorStore> vectors = mock(ObjectProvider.class);
-        when(vectors.getIfAvailable()).thenReturn(mock(VectorStore.class));
-        ObjectProvider<LlmProviderInfo> info = mock(ObjectProvider.class);
-        ObjectProvider<ApiscopeEmbeddingModel> embedding = mock(ObjectProvider.class);
+        AiServiceClient aiService = mock(AiServiceClient.class);
+        when(aiService.indexSnapshot()).thenReturn(
+                new AiServiceClient.IndexSnapshot(true, false, null,
+                        "AI service down"));
         ObjectProvider<AggregatedEndpointRepository> aggregatedProvider =
                 mock(ObjectProvider.class);
         when(aggregatedProvider.getIfAvailable()).thenReturn(aggregated);
-        return new ApiScopeStatusController(() -> endpoints, ingestor, llm,
-                vectors, info, embedding, properties,
-                new StandardEnvironment(), aggregatedProvider);
+        return new ApiScopeStatusController(() -> endpoints, aiService,
+                properties, new StandardEnvironment(), aggregatedProvider);
     }
 
     private ApiScopeProperties properties(List<String> peers, String token,
                                           List<String> tracingPeers) {
         return new ApiScopeProperties(
-                true, 5, null, "./store.json",
+                true,
                 new ApiScopeProperties.RateLimit(true, 20, List.of()),
                 new ApiScopeProperties.Cors(List.of()), null,
-                ApiScopeProperties.Llm.none(),
-                ApiScopeProperties.Retrieval.defaults(),
+                ApiScopeProperties.AiService.defaults(),
                 new ApiScopeProperties.Tracing(true, null, tracingPeers,
                         null, 1.0, 10000, 2),
                 peers, token, ApiScopeProperties.Index.defaults(),
-                ApiScopeProperties.Security.defaults());
+                ApiScopeProperties.Security.defaults(),
+                ApiScopeProperties.Graph.defaults());
     }
 
     @Test

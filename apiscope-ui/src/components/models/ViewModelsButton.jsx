@@ -4,10 +4,10 @@ import ModelCatalogPanel from './ModelCatalogPanel'
 
 /**
  * AI Chat header action that opens the available-models panel. Shown only
- * when the status payload names a real provider (chat or embedding) —
- * with host-configured models APIScope has no key to list models with,
- * so the button stays hidden rather than failing. Providers are derived
- * from the status data, never hardcoded here.
+ * when the status payload names a provider (chat or embedding) — with no
+ * provider configured there is no key to list models with, so the button
+ * stays hidden rather than failing. Providers are derived from the
+ * status data, never hardcoded here.
  */
 export default function ViewModelsButton({ status }) {
   const [open, setOpen] = useState(false)
@@ -16,9 +16,7 @@ export default function ViewModelsButton({ status }) {
   const close = useCallback(() => setOpen(false), [])
   const providers = [
     ...new Set(
-      [status?.llm?.provider, status?.embedding?.provider].filter(
-        (provider) => provider && provider !== 'host',
-      ),
+      [status?.llm?.provider, status?.embedding?.provider].filter(Boolean),
     ),
   ]
   if (providers.length === 0) return null

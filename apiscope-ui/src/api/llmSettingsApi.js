@@ -33,7 +33,11 @@ function normalizeSide(raw) {
     apiKeyRequired: raw.apiKeyRequired === true,
     apiKeyConfigured: raw.apiKeyConfigured === true,
     configured: raw.configured === true,
-    source: typeof raw.source === 'string' ? raw.source : 'properties',
+    // AI service config sources: runtime (set from this UI) |
+    // environment (AI service env vars) | none (not configured).
+    source: ['runtime', 'environment', 'none'].includes(raw.source)
+      ? raw.source
+      : 'none',
     problem: typeof raw.problem === 'string' ? raw.problem : null,
   }
 }

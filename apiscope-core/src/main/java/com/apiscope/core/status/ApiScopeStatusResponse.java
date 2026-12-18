@@ -24,42 +24,28 @@ public record ApiScopeStatusResponse(String backend,
                                      TracingStatus tracing,
                                      PeersStatus peers,
                                      String localServiceName,
-                                     ProtectionStatus protection) {
+                                     ProtectionStatus protection,
+                                     AiServiceStatus aiService) {
 
     public ApiScopeStatusResponse {
         peers = peers == null ? PeersStatus.none() : peers;
         localServiceName = localServiceName == null || localServiceName.isBlank()
                 ? "local" : localServiceName.trim();
         protection = protection == null ? ProtectionStatus.protectedDefault() : protection;
+        aiService = aiService == null
+                ? new AiServiceStatus(true, false) : aiService;
     }
 
-    /** Compatibility constructor predating protection status. */
-    public ApiScopeStatusResponse(String backend, int endpointsScanned, IndexStatus index,
-                                  ProviderStatus llm, ProviderStatus embedding,
-                                  Configured vectorStore, boolean adminTokenRequired,
-                                  TracingStatus tracing, PeersStatus peers,
-                                  String localServiceName) {
-        this(backend, endpointsScanned, index, llm, embedding, vectorStore,
-                adminTokenRequired, tracing, peers, localServiceName,
-                ProtectionStatus.protectedDefault());
-    }
-
-    /** Compatibility constructor predating peer aggregation status. */
-    public ApiScopeStatusResponse(String backend, int endpointsScanned, IndexStatus index,
-                                  ProviderStatus llm, ProviderStatus embedding,
-                                  Configured vectorStore, boolean adminTokenRequired,
-                                  TracingStatus tracing) {
-        this(backend, endpointsScanned, index, llm, embedding, vectorStore,
-                adminTokenRequired, tracing, PeersStatus.none(), "local");
-    }
-
-    /** Compatibility constructor predating the tracing status field. */
-    public ApiScopeStatusResponse(String backend, int endpointsScanned, IndexStatus index,
-                                  ProviderStatus llm, ProviderStatus embedding,
-                                  Configured vectorStore, boolean adminTokenRequired) {
-        this(backend, endpointsScanned, index, llm, embedding, vectorStore,
-                adminTokenRequired, new TracingStatus(false, "unknown-service", 0));
-    }
+    /**
+     * The separate AI service: {@code enabled} mirrors
+     * {@code apiscope.ai-service.enabled}; {@code reachable} says whether
+     * it answered the last index check. The {@code index}, {@code llm},
+     * {@code embedding} and {@code vectorStore} blocks are sourced from
+     * it; when it is down or disabled they report unavailable while
+     * {@code backend} stays {@code "ok"} for the non-AI features.
+     */
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public record AiServiceStatus(boolean enabled, boolean reachable) {}
 
     /**
      * Peer aggregation state. {@code configured} says whether any valid
@@ -121,9 +107,11 @@ public record ApiScopeStatusResponse(String backend,
                               String lastIndexedAt) {}
 
     /**
-     * Chat ({@code llm}) or embedding side: provider is
-     * {@code ollama|openai|groq|gemini|host}; model is the selected/default
-     * model or {@code null} for host/invalid. Key values are never included.
+     * Chat ({@code llm}) or embedding side, as reported by the AI
+     * service: provider is {@code ollama|openai|groq|gemini} or
+     * {@code null} when none is configured there / the service is down;
+     * model is the selected model or {@code null}. Key values are never
+     * included — only whether one is configured.
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record ProviderStatus(boolean configured, String provider, String model,

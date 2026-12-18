@@ -1,8 +1,10 @@
 package com.apiscope.core.chat;
 
-import com.apiscope.core.ingestor.ApiDocumentIngestor;
+import com.apiscope.core.aiservice.AiServiceClient;
+import com.apiscope.core.aiservice.AiServiceException;
+import com.apiscope.core.aiservice.DocumentSyncService;
+import com.apiscope.core.config.JsonEscapes;
 import com.apiscope.core.model.ChatRequest;
-import com.apiscope.core.model.ChatResponse;
 import com.apiscope.core.peers.AggregatedEndpointRepository;
 import com.apiscope.core.scanner.ApiEndpointMetadata;
 import com.apiscope.core.scanner.EndpointRepository;
@@ -11,24 +13,30 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.*;
-import reactor.core.publisher.Flux;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Map;
 
 /**
- * Exposes APIScope HTTP endpoints. Rate limiting is handled by
- * {@link com.apiscope.core.ratelimit.RateLimitInterceptor}; the protected
- * {@code POST /admin/reindex} check (loopback, admin token, or login) is
- * handled centrally by
- * {@link com.apiscope.core.security.ProtectedEndpointInterceptor}, which
- * answers denials with HTTP 403.
+ * Exposes APIScope HTTP endpoints. Chat and reindex are thin proxies to
+ * the separate AI service (see {@link AiServiceClient}); endpoint
+ * listing is served from the local scan. Rate limiting is handled by
+ * {@link com.apiscope.core.ratelimit.RateLimitInterceptor}; the
+ * protected {@code POST /admin/reindex} check (loopback, admin token,
+ * or login) is handled centrally by
+ * {@link com.apiscope.core.security.ProtectedEndpointInterceptor},
+ * which answers denials with HTTP 403.
  */
 @RestController
 @RequestMapping("/apiscope/api")
@@ -40,26 +48,26 @@ public class ApiScopeChatController {
     public static final String ADMIN_TOKEN_HEADER = ProtectedEndpoints.ADMIN_TOKEN_HEADER;
 
     private final EndpointRepository endpointRepository;
-    private final ChatPort chatPort;
-    private final ApiDocumentIngestor ingestor;
+    private final AiServiceClient aiService;
+    private final DocumentSyncService documentSync;
     private final ObjectProvider<AggregatedEndpointRepository> aggregatedProvider;
 
     @Autowired
     public ApiScopeChatController(EndpointRepository endpointRepository,
-                                     ChatPort chatPort,
-                                     ApiDocumentIngestor ingestor,
+                                     AiServiceClient aiService,
+                                     DocumentSyncService documentSync,
                                      ObjectProvider<AggregatedEndpointRepository> aggregatedProvider) {
         this.endpointRepository = endpointRepository;
-        this.chatPort           = chatPort;
-        this.ingestor           = ingestor;
+        this.aiService          = aiService;
+        this.documentSync       = documentSync;
         this.aggregatedProvider = aggregatedProvider;
     }
 
     /** Compatibility constructor without peer aggregation. */
     public ApiScopeChatController(EndpointRepository endpointRepository,
-                                     ChatPort chatPort,
-                                     ApiDocumentIngestor ingestor) {
-        this(endpointRepository, chatPort, ingestor, null);
+                                     AiServiceClient aiService,
+                                     DocumentSyncService documentSync) {
+        this(endpointRepository, aiService, documentSync, null);
     }
 
     @GetMapping("/endpoints")
@@ -68,12 +76,13 @@ public class ApiScopeChatController {
     }
 
     /**
-     * Forces a full re-ingest of all endpoints into the vector store.
-     * Synchronous: 200 means the reindex actually completed, 409 means one is
-     * already running, 500 means it failed. Rate-limited like the chat
-     * endpoints, and protected by default: a remote caller needs a valid
-     * {@value #ADMIN_TOKEN_HEADER} header or a login (403 otherwise, from
-     * the protection interceptor — there is no token check here any more).
+     * Pushes the current endpoint documents to the AI service and asks
+     * it to re-index. 200 means the service accepted the documents and
+     * the reindex (indexing itself is asynchronous there; watch
+     * {@code GET /status}). A down/disabled AI service answers 503
+     * {@code ai-service-unavailable}; the service's own
+     * {@code {error, kind}} is proxied otherwise. Rate-limited like
+     * chat and protected by default.
      */
     @PostMapping("/admin/reindex")
     public ResponseEntity<?> reindex() {
@@ -81,21 +90,18 @@ public class ApiScopeChatController {
         try {
             List<ApiEndpointMetadata> endpoints = endpointsForReindex();
             if (endpoints.isEmpty() && aggregatedRepository() != null) {
-                // Aggregated set is empty (e.g. last peer removed): a forced
-                // reindex refuses empty input, so clear stale documents via
-                // the non-forced peer refresh instead.
+                // Aggregated set is empty (e.g. last peer removed):
+                // clear the AI service's documents via the non-forced
+                // peer refresh instead of refusing empty input.
                 aggregatedRepository().refreshPeers();
-            } else {
-                ingestor.reindex(endpoints);
+                return ResponseEntity.ok().build();
             }
+            documentSync.reindex(endpoints);
             return ResponseEntity.ok().build();
-        } catch (ApiDocumentIngestor.ReindexAlreadyRunningException ex) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(Map.of("error", "A reindex is already in progress."));
-        } catch (ApiDocumentIngestor.IngestionException ex) {
-            log.error("[APIScope] Manual reindex failed.", ex);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("error", "Reindex failed. Check the server logs for details."));
+        } catch (AiServiceException ex) {
+            return ResponseEntity.status(ex.status())
+                    .body(Map.of("error", ex.getMessage(),
+                            "kind", ex.kind()));
         }
     }
 
@@ -115,7 +121,9 @@ public class ApiScopeChatController {
                         + "reindexing last-known endpoints.", ex.getClass().getSimpleName());
             }
         }
-        return endpointRepository.getScannedEndpoints();
+        List<ApiEndpointMetadata> endpoints =
+                endpointRepository.getScannedEndpoints();
+        return endpoints == null ? List.of() : endpoints;
     }
 
     private AggregatedEndpointRepository aggregatedRepository() {
@@ -131,37 +139,64 @@ public class ApiScopeChatController {
     public ResponseEntity<?> chat(@Validated @RequestBody ChatRequest request) {
         log.debug("[APIScope] Received chat request.");
         try {
-            return ResponseEntity.ok(chatPort.answer(request));
-        } catch (ChatLlmException ex) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
-                    .body(Map.of("error", ex.getMessage(), "kind", ex.kind()));
+            return ResponseEntity.ok(aiService.chat(request));
+        } catch (AiServiceException ex) {
+            return ResponseEntity.status(ex.status())
+                    .body(Map.of("error", ex.getMessage(),
+                            "kind", ex.kind()));
         }
     }
 
-    /** Streaming chat via SSE. Events: sources (JSON array, first), token, done, error. */
+    /**
+     * Streaming chat via SSE, passed through from the AI service.
+     * Events: sources (JSON array, first), token, error, and the
+     * closing done appended here when the stream completes.
+     */
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<Flux<ServerSentEvent<String>>> chatStream(
-            @Validated @RequestBody ChatRequest request) {
+    public SseEmitter chatStream(@Validated @RequestBody ChatRequest request) {
+        SseEmitter emitter = new SseEmitter(
+                aiService.streamTimeoutSeconds() * 1000L);
+        AtomicReference<Runnable> cancel = new AtomicReference<>(() -> {});
+        emitter.onCompletion(() -> cancel.get().run());
+        emitter.onTimeout(() -> cancel.get().run());
+        emitter.onError(error -> cancel.get().run());
+        cancel.set(aiService.chatStream(request,
+                new AiServiceClient.StreamListener() {
+                    @Override
+                    public void onEvent(
+                            com.apiscope.core.model.ChatStreamEvent event) {
+                        send(emitter, event.type(), event.data());
+                    }
 
-        // Flux.defer: retrieval/LLM setup happens on subscription, so a
-        // synchronous failure becomes an SSE error event instead of an
-        // HTTP 500 before the stream starts.
-        Flux<ServerSentEvent<String>> sseFlux = Flux.defer(() -> chatPort.streamEvents(request))
-                .map(event -> ServerSentEvent.<String>builder()
-                        .event(event.type()).data(event.data()).build())
-                .concatWith(Flux.just(ServerSentEvent.<String>builder()
-                        .event("done").data("[DONE]").build()))
-                .onErrorResume(ex -> {
-                    log.error("[APIScope] Streaming error: {}",
-                            ex.getClass().getSimpleName(), ex);
-                    return Flux.just(ServerSentEvent.<String>builder()
-                            .event("error")
-                            .data(ApiScopeChatService.errorJson())
-                            .build());
-                });
+                    @Override
+                    public void onError(AiServiceException ex) {
+                        log.warn("[APIScope] Streaming chat failed ({}).",
+                                ex.kind());
+                        send(emitter, "error",
+                                "{\"error\":\""
+                                        + JsonEscapes.escape(ex.getMessage())
+                                        + "\",\"kind\":\""
+                                        + JsonEscapes.escape(ex.kind())
+                                        + "\"}");
+                        emitter.complete();
+                    }
 
-        return ResponseEntity.ok()
-                .contentType(MediaType.TEXT_EVENT_STREAM)
-                .body(sseFlux);
+                    @Override
+                    public void onComplete() {
+                        send(emitter, "done", "[DONE]");
+                        emitter.complete();
+                    }
+                }));
+        return emitter;
+    }
+
+    private void send(SseEmitter emitter, String event, String data) {
+        try {
+            emitter.send(SseEmitter.event().name(event).data(data));
+        } catch (IOException | RuntimeException ex) {
+            // Client went away mid-stream; completing triggers the
+            // cancel handle registered above.
+            emitter.completeWithError(ex);
+        }
     }
 }

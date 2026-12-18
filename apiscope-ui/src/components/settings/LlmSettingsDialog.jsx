@@ -18,8 +18,9 @@ import UsageSection from './UsageSection'
  * provider/model/API key from the frontend, fetch-and-choose models,
  * and see usage counters.
  *
- * Runtime configuration is held in backend memory only — restarting
- * the app reverts to apiscope.llm.* properties — and the copy says so.
+ * Configuration lives in the AI service (applied through this dialog
+ * or its own configuration); this Java app stores no provider settings
+ * or keys — and the copy says so.
  * Mutating actions are protected by default; a 403 opens the shared
  * admin-token prompt and retries the pending action once.
  */
@@ -167,9 +168,9 @@ export default function LlmSettingsDialog({ onClose }) {
             </h2>
             <p className="mt-0.5 text-sm text-slate-400">
               Configure the chat and embedding provider, model, and API key
-              from here. Settings apply immediately, are kept in backend
-              memory only, and revert to application properties on restart.
-              Use HTTPS when this UI is reachable beyond your own machine.
+              from here. Settings apply immediately in the AI service;
+              this app stores no keys. Use HTTPS when this UI is
+              reachable beyond your own machine.
             </p>
           </div>
           <button
@@ -216,13 +217,9 @@ export default function LlmSettingsDialog({ onClose }) {
           {disabled && (
             <Notice tone="warning" title="Runtime LLM configuration is disabled">
               <p>
-                This app set{' '}
-                <code className="font-mono text-xs">
-                  apiscope.llm.runtime-config-enabled=false
-                </code>
-                , so provider, model, and keys can only be changed via
-                application properties and a restart. Usage counters below
-                still work.
+                The AI service reports runtime configuration as disabled,
+                so provider, model, and keys can only be changed in the
+                AI service configuration. Usage counters below still work.
               </p>
             </Notice>
           )}

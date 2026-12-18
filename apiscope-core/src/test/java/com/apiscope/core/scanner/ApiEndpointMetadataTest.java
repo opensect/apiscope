@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Unit tests for {@link ApiEndpointMetadata}.
  *
  * <p>These tests verify that the record's data is stored correctly and
- * that {@link ApiEndpointMetadata#toLlmReadableText()} produces output
+ * that {@link ApiEndpointMetadata#toDocumentText()} produces output
  * that contains all required pieces of information for the LLM prompt.</p>
  *
  * <p>Because {@code ApiEndpointMetadata} is a pure Java record (no Spring,
@@ -50,8 +50,8 @@ class ApiEndpointMetadataTest {
     }
 
     @Test
-    @DisplayName("toLlmReadableText() contains all key endpoint details")
-    void toLlmReadableText_containsAllDetails() {
+    @DisplayName("toDocumentText() contains all key endpoint details")
+    void toDocumentText_containsAllDetails() {
         // GIVEN: an endpoint metadata object
         ApiEndpointMetadata meta = new ApiEndpointMetadata(
                 "/api/payments", "DELETE", "PaymentController", "cancelPayment", "Cancel a payment",
@@ -59,7 +59,7 @@ class ApiEndpointMetadataTest {
         );
 
         // WHEN: we generate the LLM-readable text
-        String text = meta.toLlmReadableText();
+        String text = meta.toDocumentText();
 
         // THEN: all important details appear in the output.
         // The LLM relies on this text to answer questions correctly.
@@ -71,8 +71,8 @@ class ApiEndpointMetadataTest {
     }
 
     @Test
-    @DisplayName("toLlmReadableText() includes request body fields when known")
-    void toLlmReadableText_includesRequestBodyFields() {
+    @DisplayName("toDocumentText() includes request body fields when known")
+    void toDocumentText_includesRequestBodyFields() {
         ApiEndpointMetadata meta = new ApiEndpointMetadata(
                 "/api/users", "POST", "UserController", "com.example", "createUser",
                 "Create user", List.of(), List.of(), List.of(), "CreateUserRequest",
@@ -81,15 +81,15 @@ class ApiEndpointMetadataTest {
                                 List.of(new ApiEndpointMetadata.RequestBodyField("city", "String")))),
                 "UserResponse");
 
-        assertThat(meta.toLlmReadableText())
+        assertThat(meta.toDocumentText())
                 .contains("email (String)")
                 .contains("address.city (String)");
         assertThat(meta.controllerPackage()).isEqualTo("com.example");
     }
 
     @Test
-    @DisplayName("toLlmReadableText() includes HTTP method and path in the same line")
-    void toLlmReadableText_includesMethodAndPathTogether() {
+    @DisplayName("toDocumentText() includes HTTP method and path in the same line")
+    void toDocumentText_includesMethodAndPathTogether() {
         // GIVEN: a GET endpoint
         ApiEndpointMetadata meta = new ApiEndpointMetadata(
                 "/api/orders", "GET", "OrderController", "listOrders", "List all orders",
@@ -97,7 +97,7 @@ class ApiEndpointMetadataTest {
         );
 
         // WHEN
-        String text = meta.toLlmReadableText();
+        String text = meta.toDocumentText();
 
         // THEN: the method and path appear together (as [GET] /api/orders)
         // This is important for the LLM to understand it as a single endpoint identity.
