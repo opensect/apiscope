@@ -32,10 +32,14 @@ class ApiScopePropertiesTest {
     }
 
     @Test
-    @DisplayName("AI service defaults: enabled, loopback base URL, no token")
+    @DisplayName("AI service defaults: embedded mode, loopback base URL, no token")
     void defaults_aiService() {
         var ai = defaults().aiService();
         assertThat(ai.enabled()).isTrue();
+        assertThat(ai.effectiveMode())
+                .isEqualTo(ApiScopeProperties.AiService.Mode.EMBEDDED);
+        assertThat(ai.embedded().lazy()).isFalse();
+        assertThat(ai.embedded().installDependencies()).isTrue();
         assertThat(ai.baseUrl()).isEqualTo("http://127.0.0.1:8765");
         assertThat(ai.token()).isNull();
         assertThat(ai.connectTimeoutSeconds()).isEqualTo(2);
@@ -126,4 +130,18 @@ class ApiScopePropertiesTest {
                                 List.of(), null, Double.NaN, 10000, 2))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    @DisplayName("custom base URL or token without mode migrates to external")
+    void aiServiceModeMigration() {
+        var custom = new ApiScopeProperties.AiService(true,
+                "http://127.0.0.1:9999", null, 2, 120, 300, 2, 5, 5, 60, 0);
+        assertThat(custom.effectiveMode())
+                .isEqualTo(ApiScopeProperties.AiService.Mode.EXTERNAL);
+        var disabled = new ApiScopeProperties.AiService(false,
+                "http://127.0.0.1:8765", null, 2, 120, 300, 2, 5, 5, 60, 0);
+        assertThat(disabled.effectiveMode())
+                .isEqualTo(ApiScopeProperties.AiService.Mode.DISABLED);
+    }
 }
+

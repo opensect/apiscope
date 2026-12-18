@@ -38,8 +38,7 @@ export default function BearerTokenRow({ token, onTokenChange }) {
             autoComplete="off"
             value={token}
             onChange={(event) => onTokenChange(event.target.value)}
-            placeholder="Paste JWT / bearer token — kept in memory only, cleared on reload"
-            className="min-w-0 flex-1 rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-emerald-200 placeholder:font-sans placeholder:text-slate-400 focus:border-emerald-500/60"
+            className="min-w-0 flex-1 rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-emerald-200 focus:border-emerald-500/60"
           />
           {token && (
             <button
@@ -54,7 +53,8 @@ export default function BearerTokenRow({ token, onTokenChange }) {
       )}
       {expanded && (
         <p className="w-full text-xs text-slate-400">
-          Sent as the Authorization header when you use “Try it out”, Flow
+          Paste a JWT / bearer token. Sent as the Authorization
+          header when you use “Try it out”, Flow
           Tracer or API Testing. Kept in memory only and cleared on page
           reload — it is never saved to browser storage.
         </p>

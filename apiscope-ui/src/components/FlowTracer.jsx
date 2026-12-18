@@ -25,7 +25,7 @@ import { extractPathParams, missingRequired } from '../utils/pathParams'
 import { isSecretName } from '../utils/secretName'
 
 const inputClass =
-  'rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60 disabled:cursor-not-allowed disabled:opacity-60'
+  'rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 focus:border-violet-500/60 disabled:cursor-not-allowed disabled:opacity-60'
 const labelClass = 'text-xs font-semibold tracking-widest text-slate-300 uppercase'
 
 function HowItWorks() {
@@ -228,7 +228,6 @@ export default function FlowTracer({ active = true }) {
         onChange={(event) =>
           setValues((prev) => ({ ...prev, [param]: event.target.value }))
         }
-        placeholder={param}
         disabled={isRunning}
         className={`${inputClass} w-36`}
       />
@@ -530,8 +529,7 @@ export default function FlowTracer({ active = true }) {
                         rows={5}
                         spellCheck={false}
                         disabled={isRunning}
-                        placeholder={'{\n  \n}'}
-                        className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-ink-950 px-3 py-2.5 font-mono text-sm text-emerald-200 placeholder:text-slate-400 focus:border-violet-500/60 disabled:opacity-60"
+                        className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-ink-950 px-3 py-2.5 font-mono text-sm text-emerald-200 focus:border-violet-500/60 disabled:opacity-60"
                       />
                     </div>
                   )}

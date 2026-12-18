@@ -3,13 +3,16 @@
 Full-set sync semantics: the Java app sends the complete document
 set; new/changed documents are embedded (vectors reused for
 unchanged id + text hash under the same embedding identity), missing
-documents are deleted, and the result is persisted. Indexing runs in
-the background with ``empty|indexing|ready|failed`` transitions;
-syncs arriving mid-index queue behind the running job (latest full
-set wins) so an embedding change always ends with a single-model
-index. If the embedding provider is down the state is ``failed``
-with a plain-English error and the documents are retained for
-reindex; any previously indexed set keeps serving retrieval.
+documents are deleted, and the result is persisted to the
+SQLite/sqlite-vec store in one transaction. The store loads in the
+background at startup (``/health`` answers immediately, ``/ready``
+waits for the load); indexing runs in the background with
+``empty|indexing|ready|failed`` transitions; syncs arriving
+mid-index queue behind the running job (latest full set wins) so an
+embedding change always ends with a single-model index. If the
+embedding provider is down the state is ``failed`` with a
+plain-English error and the documents are retained for reindex;
+any previously indexed set keeps serving retrieval.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from typing import Optional
 
 from ..llm.runtime_config import RuntimeLlmConfig
 from .documents import Document, IndexedDocument, fingerprint
-from .store import VectorStoreFile
+from .store import StoreError, VectorStorePort
 
 log = logging.getLogger("apiscope_ai.index")
 
@@ -36,10 +39,11 @@ class _Job:
 
 class IndexService:
     def __init__(self, runtime: RuntimeLlmConfig,
-                 store: VectorStoreFile) -> None:
+                 store: VectorStorePort, metrics=None) -> None:
         self._runtime = runtime
         self._store = store
-        self._state = "empty"
+        self._metrics = metrics
+        self._state = "indexing"
         self._error: Optional[str] = None
         self._last_indexed_at: Optional[str] = None
         self._retained: list[Document] = []
@@ -49,26 +53,11 @@ class IndexService:
         self._pending: Optional[_Job] = None
         self._wakeup = asyncio.Event()
         self._worker: Optional[asyncio.Task] = None
-        self._load_from_disk()
+        self._loading = True
+        self._loaded = asyncio.Event()
+        self._sync_arrived = False
 
     # -- startup ------------------------------------------------------------
-
-    def _load_from_disk(self) -> None:
-        loaded = self._store.load(self._runtime.embedding_identity())
-        if loaded.trusted:
-            self._indexed = loaded.trusted
-            self._retained = [item.document for item in loaded.trusted]
-            self._indexed_fingerprint = loaded.fingerprint
-            self._vector_identity = self._runtime.embedding_identity()
-            self._state = "ready"
-            log.info("Vector store loaded: %d documents",
-                     len(self._indexed))
-        elif loaded.retained:
-            # Identity changed / marker missing: re-embed retained docs.
-            self._retained = loaded.retained
-            self._pending = _Job(documents=None, fingerprint=None,
-                                 force=True)
-            self._state = "indexing"
 
     async def start(self) -> None:
         if self._worker is None:
@@ -83,6 +72,61 @@ class IndexService:
             except asyncio.CancelledError:
                 pass
             self._worker = None
+        # Graceful shutdown: checkpoint the WAL and close the DB so
+        # the file on disk is complete for the next start.
+        await asyncio.to_thread(self._store.flush)
+        await asyncio.to_thread(self._store.close)
+
+    @property
+    def loading(self) -> bool:
+        return self._loading
+
+    async def wait_loaded(self) -> None:
+        """Wait for the startup store load (chat path; load is local)."""
+        if self._loading:
+            await self._loaded.wait()
+
+    async def _load_from_disk(self) -> None:
+        try:
+            loaded = await asyncio.to_thread(
+                self._store.load, self._runtime.embedding_identity())
+        except StoreError as error:
+            self._loading = False
+            self._loaded.set()
+            self._fail(str(error))
+            return
+        except Exception:
+            log.exception("Vector store load failed")
+            self._loading = False
+            self._loaded.set()
+            self._fail("The vector database could not be loaded — "
+                       "check APISCOPE_SQLITE_VEC_PATH, then reindex.")
+            return
+        if loaded.recovered and self._metrics is not None:
+            self._metrics.record_store_recovery()
+        if loaded.trusted:
+            self._indexed = loaded.trusted
+            if not self._sync_arrived:
+                self._retained = [item.document
+                                  for item in loaded.trusted]
+            self._indexed_fingerprint = loaded.fingerprint
+            self._vector_identity = self._runtime.embedding_identity()
+            if self._pending is None:
+                self._state = "ready"
+            log.info("Vector store loaded: %d documents",
+                     len(self._indexed))
+        elif loaded.retained:
+            # Identity changed: re-embed retained docs.
+            if not self._sync_arrived:
+                self._retained = loaded.retained
+            if self._pending is None:
+                self._pending = _Job(documents=None, fingerprint=None,
+                                     force=True)
+            self._state = "indexing"
+        elif self._pending is None:
+            self._state = "empty"
+        self._loading = False
+        self._loaded.set()
 
     # -- status ---------------------------------------------------------------
 
@@ -104,6 +148,14 @@ class IndexService:
     def state(self) -> str:
         return self._state
 
+    @property
+    def document_count(self) -> int:
+        return len(self._indexed)
+
+    @property
+    def retained_document_count(self) -> int:
+        return len(self._retained)
+
     def indexed_documents(self) -> list[IndexedDocument]:
         return list(self._indexed)
 
@@ -117,6 +169,7 @@ class IndexService:
         ``force`` re-embeds every document in the same single job
         (manual reindex), instead of sync-then-reindex embedding twice.
         """
+        self._sync_arrived = True
         deduped: dict[str, Document] = {}
         for document in documents:
             deduped[document.id] = document
@@ -146,6 +199,7 @@ class IndexService:
     # -- worker -----------------------------------------------------------------
 
     async def _run_worker(self) -> None:
+        await self._load_from_disk()
         while True:
             await self._wakeup.wait()
             self._wakeup.clear()
@@ -162,7 +216,7 @@ class IndexService:
             self._indexed = []
             self._indexed_fingerprint = job_fingerprint
             self._vector_identity = self._runtime.embedding_identity()
-            if not self._persist(job_fingerprint):
+            if not await self._persist(job_fingerprint, set()):
                 return
             self._state = "empty"
             self._error = None
@@ -185,6 +239,7 @@ class IndexService:
         if not job.force and identity == self._vector_identity:
             reusable = {item.document.id: item for item in self._indexed}
         indexed: list[IndexedDocument] = []
+        changed_ids: set[str] = set()
         try:
             for document in documents:
                 previous = reusable.get(document.id)
@@ -192,11 +247,16 @@ class IndexService:
                         and previous.document.hash == document.hash:
                     indexed.append(IndexedDocument(
                         document=document, vector=previous.vector))
+                    if previous.document.metadata != document.metadata:
+                        # Vector reused, but stored metadata is stale.
+                        changed_ids.add(document.id)
                     continue
                 result = await embedding_client.embed(
-                    document.text, record_tokens=False)
+                    document.text, record_tokens=False,
+                    bypass_cache=job.force)
                 indexed.append(IndexedDocument(
                     document=document, vector=tuple(result.vector)))
+                changed_ids.add(document.id)
         except Exception as ex:
             log.warning("Embedding failed during indexing: %s",
                         type(ex).__name__)
@@ -205,10 +265,12 @@ class IndexService:
                        "settings, then reindex. The documents are kept "
                        "for the next reindex.")
             return
+        previous_indexed = self._indexed
         self._indexed = indexed
         self._indexed_fingerprint = job_fingerprint
         self._vector_identity = identity
-        if not self._persist(job_fingerprint):
+        if not await self._persist(job_fingerprint, changed_ids):
+            self._indexed = previous_indexed
             return  # _persist recorded the failure
         self._state = "ready"
         self._error = None
@@ -216,26 +278,36 @@ class IndexService:
             .replace("+00:00", "Z")
         log.info("Indexed %d endpoint documents", len(indexed))
 
-    def _persist(self, job_fingerprint: str) -> bool:
+    async def _persist(self, job_fingerprint: str,
+                       changed_ids: set[str]) -> bool:
         try:
-            self._store.save(self._indexed)
-        except OSError:
-            log.warning("Could not save the vector store")
-            self._fail("Could not save the vector store — check that "
-                       "APISCOPE_VECTOR_STORE_PATH points at a writable "
-                       "location, then reindex.")
-            return False
-        try:
-            self._store.write_marker(
+            await asyncio.to_thread(
+                self._store.sync, list(self._indexed), changed_ids,
                 job_fingerprint,
-                self._vector_identity or self._runtime.embedding_identity(),
-                [item.document.id for item in self._indexed])
-        except OSError:
-            # Not fatal: the store itself is updated. Delete any previous
-            # marker so a stale one cannot vouch for the new store.
-            self._store.delete_marker()
-            log.warning("Could not write vector store marker")
+                self._vector_identity
+                or self._runtime.embedding_identity())
+        except StoreError as error:
+            log.warning("Could not save the vector store")
+            self._fail(str(error))
+            return False
         return True
+
+    async def query_similar(
+            self, vector: list[float], limit: int
+            ) -> Optional[list[tuple[IndexedDocument, float]]]:
+        """sqlite-vec KNN over the indexed set, best first.
+
+        None means KNN could not answer (dimension change in
+        flight); retrieval then falls back to in-memory scoring.
+        """
+        if self._loading or not self._indexed:
+            return []
+        rows = await asyncio.to_thread(self._store.query, vector, limit)
+        if rows is None:
+            return None
+        by_id = {item.document.id: item for item in self._indexed}
+        return [(by_id[doc_id], similarity)
+                for doc_id, similarity in rows if doc_id in by_id]
 
     def _fail(self, message: str) -> None:
         self._state = "failed"

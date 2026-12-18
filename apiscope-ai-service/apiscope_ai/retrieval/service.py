@@ -1,4 +1,4 @@
-"""Hybrid retrieval: BM25 + vector similarity, RRF fused, reranked.
+"""Hybrid retrieval: BM25 + sqlite-vec KNN cosine, RRF fused, reranked.
 
 Port of Java ``RetrievalService``: candidates from keyword and
 vector rankings are fused with reciprocal rank fusion (ranks are the
@@ -88,10 +88,16 @@ def _cosine(first: tuple[float, ...], second: tuple[float, ...]) -> float:
 
 class RetrievalService:
     def __init__(self, settings: Settings, runtime: RuntimeLlmConfig,
-                 keyword_scorer: KeywordScorer | None = None) -> None:
+                 keyword_scorer: KeywordScorer | None = None,
+                 vector_index=None) -> None:
+        # vector_index: optional port with async query_similar(
+        # vector, limit) -> [(IndexedDocument, similarity)] | None.
+        # None (unit tests, KNN unavailable) falls back to in-memory
+        # cosine over the indexed set — same scores, same ranking.
         self._settings = settings
         self._runtime = runtime
         self._keyword = keyword_scorer or KeywordScorer()
+        self._vector_index = vector_index
 
     async def retrieve(self, query: str,
                        indexed: list[IndexedDocument]
@@ -149,10 +155,18 @@ class RetrievalService:
             log.warning("Vector search failed, keyword-only retrieval: %s",
                         type(ex).__name__)
             return ranking
-        query_vector = tuple(result.vector)
-        scored = sorted(
-            ((_cosine(query_vector, item.vector), item) for item in indexed),
-            key=lambda pair: pair[0], reverse=True)[:pool]
+        scored = None
+        if self._vector_index is not None:
+            knn = await self._vector_index.query_similar(
+                list(result.vector), pool)
+            if knn is not None:
+                scored = [(similarity, item) for item, similarity in knn]
+        if scored is None:
+            query_vector = tuple(result.vector)
+            scored = sorted(
+                ((_cosine(query_vector, item.vector), item)
+                 for item in indexed),
+                key=lambda pair: pair[0], reverse=True)[:pool]
         for similarity, item in scored:
             document = item.document
             if document.http_method is None or document.path is None:

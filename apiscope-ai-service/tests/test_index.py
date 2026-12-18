@@ -1,7 +1,5 @@
 """Documents sync reuse/delete, failure retention, persistence."""
 
-import json
-
 from conftest import make_document, sync_documents, wait_for_state
 
 
@@ -72,59 +70,45 @@ def test_empty_sync_clears_index(make_client):
     assert status["documentCount"] == 0
 
 
-def test_persistence_and_marker_across_restart(make_client, tmp_path,
-                                               fake):
+def test_persistence_across_restart(make_client, tmp_path, fake):
     client = make_client()
     sync_documents(client, [make_document()])
     wait_for_state(client, "ready")
-    store = tmp_path / "store.json"
-    marker = tmp_path / "store.json.meta"
-    assert store.is_file() and marker.is_file()
-    assert "embedding=ollama|nomic-embed-text" in marker.read_text()
-    payload = json.loads(store.read_text())
-    assert payload["documents"][0]["id"] == "doc-1"
+    assert (tmp_path / "store.db").is_file()
 
     embeds_before = fake.count("/api/embed")
+    client.close()  # a real restart: one process owns the DB file
     restarted = make_client()
-    status = restarted.get("/internal/v1/index").json()
-    assert status["state"] == "ready"
+    status = wait_for_state(restarted, "ready")
     assert status["documentCount"] == 1
     assert fake.count("/api/embed") == embeds_before  # trusted, no re-embed
 
 
-def test_identity_change_quarantines_and_reembeds(make_client, tmp_path,
-                                                  fake):
+def test_identity_change_reembeds_retained(make_client, tmp_path, fake):
     client = make_client()
     sync_documents(client, [make_document()])
     wait_for_state(client, "ready")
+    embeds_before = fake.count("/api/embed")
+    client.close()
 
     restarted = make_client(env={
         "APISCOPE_LLM_EMBEDDING_MODEL": "mxbai-embed-large"})
     status = wait_for_state(restarted, "ready")
     assert status["documentCount"] == 1
     assert status["embedding"]["model"] == "mxbai-embed-large"
-    quarantined = list(tmp_path.glob("store.json.quarantined-*"))
-    assert len(quarantined) == 1
-    assert "embedding=ollama|mxbai-embed-large" in \
-        (tmp_path / "store.json.meta").read_text()
+    # Retained document re-embedded under the new identity.
+    assert fake.count("/api/embed") == embeds_before + 1
 
 
 def test_corrupt_store_quarantined(make_client, tmp_path):
-    (tmp_path / "store.json").write_text("{not json")
+    (tmp_path / "store.db").write_bytes(b"not a sqlite database" * 64)
     client = make_client()
-    status = client.get("/internal/v1/index").json()
-    assert status["state"] == "empty"
-    assert list(tmp_path.glob("store.json.quarantined-*"))
-
-
-def test_missing_marker_quarantines_and_reembeds(make_client, tmp_path):
-    client = make_client()
+    status = wait_for_state(client, "empty")
+    assert status["documentCount"] == 0
+    assert list(tmp_path.glob("store.db.quarantined-*"))
+    # Recovery: a fresh sync works on the recreated DB.
     sync_documents(client, [make_document()])
-    wait_for_state(client, "ready")
-    (tmp_path / "store.json.meta").unlink()
-    restarted = make_client()
-    wait_for_state(restarted, "ready")
-    assert list(tmp_path.glob("store.json.quarantined-*"))
+    assert wait_for_state(client, "ready")["documentCount"] == 1
 
 
 def test_force_sync_reembeds_unchanged_in_one_job(make_client, fake):

@@ -108,6 +108,7 @@ class ChatService:
 
     async def answer(self, question: str, history: list[dict]) -> dict:
         safe_question = sanitize(question)
+        await self._index.wait_loaded()
         client = self._require_client()
         self._require_index_ready()
         retrieved = await self._retrieve(safe_question, history)
@@ -134,6 +135,7 @@ class ChatService:
         ``error`` event carrying ``{error, kind}`` JSON.
         """
         safe_question = sanitize(question)
+        await self._index.wait_loaded()
         try:
             client = self._require_client()
             self._require_index_ready()

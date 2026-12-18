@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { executeTestRequest, generateMockData } from '../api/testing'
 import { BODY_METHODS } from '../api/tryItApi'
 import {
@@ -9,6 +9,7 @@ import {
 } from './apiTesterHelpers'
 import { LIMITS } from '../constants/config'
 import { useTokens } from './useTokens'
+import { useStatus } from './useStatus'
 import { isSecretName } from '../utils/secretName'
 import { missingRequired } from '../utils/pathParams'
 
@@ -50,6 +51,13 @@ function scrubBodySecrets(body) {
  */
 export function useApiTester() {
   const { adminToken, setAdminToken } = useTokens()
+  const { status } = useStatus()
+  // Last known aiService block, for mock-error copy only (ref, so the
+  // status poll does not recreate the tester callbacks).
+  const aiServiceRef = useRef(null)
+  useEffect(() => {
+    aiServiceRef.current = status?.aiService ?? null
+  }, [status?.aiService])
   const [endpoint, setEndpoint] = useState(null)
   const [pathParams, setPathParams] = useState({})
   const [queryParams, setQueryParams] = useState({})
@@ -157,7 +165,7 @@ export function useApiTester() {
         return
       }
       // Typed values are untouched — only the error notice changes.
-      setMock({ phase: 'error', notice: describeMockError(err) })
+      setMock({ phase: 'error', notice: describeMockError(err, aiServiceRef.current) })
     } finally {
       setBusyBoth(false)
     }

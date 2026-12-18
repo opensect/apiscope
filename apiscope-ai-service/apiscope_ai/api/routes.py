@@ -1,7 +1,10 @@
 """Internal API routes (exact contract the Java client is built to).
 
-- ``GET  /health`` — unauthenticated, minimal ``{status:"ok"}``.
+- ``GET  /health`` — unauthenticated liveness, minimal ``{status:"ok"}``.
+- ``GET  /ready`` — unauthenticated readiness: 200 once startup load
+  finished, 503 while loading/shutting down.
 - ``GET  /internal/v1/index`` — state + effective chat/embedding.
+- ``GET  /internal/v1/metrics`` — counters (authenticated).
 - ``POST /internal/v1/documents/sync`` — full-set sync, 202.
 - ``POST /internal/v1/index/reindex`` — re-embed retained docs, 202.
 - ``POST /internal/v1/chat`` / ``/chat/stream`` (SSE).
@@ -11,49 +14,59 @@
   and ``.../clear`` (embedding changes trigger a background reindex).
 - ``GET  /internal/v1/usage``; ``POST .../usage/reset``.
 
-Every error answers plain-English ``{error, kind}``.
+Every error answers plain-English ``{error, kind}``. Auth and body
+caps are enforced by the ASGI layer before these handlers run.
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-
 from ..errors import validation_error
 from ..index.documents import Document
 from ..mock.endpoint import parse_endpoint
 from ..services import Services
-from .auth import require_token
-from .schemas import (ApplyConfigRequest, ChatRequest,
-                      DocumentsSyncRequest, MockDataRequest, ModelsRequest)
+from .asgi import Request, Response, Router
+from .schemas import (parse_apply_config_request, parse_chat_request,
+                      parse_documents_sync, parse_json_body,
+                      parse_mock_data_request, parse_models_request)
 
 MAX_PROVIDER_LENGTH = 50
 MAX_API_KEY_LENGTH = 4096
 MAX_MOCK_PATH_LENGTH = 1000
 
 
-def build_router(services: Services) -> APIRouter:
-    router = APIRouter()
-    token = services.settings.token
+def build_router(services: Services) -> Router:
+    router = Router()
 
-    def guard(request: Request) -> None:
-        require_token(request, token)
+    async def health(_request: Request) -> Response:
+        return Response.json({"status": "ok"})
 
-    @router.get("/health")
-    async def health() -> dict:
-        return {"status": "ok"}
+    async def ready(_request: Request) -> Response:
+        if services.ready:
+            return Response.json(
+                {"status": "ready",
+                 "indexState": services.index.state})
+        return Response.json(
+            {"status": "not-ready",
+             "indexState": services.index.state}, status=503)
 
-    @router.get("/internal/v1/index")
-    async def index_status(request: Request) -> dict:
-        guard(request)
-        return services.index.status()
+    async def index_status(_request: Request) -> Response:
+        return Response.json(services.index.status())
 
-    @router.post("/internal/v1/documents/sync", status_code=202)
-    async def documents_sync(request: Request,
-                             body: DocumentsSyncRequest) -> JSONResponse:
-        guard(request)
+    async def metrics(_request: Request) -> Response:
+        payload = services.metrics.snapshot()
+        payload["index"] = {
+            "state": services.index.state,
+            "documentCount": services.index.document_count,
+            "retainedDocumentCount":
+                services.index.retained_document_count,
+        }
+        payload["ready"] = services.ready
+        return Response.json(payload)
+
+    async def documents_sync(request: Request) -> Response:
+        body = parse_documents_sync(parse_json_body(request.body))
         documents = [
             Document(id=item.id, text=item.text,
                      metadata=dict(item.metadata or {}))
@@ -61,41 +74,37 @@ def build_router(services: Services) -> APIRouter:
         ]
         result = services.index.sync(documents, body.fingerprint,
                                      force=body.force)
-        return JSONResponse(status_code=202, content=result)
+        return Response.json(result, status=202)
 
-    @router.post("/internal/v1/index/reindex", status_code=202)
-    async def reindex(request: Request) -> JSONResponse:
-        guard(request)
-        return JSONResponse(status_code=202,
-                            content=services.index.reindex())
+    async def reindex(_request: Request) -> Response:
+        return Response.json(services.index.reindex(), status=202)
 
-    @router.post("/internal/v1/chat")
-    async def chat(request: Request, body: ChatRequest) -> dict:
-        guard(request)
-        history = [turn.model_dump() for turn in body.history]
-        return await services.chat.answer(body.question, history)
+    async def chat(request: Request) -> Response:
+        body = parse_chat_request(parse_json_body(request.body))
+        history = [{"role": turn.role, "content": turn.content}
+                   for turn in body.history]
+        return Response.json(
+            await services.chat.answer(body.question, history))
 
-    @router.post("/internal/v1/chat/stream")
-    async def chat_stream(request: Request,
-                          body: ChatRequest) -> StreamingResponse:
-        guard(request)
-        history = [turn.model_dump() for turn in body.history]
+    async def chat_stream(request: Request) -> Response:
+        body = parse_chat_request(parse_json_body(request.body))
+        history = [{"role": turn.role, "content": turn.content}
+                   for turn in body.history]
 
         async def events():
             async for event_type, data in services.chat.stream_events(
                     body.question, history):
-                yield _sse(event_type, data)
-            yield _sse("done", "[DONE]")
+                yield _sse(event_type, data).encode("utf-8")
+            yield _sse("done", "[DONE]").encode("utf-8")
 
-        return StreamingResponse(
-            events(), media_type="text/event-stream",
+        return Response(
+            stream=events(),
+            content_type="text/event-stream; charset=utf-8",
             headers={"Cache-Control": "no-cache",
                      "X-Accel-Buffering": "no"})
 
-    @router.post("/internal/v1/mock-data")
-    async def mock_data(request: Request,
-                        body: MockDataRequest) -> dict:
-        guard(request)
+    async def mock_data(request: Request) -> Response:
+        body = parse_mock_data_request(parse_json_body(request.body))
         endpoint = parse_endpoint(body.endpoint)
         if endpoint.http_method and len(endpoint.http_method) > 10:
             raise validation_error("httpMethod is too long.")
@@ -105,60 +114,53 @@ def build_router(services: Services) -> APIRouter:
                 or not endpoint.path or not endpoint.path.strip():
             raise validation_error(
                 "endpoint.httpMethod and endpoint.path are required.")
-        return await services.mock_data.generate(endpoint)
+        return Response.json(await services.mock_data.generate(endpoint))
 
-    @router.get("/internal/v1/models")
-    async def models(request: Request,
-                     provider: Optional[str] = None) -> dict:
-        guard(request)
+    async def models(request: Request) -> Response:
+        provider = request.query.get("provider")
         _check_provider_length(provider)
-        return await services.catalogs.list_models(provider)
+        return Response.json(
+            await services.catalogs.list_models(provider))
 
-    @router.post("/internal/v1/models")
-    async def models_with_entered_key(
-            request: Request,
-            body: Optional[ModelsRequest] = None) -> dict:
-        guard(request)
+    async def models_with_entered_key(request: Request) -> Response:
+        body = parse_models_request(
+            parse_json_body(request.body, optional=True))
         provider = body.provider if body else None
-        api_key = body.apiKey if body else None
+        api_key = body.api_key if body else None
         _check_provider_length(provider)
         if api_key is not None and len(api_key) > MAX_API_KEY_LENGTH:
             raise validation_error(
                 "The API key is too long. Check you pasted only the key.")
-        return await services.catalogs.list_models(provider, api_key)
+        return Response.json(
+            await services.catalogs.list_models(provider, api_key))
 
-    @router.get("/internal/v1/config")
-    async def config(request: Request) -> dict:
-        guard(request)
-        return services.runtime.view()
+    async def config(_request: Request) -> Response:
+        return Response.json(services.runtime.view())
 
-    @router.post("/internal/v1/config/chat")
-    async def apply_chat(request: Request,
-                         body: Optional[ApplyConfigRequest] = None) -> dict:
-        guard(request)
+    async def apply_chat(request: Request) -> Response:
+        body = parse_apply_config_request(
+            parse_json_body(request.body, optional=True))
         side = services.runtime.apply_chat(
             body.provider if body else None,
             body.model if body else None,
-            body.apiKey if body else None)
-        return {
+            body.api_key if body else None)
+        return Response.json({
             "side": side,
             "message": f"Chat is now using {side['provider']} "
                        f"({side['model']}). This is kept in memory only "
                        "— restarting the AI service reverts to the "
                        "environment configuration.",
-        }
+        })
 
-    @router.post("/internal/v1/config/embedding")
-    async def apply_embedding(
-            request: Request,
-            body: Optional[ApplyConfigRequest] = None) -> dict:
-        guard(request)
+    async def apply_embedding(request: Request) -> Response:
+        body = parse_apply_config_request(
+            parse_json_body(request.body, optional=True))
         side = services.runtime.apply_embedding(
             body.provider if body else None,
             body.model if body else None,
-            body.apiKey if body else None)
+            body.api_key if body else None)
         services.index.reindex()
-        return {
+        return Response.json({
             "side": side,
             "reindexTriggered": True,
             "message": f"Embeddings are now using {side['provider']} "
@@ -166,43 +168,56 @@ def build_router(services: Services) -> APIRouter:
                        "background — AI Chat shows the index state. "
                        "Kept in memory only; restart reverts to the "
                        "environment configuration.",
-        }
+        })
 
-    @router.post("/internal/v1/config/chat/clear")
-    async def clear_chat(request: Request) -> dict:
-        guard(request)
+    async def clear_chat(_request: Request) -> Response:
         side = services.runtime.clear_chat()
-        return {
+        return Response.json({
             "side": side,
             "message": "Runtime chat configuration cleared — the "
                        "environment configuration applies again.",
-        }
+        })
 
-    @router.post("/internal/v1/config/embedding/clear")
-    async def clear_embedding(request: Request) -> dict:
-        guard(request)
+    async def clear_embedding(_request: Request) -> Response:
         side = services.runtime.clear_embedding()
         services.index.reindex()
-        return {
+        return Response.json({
             "side": side,
             "reindexTriggered": True,
             "message": "Runtime embedding configuration cleared — "
                        "reindexing with the environment embedding "
                        "model in the background.",
-        }
+        })
 
-    @router.get("/internal/v1/usage")
-    async def usage(request: Request) -> dict:
-        guard(request)
-        return services.usage.snapshot()
+    async def usage(_request: Request) -> Response:
+        return Response.json(services.usage.snapshot())
 
-    @router.post("/internal/v1/usage/reset")
-    async def usage_reset(request: Request) -> dict:
-        guard(request)
+    async def usage_reset(_request: Request) -> Response:
         services.usage.reset()
-        return {"message": "LLM usage counters cleared.",
-                "usage": services.usage.snapshot()}
+        return Response.json(
+            {"message": "LLM usage counters cleared.",
+             "usage": services.usage.snapshot()})
 
+    router.add("GET", "/health", health)
+    router.add("GET", "/ready", ready)
+    router.add("GET", "/internal/v1/index", index_status)
+    router.add("GET", "/internal/v1/metrics", metrics)
+    router.add("POST", "/internal/v1/documents/sync", documents_sync,
+               large_body=True)
+    router.add("POST", "/internal/v1/index/reindex", reindex)
+    router.add("POST", "/internal/v1/chat", chat)
+    router.add("POST", "/internal/v1/chat/stream", chat_stream)
+    router.add("POST", "/internal/v1/mock-data", mock_data)
+    router.add("GET", "/internal/v1/models", models)
+    router.add("POST", "/internal/v1/models", models_with_entered_key)
+    router.add("GET", "/internal/v1/config", config)
+    router.add("POST", "/internal/v1/config/chat", apply_chat)
+    router.add("POST", "/internal/v1/config/embedding", apply_embedding)
+    router.add("POST", "/internal/v1/config/chat/clear", clear_chat)
+    router.add("POST", "/internal/v1/config/embedding/clear",
+               clear_embedding)
+    router.add("GET", "/internal/v1/usage", usage)
+    router.add("POST", "/internal/v1/usage/reset", usage_reset)
     return router
 
 

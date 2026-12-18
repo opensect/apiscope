@@ -29,6 +29,10 @@ class PropertiesBindingTest {
     void aiServiceSettings_bind() {
         ApiScopeProperties properties = bind(new MockEnvironment()
                 .withProperty("apiscope.ai-service.enabled", "false")
+                .withProperty("apiscope.ai-service.mode", "external")
+                .withProperty("apiscope.ai-service.embedded.lazy", "true")
+                .withProperty("apiscope.ai-service.embedded.port", "9998")
+                .withProperty("apiscope.ai-service.resilience.retry-max-attempts", "3")
                 .withProperty("apiscope.ai-service.base-url",
                         "http://127.0.0.1:9999/")
                 .withProperty("apiscope.ai-service.token", "shared-secret")
@@ -40,6 +44,11 @@ class PropertiesBindingTest {
 
         var ai = properties.aiService();
         assertThat(ai.enabled()).isFalse();
+        assertThat(ai.mode())
+                .isEqualTo(ApiScopeProperties.AiService.Mode.EXTERNAL);
+        assertThat(ai.embedded().lazy()).isTrue();
+        assertThat(ai.embedded().port()).isEqualTo(9998);
+        assertThat(ai.resilience().retryMaxAttempts()).isEqualTo(3);
         assertThat(ai.baseUrl()).isEqualTo("http://127.0.0.1:9999");
         assertThat(ai.token()).isEqualTo("shared-secret");
         assertThat(ai.connectTimeoutSeconds()).isEqualTo(3);

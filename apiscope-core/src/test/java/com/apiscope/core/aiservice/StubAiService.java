@@ -68,7 +68,11 @@ final class StubAiService implements AiServiceTransport {
     }
 
     ApiScopeProperties properties(boolean enabled, String token) {
-        var ai = new ApiScopeProperties.AiService(enabled, baseUrl(), token,
+        var resilience = new ApiScopeProperties.AiService.Resilience(
+                true, 5, 30, 0, 0, 0, 32, 5);
+        var ai = new ApiScopeProperties.AiService(enabled,
+                ApiScopeProperties.AiService.Mode.EXTERNAL, baseUrl(), token,
+                ApiScopeProperties.AiService.Embedded.defaults(), resilience,
                 2, 10, 10, 2, 5, 1, 2, 0);
         return new ApiScopeProperties(true,
                 new ApiScopeProperties.RateLimit(true, 20, List.of()),

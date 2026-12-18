@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
-import httpx
 
 from .base import ProviderDefinition, Side
 from .openai_compatible import OpenAiCompatibleClient
@@ -21,6 +18,6 @@ DEFINITION = ProviderDefinition(
 
 
 def create_client(side: Side, timeout_seconds: int,
-                  transport: Optional[httpx.AsyncBaseTransport] = None
+                  transport=None
                   ) -> OpenAiCompatibleClient:
     return OpenAiCompatibleClient(side, timeout_seconds, transport)

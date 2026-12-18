@@ -8,7 +8,7 @@ import { httpStatusLabel } from '../utils/errors'
 import CopyButton from './CopyButton'
 
 const inputClass =
-  'rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60 disabled:opacity-60'
+  'rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 focus:border-violet-500/60 disabled:opacity-60'
 const labelClass = 'text-xs font-semibold tracking-widest text-slate-400 uppercase'
 
 function ParamInputs({ title, hint, params, values, onChange, prefix, required }) {
@@ -34,7 +34,6 @@ function ParamInputs({ title, hint, params, values, onChange, prefix, required }
               autoComplete="off"
               value={values[param] || ''}
               onChange={(event) => onChange(param, event.target.value)}
-              placeholder={param}
               className={`${inputClass} w-36`}
             />
           </div>
@@ -136,7 +135,6 @@ export default function TryItPanel({ endpoint, token }) {
                     id={`${bodyId}-query-${param}`}
                     value={queryParams[param] || ''}
                     onChange={(event) => setQueryParam(param, event.target.value)}
-                    placeholder={`${param} (optional)`}
                     className={`${inputClass} w-40`}
                   />
                 </div>
@@ -162,8 +160,7 @@ export default function TryItPanel({ endpoint, token }) {
             onChange={(event) => setBody(event.target.value)}
             rows={5}
             spellCheck={false}
-            placeholder={'{\n  \n}'}
-            className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-ink-950 px-3 py-2.5 font-mono text-sm text-emerald-200 placeholder:text-slate-400 focus:border-violet-500/60"
+            className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-ink-950 px-3 py-2.5 font-mono text-sm text-emerald-200 focus:border-violet-500/60"
           />
           {bodyLooksInvalidJson && (
             <p role="status" className="mt-2 flex items-center gap-2 text-xs font-medium text-amber-200">

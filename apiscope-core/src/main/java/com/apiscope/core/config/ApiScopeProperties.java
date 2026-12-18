@@ -25,8 +25,12 @@ import java.util.List;
  * <pre>
  * apiscope.enabled=true
  * apiscope.ai-service.enabled=true          # false = AI features off, everything else works
- * apiscope.ai-service.base-url=http://127.0.0.1:8765
- * apiscope.ai-service.token=...             # optional; sent as X-APIScope-AI-Token
+ * apiscope.ai-service.mode=embedded         # embedded (default) | external | disabled
+ * apiscope.ai-service.base-url=http://127.0.0.1:8765 # external mode only
+ * apiscope.ai-service.token=...             # external mode; sent as X-APIScope-AI-Token
+ * apiscope.ai-service.embedded.lazy=false   # true = start on first AI use
+ * apiscope.ai-service.embedded.python-executable= # optional Python 3.11+ path/name
+ * apiscope.ai-service.embedded.cache-dir=   # optional extracted-bundle cache
  * apiscope.ai-service.connect-timeout-seconds=2
  * apiscope.ai-service.read-timeout-seconds=120
  * apiscope.ai-service.stream-timeout-seconds=300
@@ -149,31 +153,32 @@ public record ApiScopeProperties(
     }
 
     /**
-     * Connection to the separate Python APIScope AI service — maps to
+     * Connection to the Python APIScope AI service — maps to
      * {@code apiscope.ai-service.*}. Java holds no provider configuration
      * or API keys; it only forwards UI settings calls to this service.
      *
-     * <p>{@code enabled=false} turns every AI feature off (chat, mock
-     * data, model listing, settings, usage, reindex) while scanning,
+     * <p>{@code mode=embedded} (the default for a pom-only user) launches
+     * the Python service bundled in the starter JAR as a loopback child
+     * process with a random per-launch token. {@code mode=external} uses
+     * {@code base-url}/{@code token} exactly as before and is the
+     * recommended production shape. {@code mode=disabled} (or
+     * {@code enabled=false}) turns AI features off while scanning,
      * Explorer, API Testing execute, Flow, tracing and graphs keep
-     * working. A service that is down or misconfigured degrades the same
-     * way and never blocks host startup: document sync retries in the
-     * background with exponential backoff
-     * ({@code sync-retry-initial-delay-seconds} doubling up to
-     * {@code sync-retry-max-delay-seconds};
-     * {@code sync-retry-max-attempts=0} keeps retrying until the service
-     * answers, so recovery needs no Java restart).</p>
+     * working. For migration, an explicitly non-default {@code base-url}
+     * or a configured token with no mode set is treated as external.</p>
      *
-     * <p>{@code token}, when set, is sent as the
-     * {@code X-APIScope-AI-Token} header on every call and is never
-     * logged or returned. {@code statusTimeoutSeconds} /
-     * {@code statusCacheSeconds} keep the polled status endpoint cheap
-     * when the service is down.</p>
+     * <p>A service that is down, starting or misconfigured never blocks
+     * host startup: embedded startup and document sync run in the
+     * background, sync retries with exponential backoff, and recovery
+     * needs no Java restart. Tokens are never logged or returned.</p>
      */
     public record AiService(
             @DefaultValue("true") boolean enabled,
+            Mode mode,
             @DefaultValue("http://127.0.0.1:8765") @NotBlank String baseUrl,
             String token,
+            @DefaultValue @Valid Embedded embedded,
+            @DefaultValue @Valid Resilience resilience,
             @DefaultValue("2") @Min(1) @Max(60) int connectTimeoutSeconds,
             @DefaultValue("120") @Min(1) @Max(3600) int readTimeoutSeconds,
             @DefaultValue("300") @Min(1) @Max(3600) int streamTimeoutSeconds,
@@ -183,12 +188,15 @@ public record ApiScopeProperties(
             @DefaultValue("60") @Min(1) @Max(86400) int syncRetryMaxDelaySeconds,
             @DefaultValue("0") @Min(0) @Max(100000) int syncRetryMaxAttempts
     ) {
+        public static final String DEFAULT_BASE_URL = "http://127.0.0.1:8765";
+
+        @ConstructorBinding
         public AiService {
             baseUrl = baseUrl == null || baseUrl.isBlank()
-                    ? "http://127.0.0.1:8765" : stripTrailingSlashes(baseUrl.trim());
+                    ? DEFAULT_BASE_URL : stripTrailingSlashes(baseUrl.trim());
             token = token == null || token.isBlank() ? null : token.trim();
-            // Direct construction (tests) may pass zeros; normalise to the
-            // documented defaults instead of failing on unset values.
+            embedded = embedded == null ? Embedded.defaults() : embedded;
+            resilience = resilience == null ? Resilience.defaults() : resilience;
             if (connectTimeoutSeconds <= 0) connectTimeoutSeconds = 2;
             if (readTimeoutSeconds <= 0) readTimeoutSeconds = 120;
             if (streamTimeoutSeconds <= 0) streamTimeoutSeconds = 300;
@@ -202,15 +210,45 @@ public record ApiScopeProperties(
             if (syncRetryMaxAttempts < 0) syncRetryMaxAttempts = 0;
         }
 
+        /** Compatibility constructor predating embedded mode/resilience. */
+        public AiService(boolean enabled, String baseUrl, String token,
+                         int connectTimeoutSeconds, int readTimeoutSeconds,
+                         int streamTimeoutSeconds, int statusTimeoutSeconds,
+                         int statusCacheSeconds,
+                         int syncRetryInitialDelaySeconds,
+                         int syncRetryMaxDelaySeconds,
+                         int syncRetryMaxAttempts) {
+            this(enabled, null, baseUrl, token, Embedded.defaults(),
+                    Resilience.defaults(), connectTimeoutSeconds,
+                    readTimeoutSeconds, streamTimeoutSeconds,
+                    statusTimeoutSeconds, statusCacheSeconds,
+                    syncRetryInitialDelaySeconds, syncRetryMaxDelaySeconds,
+                    syncRetryMaxAttempts);
+        }
+
         public static AiService defaults() {
-            return new AiService(true, "http://127.0.0.1:8765", null,
+            return new AiService(true, null, DEFAULT_BASE_URL, null,
+                    Embedded.defaults(), Resilience.defaults(),
                     2, 120, 300, 2, 5, 5, 60, 0);
         }
 
-        /** Copy pointing at another base URL (tests, embedding). */
+        /** Effective mode after enabled/migration rules. */
+        public Mode effectiveMode() {
+            if (!enabled || mode == Mode.DISABLED) return Mode.DISABLED;
+            if (mode != null) return mode;
+            boolean externalConfigured = token != null
+                    || !DEFAULT_BASE_URL.equals(baseUrl);
+            return externalConfigured ? Mode.EXTERNAL : Mode.EMBEDDED;
+        }
+
+        public boolean aiEnabled() {
+            return effectiveMode() != Mode.DISABLED;
+        }
+
+        /** Copy pointing at another base URL (tests, external mode). */
         public AiService withBaseUrl(String newBaseUrl) {
-            return new AiService(enabled, newBaseUrl, token,
-                    connectTimeoutSeconds, readTimeoutSeconds,
+            return new AiService(enabled, mode, newBaseUrl, token, embedded,
+                    resilience, connectTimeoutSeconds, readTimeoutSeconds,
                     streamTimeoutSeconds, statusTimeoutSeconds,
                     statusCacheSeconds, syncRetryInitialDelaySeconds,
                     syncRetryMaxDelaySeconds, syncRetryMaxAttempts);
@@ -224,10 +262,12 @@ public record ApiScopeProperties(
 
         @Override
         public String toString() {
-            // Never leak the token or URL userinfo into logs.
             return "AiService[enabled=" + enabled
+                    + ", mode=" + effectiveMode().name().toLowerCase()
                     + ", baseUrl=" + stripUserInfo(baseUrl)
                     + ", token=" + (token == null ? "unset" : "***")
+                    + ", embedded=" + embedded
+                    + ", resilience=" + resilience
                     + ", connectTimeoutSeconds=" + connectTimeoutSeconds
                     + ", readTimeoutSeconds=" + readTimeoutSeconds
                     + ", streamTimeoutSeconds=" + streamTimeoutSeconds
@@ -255,6 +295,109 @@ public record ApiScopeProperties(
             return at < authorityStart ? url
                     : url.substring(0, authorityStart) + "***@"
                             + url.substring(at + 1);
+        }
+
+        /** How Java obtains the Python AI service. */
+        public enum Mode {
+            EMBEDDED, EXTERNAL, DISABLED;
+
+            public String wireName() {
+                return name().toLowerCase();
+            }
+        }
+
+        /**
+         * Embedded child-process settings —
+         * {@code apiscope.ai-service.embedded.*}. The bundled zipapp
+         * contains the service source; its dependencies (sqlite-vec,
+         * uvicorn, httpx) include native wheels, so they are pip-installed
+         * once into a cache venv keyed by requirements hash + Python
+         * version and reused across starts and code upgrades.
+         * {@code installDependencies=false} skips that for
+         * pre-provisioned environments where the system Python already
+         * has the dependencies.
+         */
+        public record Embedded(
+                @DefaultValue("false") boolean lazy,
+                String cacheDir,
+                String pythonExecutable,
+                @DefaultValue("0") @Min(0) @Max(65535) int port,
+                @DefaultValue("true") boolean installDependencies,
+                @DefaultValue("600") @Min(1) @Max(3600) int startupTimeoutSeconds,
+                @DefaultValue("50") @Min(5) @Max(5000) int healthPollInitialMillis,
+                @DefaultValue("1000") @Min(10) @Max(60000) int healthPollMaxMillis,
+                @DefaultValue("3") @Min(0) @Max(100) int restartMaxAttempts,
+                @DefaultValue("1") @Min(0) @Max(3600) int restartInitialDelaySeconds,
+                @DefaultValue("30") @Min(0) @Max(86400) int restartMaxDelaySeconds,
+                @DefaultValue("5") @Min(0) @Max(300) int shutdownTimeoutSeconds,
+                @DefaultValue("2000") @Min(100) @Max(100000) int maxLogLineLength
+        ) {
+            @ConstructorBinding
+            public Embedded {
+                cacheDir = blankToNull(cacheDir);
+                pythonExecutable = blankToNull(pythonExecutable);
+                if (port < 0 || port > 65535) port = 0;
+                if (startupTimeoutSeconds <= 0) startupTimeoutSeconds = 600;
+                if (healthPollInitialMillis <= 0) healthPollInitialMillis = 50;
+                if (healthPollMaxMillis <= 0) healthPollMaxMillis = 1000;
+                if (healthPollMaxMillis < healthPollInitialMillis) {
+                    healthPollMaxMillis = healthPollInitialMillis;
+                }
+                if (restartMaxAttempts < 0) restartMaxAttempts = 0;
+                if (restartInitialDelaySeconds < 0) restartInitialDelaySeconds = 1;
+                if (restartMaxDelaySeconds < 0) restartMaxDelaySeconds = 30;
+                if (restartMaxDelaySeconds < restartInitialDelaySeconds) {
+                    restartMaxDelaySeconds = restartInitialDelaySeconds;
+                }
+                if (shutdownTimeoutSeconds < 0) shutdownTimeoutSeconds = 5;
+                if (maxLogLineLength <= 0) maxLogLineLength = 2000;
+            }
+
+            public static Embedded defaults() {
+                return new Embedded(false, null, null, 0, true, 600, 50,
+                        1000, 3, 1, 30, 5, 2000);
+            }
+
+            private static String blankToNull(String value) {
+                return value == null || value.isBlank() ? null : value.trim();
+            }
+        }
+
+        /**
+         * Java-to-AI-service resilience —
+         * {@code apiscope.ai-service.resilience.*}: circuit breaker,
+         * idempotent-only retries with jitter, and a bulkhead semaphore
+         * so AI proxying cannot starve host request threads unboundedly.
+         */
+        public record Resilience(
+                @DefaultValue("true") boolean circuitBreakerEnabled,
+                @DefaultValue("5") @Min(1) @Max(10000) int circuitBreakerFailureThreshold,
+                @DefaultValue("30") @Min(1) @Max(86400) int circuitBreakerOpenSeconds,
+                @DefaultValue("2") @Min(0) @Max(10) int retryMaxAttempts,
+                @DefaultValue("200") @Min(0) @Max(60000) int retryInitialDelayMillis,
+                @DefaultValue("2000") @Min(0) @Max(300000) int retryMaxDelayMillis,
+                @DefaultValue("32") @Min(1) @Max(10000) int maxConcurrentCalls,
+                @DefaultValue("5") @Min(0) @Max(3600) int bulkheadWaitSeconds
+        ) {
+            @ConstructorBinding
+            public Resilience {
+                if (circuitBreakerFailureThreshold <= 0) {
+                    circuitBreakerFailureThreshold = 5;
+                }
+                if (circuitBreakerOpenSeconds <= 0) circuitBreakerOpenSeconds = 30;
+                if (retryMaxAttempts < 0) retryMaxAttempts = 0;
+                if (retryInitialDelayMillis < 0) retryInitialDelayMillis = 200;
+                if (retryMaxDelayMillis < 0) retryMaxDelayMillis = 2000;
+                if (retryMaxDelayMillis < retryInitialDelayMillis) {
+                    retryMaxDelayMillis = retryInitialDelayMillis;
+                }
+                if (maxConcurrentCalls <= 0) maxConcurrentCalls = 32;
+                if (bulkheadWaitSeconds < 0) bulkheadWaitSeconds = 5;
+            }
+
+            public static Resilience defaults() {
+                return new Resilience(true, 5, 30, 2, 200, 2000, 32, 5);
+            }
         }
     }
 

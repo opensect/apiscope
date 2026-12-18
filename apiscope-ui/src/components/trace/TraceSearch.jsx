@@ -37,11 +37,13 @@ export default function TraceSearch({ onLoad, loading, initialTraceId, nonce }) 
           id={inputId}
           value={value}
           onChange={(event) => setValue(event.target.value)}
-          placeholder="Paste a trace ID, e.g. from a log line or response header"
           autoComplete="off"
           spellCheck={false}
-          className="mt-1.5 w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:font-sans placeholder:text-slate-400 focus:border-violet-500/60"
+          className="mt-1.5 w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 focus:border-violet-500/60"
         />
+        <p className="mt-1 text-xs text-slate-400">
+          Paste an ID from a log line or response header.
+        </p>
       </div>
       <PrimaryButton type="submit" disabled={loading || !value.trim()}>
         {loading ? (

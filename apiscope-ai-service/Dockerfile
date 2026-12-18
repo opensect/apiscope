@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     APISCOPE_AI_HOST=0.0.0.0 \
     APISCOPE_AI_PORT=8765 \
-    APISCOPE_VECTOR_STORE_PATH=/data/apiscope-vector-store.json
+    APISCOPE_SQLITE_VEC_PATH=/data/apiscope-vector-store.db
 
 WORKDIR /app
 COPY pyproject.toml README.md ./

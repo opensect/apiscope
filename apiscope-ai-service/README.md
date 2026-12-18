@@ -6,8 +6,10 @@ runtime LLM settings, usage counters, and LLM-only mock-data
 generation. The Java app scans endpoints and calls this service over
 a small internal HTTP API; the UI keeps talking to Java.
 
-Light by design: FastAPI + httpx + pydantic, no LangChain, no numpy
-(cosine/BM25 are plain Python over hundreds of endpoints). Provider
+Light by design: a small direct ASGI app on uvicorn + httpx (no web
+framework, no pydantic), SQLite + the sqlite-vec extension for
+vector KNN, no LangChain, no numpy (BM25/fusion/rerank are plain
+Python over hundreds of endpoints). Provider
 clients are one file each (`apiscope_ai/providers/ollama.py`,
 `openai.py`, `groq.py`, `gemini.py`) over a shared OpenAI-compatible
 transport where the wire protocol is shared. Gemini is a dedicated
@@ -57,7 +59,13 @@ The important ones:
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — / `https://api.openai.com/v1` | OpenAI |
 | `GROQ_API_KEY` / `GROQ_BASE_URL` | — / `https://api.groq.com/openai/v1` | Groq (chat only) |
 | `GEMINI_API_KEY` / `GEMINI_BASE_URL` | — / `https://generativelanguage.googleapis.com/v1beta/openai/` | Gemini |
-| `APISCOPE_VECTOR_STORE_PATH` | `./apiscope-vector-store.json` | Vector store file (`<path>.meta` marker beside it) |
+| `APISCOPE_SQLITE_VEC_PATH` | `./apiscope-vector-store.db` | SQLite + sqlite-vec vector DB file (WAL) |
+| `APISCOPE_VECTOR_STORE_PATH` | — | Legacy path; honoured by mapping `.json` → `.db` (old JSON store is not migrated — Java re-syncs) |
+| `APISCOPE_AI_MAX_BODY_BYTES` | `33554432` | Request body cap for documents/sync (other routes cap at 1 MiB); over → 413 |
+| `APISCOPE_LLM_MAX_CONCURRENCY` / `APISCOPE_LLM_MAX_CONNECTIONS` | `8` / `20` | Provider call semaphore / shared connection pool size |
+| `APISCOPE_LLM_MODELS_CACHE_TTL_SECONDS` | `60` | Model catalogue cache TTL (0 = off; entered keys are never cached) |
+| `APISCOPE_EMBEDDING_CACHE_MAX_ENTRIES` | `256` | Embedding cache size (0 = off) |
+| `APISCOPE_PARENT_PID` / `APISCOPE_PARENT_POLL_SECONDS` | unset / `2` | Embedded mode: exit gracefully if the parent (Java) process dies; unset = external mode |
 | `APISCOPE_TOP_K` | `5` | Endpoints passed to the LLM |
 | `APISCOPE_RETRIEVAL_CANDIDATE_POOL_SIZE` | `20` | Keyword/vector candidate pool |
 | `APISCOPE_RETRIEVAL_MIN_SCORE` | `0.15` | Drop candidates below this score |
@@ -82,7 +90,9 @@ All errors are plain English: `{"error": "...", "kind": "..."}`.
 
 | Route | Notes |
 |---|---|
-| `GET /health` | Unauthenticated, `{"status":"ok"}` only |
+| `GET /health` | Unauthenticated liveness, `{"status":"ok"}` only |
+| `GET /ready` | Unauthenticated readiness: 200 `{status:"ready",indexState}` once the vector store has loaded, else 503 |
+| `GET /internal/v1/metrics` | Counters: HTTP requests/errors/latency buckets, provider calls/errors, catalogue/embedding cache hits, store recoveries, index state |
 | `GET /internal/v1/index` | `{state, documentCount (indexed/searchable), retainedDocumentCount (last synced set), error, lastIndexedAt, chat:{provider,model,configured,keyConfigured,source}, embedding:{...}}`; state is `empty\|indexing\|ready\|failed`, source is `runtime\|environment\|none` |
 | `POST /internal/v1/documents/sync` | Full-set sync `{documents:[{id,text,metadata}], fingerprint, force}` → `202 {state, documentCount, retainedDocumentCount}`; embeds new/changed (every document when `force`, e.g. manual reindex — one job, never embedded twice), reuses unchanged vectors, deletes missing, persists |
 | `POST /internal/v1/index/reindex` | Re-embed all retained documents in the background → `202` |
@@ -111,18 +121,30 @@ Validation: `validation` (400).
 
 - **Ingestion**: structured endpoint documents as-is; deterministic
   IDs come from Java. Sync reuses vectors for unchanged id+text,
-  deletes missing documents, and persists store + marker atomically.
-  `documentCount` counts indexed (searchable) documents;
-  `retainedDocumentCount` counts the last synced set kept for
-  reindex/recovery. If this service restarts empty, the Java app's
-  reconciliation re-syncs automatically.
-  A store whose marker is missing or names a different embedding
-  provider/model is quarantined (`*.quarantined-<timestamp>`) and
-  the retained documents are re-embedded.
-- **Retrieval**: BM25 keyword + vector cosine, reciprocal-rank
+  deletes missing documents, and persists to SQLite (WAL) in one
+  transaction: documents + metadata in a table, vectors in a
+  sqlite-vec `vec0` cosine table, embedding identity/dimension +
+  fingerprint in a meta table. `documentCount` counts indexed
+  (searchable) documents; `retainedDocumentCount` counts the last
+  synced set kept for reindex/recovery. If this service restarts
+  empty, the Java app's reconciliation re-syncs automatically.
+  An embedding identity/dimension change keeps the document texts,
+  drops the stale vectors and re-embeds; a corrupt DB file is
+  quarantined (`*.quarantined-<timestamp>`) and recreated empty.
+  Embedded mode is single-process: one service process owns the DB
+  file.
+- **Retrieval**: BM25 keyword + sqlite-vec KNN cosine, reciprocal-rank
   fusion, metadata rerank boosts, min-score, service+method+path
   dedupe, follow-up query expansion from history. Vector failure
   degrades to keyword-only.
+- **Production**: one shared httpx connection pool with a provider
+  concurrency semaphore; catalogue TTL cache (entered keys never
+  cached); embedding cache + request coalescing for repeated text
+  (force reindex bypasses it); correlation IDs
+  (`X-Correlation-ID`/`X-Request-ID` accepted, echoed, in the
+  structured request log — bodies/keys never logged); payload caps;
+  graceful shutdown checkpoints the DB; optional parent-death
+  watchdog for embedded mode.
 - **Chat**: same system prompt and boundaries (cite `[METHOD] /path`,
   `Assumption:` for anything beyond context, exact not-found
   sentence), prompt-injection guard, sources attached server-side.
@@ -146,4 +168,5 @@ Validation: `validation` (400).
 ```
 
 Tests stub every provider call with httpx transports — no network,
-no real keys.
+no real keys. The ASGI test client is a tiny in-repo helper
+(`tests/conftest.py`), so tests need no web framework either.

@@ -3,6 +3,7 @@ import { KeyRound, ListOrdered, Loader2, RotateCcw, Save } from 'lucide-react'
 import { Notice, PrimaryButton, SecondaryButton } from '../Notice'
 import { providerLabel } from '../../constants/providers'
 import ModelPicker from './ModelPicker'
+import { aiServiceErrorCopy, describeAiService } from '../../utils/aiService'
 
 /**
  * One LLM settings section (Chat or Embeddings): current effective
@@ -19,6 +20,7 @@ export default function LlmSideSection({
   title,
   description,
   side,
+  aiService,
   providers,
   disabled,
   runProtected,
@@ -67,6 +69,14 @@ export default function LlmSideSection({
         ? 'from the AI service environment'
         : 'not configured'
 
+  // AI-service failures get the shared mode-aware guidance; every
+  // other failure keeps the backend's own plain-English message.
+  const errorText = (error, fallback) =>
+    error?.kind === 'ai-service-unavailable' ||
+    (error?.status === 503 && describeAiService(aiService))
+      ? aiServiceErrorCopy(aiService, error?.serverMessage).message
+      : (error?.serverMessage ?? error?.message ?? fallback)
+
   const act = async (kind, action, successText) => {
     setBusy(kind)
     setFeedback(null)
@@ -80,10 +90,10 @@ export default function LlmSideSection({
     } catch (error) {
       setFeedback({
         tone: 'error',
-        text:
-          error?.serverMessage ??
-          error?.message ??
+        text: errorText(
+          error,
           'Something went wrong. Nothing was changed.',
+        ),
       })
       return null
     } finally {
@@ -110,10 +120,10 @@ export default function LlmSideSection({
       setModels(null)
       setFeedback({
         tone: 'error',
-        text:
-          error?.serverMessage ??
-          error?.message ??
+        text: errorText(
+          error,
           'Could not fetch models from the provider.',
+        ),
       })
     } finally {
       setBusy(null)
@@ -184,7 +194,7 @@ export default function LlmSideSection({
             value={model}
             disabled={disabled || busy != null}
             onChange={(event) => setModel(event.target.value)}
-            placeholder={defaultModel ? `Default: ${defaultModel}` : 'Model id'}
+            placeholder={defaultModel ? `Default: ${defaultModel}` : undefined}
             autoComplete="off"
             spellCheck="false"
             className={`${inputClass} font-mono`}
@@ -206,7 +216,7 @@ export default function LlmSideSection({
             placeholder={
               side?.apiKeyConfigured && side.provider === provider
                 ? 'Key already set — leave blank to keep it'
-                : `Paste your ${providerLabel(provider) ?? provider} API key`
+                : undefined
             }
             autoComplete="off"
             className={`${inputClass} font-mono`}

@@ -17,6 +17,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import com.apiscope.core.aiservice.embedded.EmbeddedAiServiceManager;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -44,12 +46,14 @@ import java.util.stream.Stream;
  * {@code apiscope.ai-service.token} is sent as
  * {@code X-APIScope-AI-Token} when configured.</p>
  *
- * <p>Failure contract: a service that is down, misconfigured or
- * disabled raises {@link AiServiceException} 503
+ * <p>Failure contract: a service that is down, starting, misconfigured
+ * or disabled raises {@link AiServiceException} 503
  * {@code ai-service-unavailable}; a timeout raises 504
  * {@code ai-service-timeout}; an error answer from the service itself
  * ({@code {error, kind}}) is proxied with its own status and kind.
- * Nothing here blocks host startup.</p>
+ * Nothing here blocks host startup. Calls are bulkhead-limited,
+ * circuit-broken after consecutive transport failures, retried only
+ * for idempotent operations, and carry a correlation ID.</p>
  */
 @Component
 public class AiServiceClient {
@@ -62,8 +66,10 @@ public class AiServiceClient {
     private final ApiScopeProperties.AiService settings;
     private final ObjectMapper mapper;
     private final AiServiceTransport transport;
-    /** Null when {@code base-url} is not a usable http(s) URL. */
-    private final URI baseUri;
+    private final AiServiceEndpointProvider endpointProvider;
+    private final AiCircuitBreaker circuitBreaker;
+    private final AiServiceMetrics metrics = new AiServiceMetrics();
+    private final java.util.concurrent.Semaphore bulkhead;
 
     // Briefly-cached index snapshot so status polling stays cheap (and
     // fast) while the AI service is down.
@@ -71,6 +77,15 @@ public class AiServiceClient {
     private volatile Instant cachedIndexAt = Instant.EPOCH;
 
     @Autowired
+    public AiServiceClient(ApiScopeProperties properties,
+                           EmbeddedAiServiceManager endpointProvider) {
+        this(properties.aiService(), defaultMapper(),
+                new JdkAiServiceTransport(Duration.ofSeconds(
+                        properties.aiService().connectTimeoutSeconds())),
+                endpointProvider);
+    }
+
+    /** Manual wiring without the embedded manager (tests/tools). */
     public AiServiceClient(ApiScopeProperties properties) {
         this(properties.aiService(), defaultMapper());
     }
@@ -82,11 +97,23 @@ public class AiServiceClient {
 
     AiServiceClient(ApiScopeProperties.AiService settings, ObjectMapper mapper,
                     AiServiceTransport transport) {
+        this(settings, mapper, transport,
+                new ExternalAiServiceEndpointProvider(settings));
+    }
+
+    AiServiceClient(ApiScopeProperties.AiService settings, ObjectMapper mapper,
+                    AiServiceTransport transport,
+                    AiServiceEndpointProvider endpointProvider) {
         this.settings = settings;
         this.mapper = mapper;
         this.transport = transport;
-        this.baseUri = parseBaseUri(settings.baseUrl());
-        if (settings.enabled() && baseUri == null) {
+        this.endpointProvider = endpointProvider;
+        this.circuitBreaker = new AiCircuitBreaker(settings.resilience());
+        this.bulkhead = new java.util.concurrent.Semaphore(
+                settings.resilience().maxConcurrentCalls(), true);
+        if (settings.effectiveMode()
+                == ApiScopeProperties.AiService.Mode.EXTERNAL
+                && endpointProvider.snapshot().baseUri() == null) {
             log.warn("[APIScope] apiscope.ai-service.base-url is not a valid "
                     + "http(s) URL — AI features are unavailable until it is "
                     + "fixed. The rest of APIScope works normally.");
@@ -98,22 +125,18 @@ public class AiServiceClient {
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
 
-    private static URI parseBaseUri(String baseUrl) {
-        try {
-            URI uri = URI.create(baseUrl);
-            String scheme = uri.getScheme();
-            if (uri.getHost() == null
-                    || !("http".equals(scheme) || "https".equals(scheme))) {
-                return null;
-            }
-            return uri;
-        } catch (RuntimeException ex) {
-            return null;
-        }
+    public boolean enabled() {
+        return settings.aiEnabled();
     }
 
-    public boolean enabled() {
-        return settings.enabled();
+    /** Current endpoint snapshot (mode/state/message, no secrets). */
+    public AiServiceEndpointProvider.Snapshot endpointSnapshot() {
+        return endpointProvider.snapshot();
+    }
+
+    /** Call counters + breaker state for the status endpoint. */
+    public java.util.Map<String, Object> metricsSnapshot() {
+        return metrics.snapshot(circuitBreaker);
     }
 
     /** Streaming read timeout, for the SSE emitter lifetime. */
@@ -130,16 +153,33 @@ public class AiServiceClient {
      * null and {@code error} explains why in plain English.
      */
     public record IndexSnapshot(boolean enabled, boolean reachable,
-                                JsonNode index, String error) {}
+                                JsonNode index, String error,
+                                String mode, String state, String message) {
+        public IndexSnapshot(boolean enabled, boolean reachable, JsonNode index,
+                      String error) {
+            this(enabled, reachable, index, error, null, null, null);
+        }
+    }
 
     // ------------------------------------------------------------------
     // Index status (cached briefly, short timeout)
     // ------------------------------------------------------------------
 
     public IndexSnapshot indexSnapshot() {
-        if (!settings.enabled()) {
+        var endpoint = endpointProvider.snapshot();
+        if (!endpoint.enabled()) {
             return new IndexSnapshot(false, false, null,
-                    AiServiceException.DISABLED_MESSAGE);
+                    AiServiceException.DISABLED_MESSAGE,
+                    endpoint.mode().wireName(),
+                    endpoint.state().wireName(), endpoint.message());
+        }
+        if (!endpoint.hasEndpoint()) {
+            return new IndexSnapshot(true, false, null,
+                    endpoint.message() == null
+                            ? AiServiceException.UNAVAILABLE_MESSAGE
+                            : endpoint.message(),
+                    endpoint.mode().wireName(),
+                    endpoint.state().wireName(), endpoint.message());
         }
         Instant now = Instant.now();
         IndexSnapshot cached = cachedIndex;
@@ -151,16 +191,21 @@ public class AiServiceClient {
         IndexSnapshot fresh;
         try {
             Result result = request("GET", "/index", null,
-                    settings.statusTimeoutSeconds());
+                    settings.statusTimeoutSeconds(), false);
             if (result.status() >= 200 && result.status() < 300) {
-                fresh = new IndexSnapshot(true, true, result.body(), null);
+                fresh = new IndexSnapshot(true, true, result.body(), null,
+                        endpoint.mode().wireName(), "ready", null);
             } else {
                 fresh = new IndexSnapshot(true, false, null,
                         errorMessage(result, "The AI service reported an "
-                                + "index problem."));
+                                + "index problem."),
+                        endpoint.mode().wireName(),
+                        endpoint.state().wireName(), endpoint.message());
             }
         } catch (AiServiceException ex) {
-            fresh = new IndexSnapshot(true, false, null, ex.getMessage());
+            fresh = new IndexSnapshot(true, false, null, ex.getMessage(),
+                    endpoint.mode().wireName(),
+                    endpoint.state().wireName(), endpoint.message());
         }
         cachedIndex = fresh;
         cachedIndexAt = now;
@@ -195,6 +240,13 @@ public class AiServiceClient {
      */
     public void syncDocuments(List<EndpointDocuments.Document> documents,
                               String fingerprint, boolean force) {
+        syncDocuments(documents, fingerprint, force, true);
+    }
+
+    /** Background sync must not defeat embedded lazy start. */
+    void syncDocuments(List<EndpointDocuments.Document> documents,
+                       String fingerprint, boolean force,
+                       boolean triggerEmbeddedStart) {
         ObjectNode body = mapper.createObjectNode();
         ArrayNode docs = body.putArray("documents");
         for (EndpointDocuments.Document document : documents) {
@@ -205,7 +257,8 @@ public class AiServiceClient {
         }
         body.put("fingerprint", fingerprint);
         body.put("force", force);
-        requestOk("POST", "/documents/sync", body, settings.readTimeoutSeconds());
+        requestOk("POST", "/documents/sync", body,
+                settings.readTimeoutSeconds(), triggerEmbeddedStart);
         invalidateIndexCache();
     }
 
@@ -269,9 +322,30 @@ public class AiServiceClient {
             listener.onError(ex);
             return () -> {};
         }
-        CompletableFuture<AiServiceTransport.StreamResponse> future =
-                transport.sendStream(httpRequest);
+        if (!circuitBreaker.tryAcquire()) {
+            metrics.circuitBreakerRejected();
+            listener.onError(AiServiceException.unavailable(null));
+            return () -> {};
+        }
+        try {
+            acquireBulkhead();
+        } catch (AiServiceException ex) {
+            listener.onError(ex);
+            return () -> {};
+        }
+        long started = System.nanoTime();
+        CompletableFuture<AiServiceTransport.StreamResponse> future;
+        try {
+            future = transport.sendStream(httpRequest);
+        } catch (RuntimeException ex) {
+            bulkhead.release();
+            circuitBreaker.onTransportFailure();
+            metrics.record(elapsedMillis(started), true);
+            listener.onError(mapFailure(ex));
+            return () -> {};
+        }
         future.whenComplete((response, failure) -> {
+            try {
             if (failure != null) {
                 if (!future.isCancelled()) {
                     listener.onError(mapFailure(unwrap(failure)));
@@ -291,6 +365,17 @@ public class AiServiceClient {
             } catch (RuntimeException ex) {
                 if (!future.isCancelled()) {
                     listener.onError(mapFailure(ex));
+                }
+            }
+            } finally {
+                bulkhead.release();
+                metrics.record(elapsedMillis(started),
+                        failure != null || response == null
+                                || response.status() >= 500);
+                if (failure != null) {
+                    circuitBreaker.onTransportFailure();
+                } else {
+                    circuitBreaker.onReachable();
                 }
             }
         });
@@ -464,7 +549,13 @@ public class AiServiceClient {
     /** Like {@link #request} but a non-2xx answer becomes an exception. */
     JsonNode requestOk(String method, String path, JsonNode body,
                        int timeoutSeconds) {
-        Result result = request(method, path, body, timeoutSeconds);
+        return requestOk(method, path, body, timeoutSeconds, true);
+    }
+
+    JsonNode requestOk(String method, String path, JsonNode body,
+                       int timeoutSeconds, boolean triggerEmbeddedStart) {
+        Result result = request(method, path, body, timeoutSeconds,
+                triggerEmbeddedStart);
         if (result.status() >= 200 && result.status() < 300) {
             return result.body();
         }
@@ -478,37 +569,142 @@ public class AiServiceClient {
      * One JSON call. Only unreachable/disabled/timeout raise
      * {@link AiServiceException}; any HTTP answer (including the
      * service's own {@code {error, kind}}) is returned for proxying.
+     * Idempotent calls (GET, document sync) retry transport failures
+     * with exponential backoff + jitter; chat/mock/config never retry,
+     * so a request is never silently duplicated.
      */
     Result request(String method, String path, JsonNode body,
                    int timeoutSeconds) {
-        AiServiceTransport.Request httpRequest =
-                newRequest(method, path, body, timeoutSeconds);
+        return request(method, path, body, timeoutSeconds, true);
+    }
+
+    Result request(String method, String path, JsonNode body,
+                   int timeoutSeconds, boolean triggerEmbeddedStart) {
+        boolean idempotent = "GET".equals(method)
+                || "/documents/sync".equals(path);
+        int maxAttempts = idempotent
+                ? 1 + settings.resilience().retryMaxAttempts() : 1;
+        AiServiceException lastFailure = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            long started = System.nanoTime();
+            try {
+                Result result = sendOnce(method, path, body, timeoutSeconds,
+                        triggerEmbeddedStart);
+                metrics.record(elapsedMillis(started),
+                        result.status() >= 500);
+                return result;
+            } catch (AiServiceException ex) {
+                metrics.record(elapsedMillis(started), true);
+                lastFailure = ex;
+                if (!idempotent || attempt == maxAttempts
+                        || !isRetryable(ex)) {
+                    throw ex;
+                }
+                metrics.retried();
+                sleepBeforeRetry(attempt);
+            }
+        }
+        throw lastFailure;
+    }
+
+    private Result sendOnce(String method, String path, JsonNode body,
+                            int timeoutSeconds,
+                            boolean triggerEmbeddedStart) {
+        AiServiceTransport.Request httpRequest = newRequest(method, path,
+                body, timeoutSeconds, triggerEmbeddedStart);
+        if (!circuitBreaker.tryAcquire()) {
+            metrics.circuitBreakerRejected();
+            throw AiServiceException.unavailable(null);
+        }
+        acquireBulkhead();
         try {
             AiServiceTransport.Response response =
                     transport.send(httpRequest);
+            circuitBreaker.onReachable();
             return new Result(response.status(), parseBody(response.body()));
         } catch (IOException ex) {
+            circuitBreaker.onTransportFailure();
             throw mapFailure(ex);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            circuitBreaker.onTransportFailure();
+            throw AiServiceException.unavailable(ex);
+        } finally {
+            bulkhead.release();
+        }
+    }
+
+    private static boolean isRetryable(AiServiceException ex) {
+        return AiServiceException.UNAVAILABLE_KIND.equals(ex.kind())
+                || "ai-service-timeout".equals(ex.kind());
+    }
+
+    private void sleepBeforeRetry(int attempt) {
+        var resilience = settings.resilience();
+        long delay = resilience.retryInitialDelayMillis();
+        for (int i = 1; i < attempt
+                && delay < resilience.retryMaxDelayMillis(); i++) {
+            delay = Math.min(resilience.retryMaxDelayMillis(),
+                    Math.max(1, delay * 2));
+        }
+        delay = Math.min(resilience.retryMaxDelayMillis(), delay);
+        long jitter = delay == 0 ? 0
+                : java.util.concurrent.ThreadLocalRandom.current()
+                        .nextLong(delay / 4 + 1);
+        try {
+            Thread.sleep(delay + jitter);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw AiServiceException.unavailable(ex);
         }
     }
 
+    private void acquireBulkhead() {
+        try {
+            if (!bulkhead.tryAcquire(
+                    settings.resilience().bulkheadWaitSeconds(),
+                    java.util.concurrent.TimeUnit.SECONDS)) {
+                metrics.bulkheadRejected();
+                throw new AiServiceException(503,
+                        AiServiceException.UNAVAILABLE_KIND,
+                        "The AI service is busy with other requests right "
+                                + "now. Please try again in a moment.");
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw AiServiceException.unavailable(ex);
+        }
+    }
+
+    private static long elapsedMillis(long startedNanos) {
+        return Duration.ofNanos(System.nanoTime() - startedNanos).toMillis();
+    }
+
     private AiServiceTransport.Request newRequest(String path, JsonNode body,
                                                   int timeoutSeconds) {
-        return newRequest("POST", path, body, timeoutSeconds);
+        return newRequest("POST", path, body, timeoutSeconds, true);
     }
 
     private AiServiceTransport.Request newRequest(String method, String path,
                                                   JsonNode body,
-                                                  int timeoutSeconds) {
-        if (!settings.enabled()) throw AiServiceException.disabled();
-        if (baseUri == null) throw AiServiceException.unavailable(null);
+                                                  int timeoutSeconds,
+                                                  boolean triggerEmbeddedStart) {
+        if (triggerEmbeddedStart) endpointProvider.ensureStarted();
+        var endpoint = endpointProvider.snapshot();
+        if (!endpoint.enabled()) throw AiServiceException.disabled();
+        if (!endpoint.hasEndpoint()) {
+            throw new AiServiceException(503,
+                    AiServiceException.UNAVAILABLE_KIND,
+                    endpoint.message() == null
+                            ? AiServiceException.UNAVAILABLE_MESSAGE
+                            : endpoint.message());
+        }
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Accept", "application/json");
-        if (settings.token() != null) {
-            headers.put(TOKEN_HEADER, settings.token());
+        headers.put("X-Correlation-ID",
+                java.util.UUID.randomUUID().toString());
+        if (endpoint.token() != null) {
+            headers.put(TOKEN_HEADER, endpoint.token());
         }
         String json = null;
         if (!"GET".equals(method)) {
@@ -522,7 +718,7 @@ public class AiServiceClient {
             headers.put("Content-Type", "application/json");
         }
         return new AiServiceTransport.Request(method,
-                URI.create(settings.baseUrl() + "/internal/v1" + path),
+                URI.create(endpoint.baseUri() + "/internal/v1" + path),
                 Map.copyOf(headers), json,
                 Duration.ofSeconds(timeoutSeconds));
     }
@@ -591,8 +787,11 @@ public class AiServiceClient {
 
     /** Settings view for tests/diagnostics; token is never exposed. */
     Map<String, Object> describe() {
-        return Map.of("enabled", settings.enabled(),
-                "baseUrlConfigured", baseUri != null,
-                "tokenConfigured", settings.token() != null);
+        var endpoint = endpointProvider.snapshot();
+        return Map.of("enabled", endpoint.enabled(),
+                "mode", endpoint.mode().wireName(),
+                "state", endpoint.state().wireName(),
+                "baseUrlConfigured", endpoint.baseUri() != null,
+                "tokenConfigured", endpoint.token() != null);
     }
 }

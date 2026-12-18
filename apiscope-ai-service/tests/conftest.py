@@ -1,16 +1,161 @@
-"""Shared test helpers: stubbed provider transport, app factory."""
+"""Shared test helpers: stubbed provider transport, app factory.
+
+The ASGI test client below is deliberately tiny (no framework test
+client): it runs the app on a background event-loop thread, drives
+lifespan startup/shutdown, and collects each response whole.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 import time
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from apiscope_ai.main import create_app
 from apiscope_ai.settings import Settings
+
+
+class AsgiResponse:
+    def __init__(self, status_code: int, headers: dict, body: bytes):
+        self.status_code = status_code
+        self.headers = headers  # lower-cased names
+        self.content = body
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", "replace")
+
+    def json(self):
+        return json.loads(self.text)
+
+
+class AsgiTestClient:
+    """Sync client over the ASGI app, lifespan included."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+        self._lifespan_started = threading.Event()
+        self._lifespan_stopped = threading.Event()
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(
+            target=self._run_loop, name="asgi-test-client", daemon=True)
+        self._lifespan_queue: asyncio.Queue | None = None
+        self._lifespan_task = None
+        self._closed = False
+
+    def _run_loop(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_forever()
+
+    def __enter__(self) -> "AsgiTestClient":
+        self._thread.start()
+        future = asyncio.run_coroutine_threadsafe(
+            self._start_lifespan(), self._loop)
+        future.result(timeout=10)
+        return self
+
+    async def _start_lifespan(self) -> None:
+        self._lifespan_queue = asyncio.Queue()
+        self._lifespan_task = asyncio.ensure_future(
+            self.app({"type": "lifespan"}, self._lifespan_queue.get,
+                     self._lifespan_send))
+        await self._lifespan_queue.put({"type": "lifespan.startup"})
+        while not self._lifespan_started.is_set():
+            await asyncio.sleep(0.001)
+
+    async def _lifespan_send(self, message) -> None:
+        if message["type"] in ("lifespan.startup.complete",
+                               "lifespan.startup.failed"):
+            self._lifespan_started.set()
+        elif message["type"] == "lifespan.shutdown.complete":
+            self._lifespan_stopped.set()
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        future = asyncio.run_coroutine_threadsafe(
+            self._stop_lifespan(), self._loop)
+        future.result(timeout=10)
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=5)
+
+    async def _stop_lifespan(self) -> None:
+        await self._lifespan_queue.put({"type": "lifespan.shutdown"})
+        while not self._lifespan_stopped.is_set():
+            await asyncio.sleep(0.001)
+        await self._lifespan_task
+
+    def get(self, url: str, headers: dict | None = None) -> AsgiResponse:
+        return self.request("GET", url, headers=headers)
+
+    def post(self, url: str, json=None, headers: dict | None = None,
+             content: bytes | None = None) -> AsgiResponse:
+        body = content
+        merged = dict(headers or {})
+        if json is not None:
+            body = json_module_dumps(json)
+            merged.setdefault("Content-Type", "application/json")
+        return self.request("POST", url, headers=merged, body=body)
+
+    def request(self, method: str, url: str,
+                headers: dict | None = None,
+                body: bytes | None = None) -> AsgiResponse:
+        future = asyncio.run_coroutine_threadsafe(
+            self._request(method, url, headers or {}, body or b""),
+            self._loop)
+        return future.result(timeout=30)
+
+    async def _request(self, method, url, headers, body):
+        split = urlsplit(url)
+        scope = {
+            "type": "http", "method": method, "path": split.path,
+            "query_string": split.query.encode(),
+            "headers": [(name.lower().encode(), value.encode())
+                        for name, value in headers.items()],
+        }
+        sent: list[dict] = []
+        delivered = False
+
+        async def receive():
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body}
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        await self.app(scope, receive, send)
+        status = 500
+        response_headers: dict[str, str] = {}
+        chunks: list[bytes] = []
+        for message in sent:
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                response_headers = {
+                    name.decode().lower(): value.decode()
+                    for name, value in message.get("headers", [])}
+            elif message["type"] == "http.response.body":
+                chunks.append(message.get("body", b""))
+        return AsgiResponse(status, response_headers, b"".join(chunks))
+
+
+def json_module_dumps(value) -> bytes:
+    return json.dumps(value).encode()
+
+
+# Backwards-compatible name for helpers below.
+TestClient = AsgiTestClient
 
 VOCAB = ["payment", "user", "order", "delete", "create", "refund",
          "invoice", "product"]
@@ -172,7 +317,7 @@ class FakeProvider:
 
 def make_settings(tmp_path, env: dict | None = None) -> Settings:
     base = {
-        "APISCOPE_VECTOR_STORE_PATH": str(tmp_path / "store.json"),
+        "APISCOPE_SQLITE_VEC_PATH": str(tmp_path / "store.db"),
         "APISCOPE_LLM_PROVIDER": "ollama",
     }
     base.update(env or {})

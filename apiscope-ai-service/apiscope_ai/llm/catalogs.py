@@ -13,16 +13,24 @@ rest, A–Z by id, with configured-model markers applied.
 from __future__ import annotations
 
 import time
-from typing import Optional
+from typing import Optional, Protocol
 from urllib.parse import quote
 
-import httpx
-
+from ..observability import Metrics
 from ..providers import registry
 from ..settings import Settings
 from . import catalog_parsers
 from .catalog_http import ModelCatalogError, catalog_get
+from .catalogue_cache import CatalogueCache, key_fingerprint
 from .runtime_config import RuntimeLlmConfig
+
+
+class CatalogueClient(Protocol):
+    """One provider's list-models call (the catalogue port)."""
+
+    async def __call__(self, base_url: str, api_key: Optional[str],
+                       timeout: int, page_size: int,
+                       transport) -> list[dict]: ...
 
 GEMINI_MAX_PAGES = 20
 
@@ -140,11 +148,15 @@ def _normalise_model(model: str) -> str:
 
 class ModelCatalogService:
     def __init__(self, settings: Settings, runtime: RuntimeLlmConfig,
-                 transport: Optional[httpx.AsyncBaseTransport] = None
-                 ) -> None:
+                 transport=None,
+                 cache: Optional[CatalogueCache] = None,
+                 metrics: Optional[Metrics] = None) -> None:
         self._settings = settings
         self._runtime = runtime
         self._transport = transport
+        self._cache = cache if cache is not None else CatalogueCache(
+            ttl_seconds=settings.llm_models_cache_ttl_seconds,
+            metrics=metrics)
 
     async def list_models(self, requested_provider: Optional[str],
                           entered_api_key: Optional[str] = None) -> dict:
@@ -190,9 +202,21 @@ class ModelCatalogService:
                 definition.default_base_url)
 
         catalog = _CATALOGS[provider]
-        models = await catalog(
-            base_url, api_key, settings.llm_models_timeout_seconds,
-            settings.llm_models_page_size, self._transport)
+
+        async def fetch() -> list[dict]:
+            return await catalog(
+                base_url, api_key, settings.llm_models_timeout_seconds,
+                settings.llm_models_page_size, self._transport)
+
+        if entered_api_key and entered_api_key.strip():
+            # An entered key is used for one upstream call only: its
+            # result is never cached, so it cannot leak across keys.
+            models = await fetch()
+        else:
+            cache_key = (provider, base_url,
+                         key_fingerprint(api_key),
+                         settings.llm_models_page_size)
+            models = await self._cache.get_or_fetch(cache_key, fetch)
 
         configured_chat = runtime.configured_chat_model(provider)
         if configured_chat is None and chat_side:

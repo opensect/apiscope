@@ -8,7 +8,7 @@ import ParamFields, { SecretBadge } from './ParamFields'
 import { isSecretName } from '../../utils/secretName'
 
 const inputClass =
-  'w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60'
+  'w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 focus:border-violet-500/60'
 const labelClass = 'text-xs font-semibold tracking-widest text-slate-300 uppercase'
 
 /**
@@ -103,8 +103,9 @@ export default function RequestForm({
       <fieldset>
         <legend className={labelClass}>Headers</legend>
         <p className="mt-1 text-xs text-slate-400">
-          Sent with the request. Your bearer token (above) is added as
-          Authorization unless you set that header here yourself.
+          Sent with the request — one name and value per row. Your bearer
+          token (above) is added as Authorization unless you set
+          that header here yourself.
         </p>
         <div className="mt-2 flex flex-col gap-2">
           {headerRows.map((row) => (
@@ -116,7 +117,6 @@ export default function RequestForm({
                 id={`${uid}-header-name-${row.id}`}
                 value={row.name}
                 onChange={(event) => updateHeaderRow(row.id, { name: event.target.value })}
-                placeholder="Header-Name"
                 className={`${inputClass} min-w-40 flex-1 sm:max-w-56`}
               />
               <label htmlFor={`${uid}-header-value-${row.id}`} className="sr-only">
@@ -128,7 +128,6 @@ export default function RequestForm({
                 autoComplete="off"
                 value={row.value}
                 onChange={(event) => updateHeaderRow(row.id, { value: event.target.value })}
-                placeholder="value"
                 className={`${inputClass} min-w-40 flex-1`}
               />
               {(endpoint.headerParams ?? []).some(
@@ -210,8 +209,7 @@ export default function RequestForm({
             onChange={(event) => setBody(event.target.value)}
             rows={9}
             spellCheck={false}
-            placeholder={'{\n  \n}'}
-            className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-ink-950 px-3 py-2.5 font-mono text-sm text-emerald-200 placeholder:text-slate-400 focus:border-violet-500/60"
+            className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-ink-950 px-3 py-2.5 font-mono text-sm text-emerald-200 focus:border-violet-500/60"
           />
           {bodyInvalidJson && (
             <p role="status" className="mt-2 flex items-center gap-2 text-xs font-medium text-amber-200">

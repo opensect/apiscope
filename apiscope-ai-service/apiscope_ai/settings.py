@@ -68,6 +68,50 @@ def _bool_env(env: Mapping[str, str], name: str, default: bool) -> bool:
     )
 
 
+
+def _parent_pid_env(env: Mapping[str, str]) -> Optional[int]:
+    raw = _blank_to_none(env.get("APISCOPE_PARENT_PID"))
+    if raw is None:
+        return None
+    try:
+        pid = int(raw)
+    except ValueError:
+        raise ValueError(
+            "APISCOPE_PARENT_PID must be the whole-number process id "
+            "of the parent process (or unset for external mode). Fix "
+            "the environment variable and restart the AI service."
+        ) from None
+    if pid <= 1:
+        raise ValueError(
+            "APISCOPE_PARENT_PID must be greater than 1 (or unset for "
+            "external mode). Fix the environment variable and restart "
+            "the AI service.")
+    return pid
+
+
+def resolve_vector_db_path(env: Mapping[str, str]) -> str:
+    """SQLite vector DB file path.
+
+    ``APISCOPE_SQLITE_VEC_PATH`` wins. Otherwise the legacy
+    ``APISCOPE_VECTOR_STORE_PATH`` is honoured: a ``.json`` path
+    becomes the same stem with ``.db`` (the old JSON store is not
+    migrated; the Java app re-syncs), a ``.db``/``.sqlite`` path is
+    used as-is, anything else gets ``.db`` appended.
+    """
+    explicit = _blank_to_none(env.get("APISCOPE_SQLITE_VEC_PATH"))
+    if explicit:
+        return explicit
+    legacy = _blank_to_none(env.get("APISCOPE_VECTOR_STORE_PATH"))
+    if legacy is None:
+        return "./apiscope-vector-store.db"
+    lowered = legacy.lower()
+    if lowered.endswith(".json"):
+        return legacy[: -len(".json")] + ".db"
+    if lowered.endswith((".db", ".sqlite", ".sqlite3")):
+        return legacy
+    return legacy + ".db"
+
+
 @dataclass(frozen=True)
 class Settings:
     """Resolved service settings. API keys are masked in ``repr``."""
@@ -90,7 +134,15 @@ class Settings:
     llm_runtime_config_enabled: bool = True
     llm_usage_max_entries: int = 100
 
-    vector_store_path: str = "./apiscope-vector-store.json"
+    # SQLite + sqlite-vec vector DB file (see resolve_vector_db_path).
+    vector_db_path: str = "./apiscope-vector-store.db"
+    max_body_bytes: int = 32 * 1024 * 1024
+    llm_max_concurrency: int = 8
+    llm_max_connections: int = 20
+    llm_models_cache_ttl_seconds: int = 60
+    embedding_cache_max_entries: int = 256
+    parent_pid: Optional[int] = None
+    parent_poll_seconds: float = 2.0
     top_k: int = 5
     retrieval_candidate_pool_size: int = 20
     retrieval_min_score: float = 0.15
@@ -137,9 +189,23 @@ class Settings:
                 source, "APISCOPE_LLM_RUNTIME_CONFIG_ENABLED", True),
             llm_usage_max_entries=_int_env(
                 source, "APISCOPE_LLM_USAGE_MAX_ENTRIES", 100, 1, 10000),
-            vector_store_path=_blank_to_none(
-                source.get("APISCOPE_VECTOR_STORE_PATH"))
-            or "./apiscope-vector-store.json",
+            vector_db_path=resolve_vector_db_path(source),
+            max_body_bytes=_int_env(
+                source, "APISCOPE_AI_MAX_BODY_BYTES",
+                32 * 1024 * 1024, 1024, 512 * 1024 * 1024),
+            llm_max_concurrency=_int_env(
+                source, "APISCOPE_LLM_MAX_CONCURRENCY", 8, 1, 64),
+            llm_max_connections=_int_env(
+                source, "APISCOPE_LLM_MAX_CONNECTIONS", 20, 1, 200),
+            llm_models_cache_ttl_seconds=_int_env(
+                source, "APISCOPE_LLM_MODELS_CACHE_TTL_SECONDS",
+                60, 0, 3600),
+            embedding_cache_max_entries=_int_env(
+                source, "APISCOPE_EMBEDDING_CACHE_MAX_ENTRIES",
+                256, 0, 100000),
+            parent_pid=_parent_pid_env(source),
+            parent_poll_seconds=max(0.1, min(60.0, _float_env(
+                source, "APISCOPE_PARENT_POLL_SECONDS", 2.0))),
             top_k=_int_env(source, "APISCOPE_TOP_K", 5, 1, 50),
             retrieval_candidate_pool_size=_int_env(
                 source, "APISCOPE_RETRIEVAL_CANDIDATE_POOL_SIZE", 20, 1, 200),

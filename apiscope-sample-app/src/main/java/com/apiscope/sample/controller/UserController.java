@@ -19,9 +19,14 @@ public class UserController {
     @PostMapping("/register")
     public ResponseEntity<Map<String, Object>> registerUser(@RequestBody(required = false) Map<String, Object> request) {
         request = RequestBodies.orEmpty(request);
+        Object email = request.get("email");
+        if (!(email instanceof String value) || value.isBlank()) {
+            return ResponseEntity.badRequest().body(
+                    Map.of("error", "email is required"));
+        }
         return ResponseEntity.status(201).body(Map.of(
                 "userId", UUID.randomUUID().toString(),
-                "email", request.getOrDefault("email", "user@example.com"),
+                "email", email,
                 "status", "PENDING_VERIFICATION"
         ));
     }
@@ -30,9 +35,6 @@ public class UserController {
     public ResponseEntity<Map<String, Object>> getUserById(@PathVariable String userId) {
         return ResponseEntity.ok(Map.of(
                 "userId", userId,
-                "email", "john.doe@example.com",
-                "firstName", "John",
-                "lastName", "Doe",
                 "role", "CUSTOMER",
                 "status", "ACTIVE"
         ));

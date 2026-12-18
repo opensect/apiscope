@@ -10,7 +10,7 @@ import { fetchLlmUsage, resetLlmUsage } from '../../api/llmSettingsApi'
  * token totals only where the provider reported them — otherwise the
  * table says tokens are unavailable instead of inventing numbers.
  */
-export default function UsageSection({ runProtected }) {
+export default function UsageSection({ runProtected, unavailableSummary }) {
   const [usage, setUsage] = useState(null)
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -112,7 +112,7 @@ export default function UsageSection({ runProtected }) {
       {error && (
         <div className="mt-3">
           <Notice tone="error" title="Usage unavailable">
-            <p>{error}</p>
+            <p>{unavailableSummary ?? error}</p>
           </Notice>
         </div>
       )}

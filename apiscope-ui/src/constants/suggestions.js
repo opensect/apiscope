@@ -1,8 +1,7 @@
 /**
- * Default suggestion chips shown on the AI Chat empty state.
- *
- * These are intentionally generic — override them by replacing this file or by
- * fetching suggestions from a custom backend endpoint if you need app-specific prompts.
+ * Starter questions shown on the AI Chat empty state. Each chip sends
+ * its question for real when clicked; they are worded to work for any
+ * scanned API (list, POST, body, path params, DELETE).
  */
 export const SUGGESTIONS = [
   'List all available API endpoints',

@@ -1,118 +1,257 @@
-"""Request schemas for the internal API.
+"""Request schemas for the internal API (manual validation).
 
-Validation limits mirror the Java contracts (chat question/history,
-mock-data caps, model-listing key/provider caps). Validation errors
-answer ``{error, kind:"validation"}`` with plain-English messages
-that never echo submitted values — keys in particular.
+Plain dataclasses + explicit parsers — no pydantic. Validation
+limits mirror the Java contracts (chat question/history, mock-data
+caps, model-listing key/provider caps) and messages match the old
+pydantic wording where the UI may display them. Every failure is a
+400 ``{error, kind:"validation"}`` and never echoes submitted
+values — keys in particular. Unknown fields are ignored, as before.
 """
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from ..errors import validation_error
 
 MAX_DOCUMENTS = 10000
 MAX_DOCUMENT_TEXT = 100000
 
 
-class HistoryMessage(BaseModel):
+@dataclass(frozen=True)
+class HistoryMessage:
     role: str
     content: str
 
-    @field_validator("role")
-    @classmethod
-    def _role(cls, value: str) -> str:
-        if value not in ("user", "assistant"):
-            raise ValueError("Role must be user or assistant")
-        return value
 
-    @field_validator("content")
-    @classmethod
-    def _content(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("History content must not be blank")
-        if len(value) > 2000:
-            raise ValueError(
-                "History content must not exceed 2000 characters")
-        return value
-
-
-class ChatRequest(BaseModel):
+@dataclass(frozen=True)
+class ChatRequest:
     question: str
-    history: list[HistoryMessage] = Field(default_factory=list)
-
-    @field_validator("question")
-    @classmethod
-    def _question(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Question must not be blank")
-        if len(value) > 2000:
-            raise ValueError("Question must not exceed 2000 characters")
-        return value
-
-    @field_validator("history")
-    @classmethod
-    def _history(cls, value: list) -> list:
-        if len(value) > 10:
-            raise ValueError("History must not exceed 10 messages")
-        return value
+    history: list[HistoryMessage] = field(default_factory=list)
 
 
-class DocumentIn(BaseModel):
+@dataclass(frozen=True)
+class DocumentIn:
     id: str
     text: str
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("id")
-    @classmethod
-    def _id(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Document id must not be blank")
-        if len(value) > 500:
-            raise ValueError("Document id is too long")
-        return value
-
-    @field_validator("text")
-    @classmethod
-    def _text(cls, value: str) -> str:
-        if len(value) > MAX_DOCUMENT_TEXT:
-            raise ValueError("Document text is too long")
-        return value
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
-class DocumentsSyncRequest(BaseModel):
+@dataclass(frozen=True)
+class DocumentsSyncRequest:
     documents: list[DocumentIn]
     fingerprint: Optional[str] = None
     force: bool = False
 
-    @field_validator("documents")
-    @classmethod
-    def _documents(cls, value: list) -> list:
-        if len(value) > MAX_DOCUMENTS:
-            raise ValueError("Too many documents in one sync")
-        return value
 
-
-class MockDataRequest(BaseModel):
+@dataclass(frozen=True)
+class MockDataRequest:
     endpoint: dict[str, Any]
 
 
-class ModelsRequest(BaseModel):
+@dataclass(frozen=True)
+class ModelsRequest:
     provider: Optional[str] = None
-    apiKey: Optional[str] = Field(default=None, repr=False)
-
-    def __repr__(self) -> str:  # never echo the entered key
-        return (f"ModelsRequest(provider={self.provider!r}, "
-                f"apiKey={'***' if self.apiKey else None})")
+    api_key: Optional[str] = field(default=None, repr=False)
 
 
-class ApplyConfigRequest(BaseModel):
+@dataclass(frozen=True)
+class ApplyConfigRequest:
     provider: Optional[str] = None
     model: Optional[str] = None
-    apiKey: Optional[str] = Field(default=None, repr=False)
+    api_key: Optional[str] = field(default=None, repr=False)
 
-    def __repr__(self) -> str:
-        return (f"ApplyConfigRequest(provider={self.provider!r}, "
-                f"model={self.model!r}, "
-                f"apiKey={'***' if self.apiKey else None})")
+
+class _Errors:
+    """Collect field errors, then raise one validation ApiError."""
+
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def add(self, location: str, message: str) -> None:
+        self.messages.append(
+            f"{location}: {message}" if location else message)
+
+    def raise_if_any(self) -> None:
+        if self.messages:
+            raise validation_error("; ".join(self.messages))
+
+
+def parse_json_body(body: bytes, *, optional: bool = False) -> Any:
+    """Decode a JSON body; empty means None only for optional bodies."""
+    if not body or not body.strip():
+        if optional:
+            return None
+        raise validation_error("Field required")
+    try:
+        return json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        raise validation_error("JSON decode error") from None
+
+
+def _require_object(value: Any, errors: _Errors) -> dict:
+    if value is None:
+        errors.add("", "Field required")
+        return {}
+    if not isinstance(value, dict):
+        errors.add("", "Input should be a valid dictionary")
+        return {}
+    return value
+
+
+def _string(obj: dict, name: str, errors: _Errors, *,
+            required: bool = True, location: Optional[str] = None
+            ) -> Optional[str]:
+    loc = location if location is not None else name
+    if name not in obj:
+        if required:
+            errors.add(loc, "Field required")
+        return None
+    value = obj[name]
+    if not isinstance(value, str):
+        if value is not None or required:
+            errors.add(loc, "Input should be a valid string")
+        return None
+    return value
+
+
+def _bool(obj: dict, name: str, errors: _Errors,
+          default: bool = False) -> bool:
+    if name not in obj or obj[name] is None:
+        return default
+    value = obj[name]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in (
+            "true", "false", "1", "0", "yes", "no", "on", "off"):
+        return value.strip().lower() in ("true", "1", "yes", "on")
+    errors.add(name, "Input should be a valid boolean")
+    return default
+
+
+def parse_chat_request(value: Any) -> ChatRequest:
+    errors = _Errors()
+    obj = _require_object(value, errors)
+    question = _string(obj, "question", errors)
+    if question is not None:
+        if not question.strip():
+            errors.add("question", "Question must not be blank")
+        elif len(question) > 2000:
+            errors.add("question",
+                       "Question must not exceed 2000 characters")
+    history: list[HistoryMessage] = []
+    raw_history = obj.get("history", [])
+    if not isinstance(raw_history, list):
+        errors.add("history", "Input should be a valid list")
+        raw_history = []
+    if len(raw_history) > 10:
+        errors.add("history", "History must not exceed 10 messages")
+    for index, item in enumerate(raw_history):
+        loc = f"history.{index}"
+        if not isinstance(item, dict):
+            errors.add(loc, "Input should be a valid dictionary")
+            continue
+        role = _string(item, "role", errors, location=f"{loc}.role")
+        content = _string(item, "content", errors,
+                          location=f"{loc}.content")
+        if role is not None and role not in ("user", "assistant"):
+            errors.add(f"{loc}.role", "Role must be user or assistant")
+        if content is not None:
+            if not content.strip():
+                errors.add(f"{loc}.content",
+                           "History content must not be blank")
+            elif len(content) > 2000:
+                errors.add(f"{loc}.content",
+                           "History content must not exceed "
+                           "2000 characters")
+        if role is not None and content is not None:
+            history.append(HistoryMessage(role=role, content=content))
+    errors.raise_if_any()
+    return ChatRequest(question=question or "", history=history)
+
+
+def parse_documents_sync(value: Any) -> DocumentsSyncRequest:
+    errors = _Errors()
+    obj = _require_object(value, errors)
+    documents: list[DocumentIn] = []
+    if "documents" not in obj:
+        errors.add("documents", "Field required")
+        raw_documents: list = []
+    elif not isinstance(obj["documents"], list):
+        errors.add("documents", "Input should be a valid list")
+        raw_documents = []
+    else:
+        raw_documents = obj["documents"]
+    if len(raw_documents) > MAX_DOCUMENTS:
+        errors.add("documents", "Too many documents in one sync")
+    for index, item in enumerate(raw_documents):
+        loc = f"documents.{index}"
+        if not isinstance(item, dict):
+            errors.add(loc, "Input should be a valid dictionary")
+            continue
+        doc_id = _string(item, "id", errors, location=f"{loc}.id")
+        text = _string(item, "text", errors, location=f"{loc}.text")
+        metadata = item.get("metadata", {})
+        if not isinstance(metadata, dict):
+            errors.add(f"{loc}.metadata",
+                       "Input should be a valid dictionary")
+            metadata = {}
+        if doc_id is not None:
+            if not doc_id.strip():
+                errors.add(f"{loc}.id", "Document id must not be blank")
+            elif len(doc_id) > 500:
+                errors.add(f"{loc}.id", "Document id is too long")
+        if text is not None and len(text) > MAX_DOCUMENT_TEXT:
+            errors.add(f"{loc}.text", "Document text is too long")
+        if doc_id is not None and text is not None:
+            documents.append(DocumentIn(id=doc_id, text=text,
+                                        metadata=dict(metadata)))
+    fingerprint = _string(obj, "fingerprint", errors, required=False)
+    force = _bool(obj, "force", errors, default=False)
+    errors.raise_if_any()
+    return DocumentsSyncRequest(documents=documents,
+                                fingerprint=fingerprint, force=force)
+
+
+def parse_mock_data_request(value: Any) -> MockDataRequest:
+    errors = _Errors()
+    obj = _require_object(value, errors)
+    if "endpoint" not in obj:
+        errors.add("endpoint", "Field required")
+        endpoint: dict = {}
+    elif not isinstance(obj["endpoint"], dict):
+        errors.add("endpoint", "Input should be a valid dictionary")
+        endpoint = {}
+    else:
+        endpoint = obj["endpoint"]
+    errors.raise_if_any()
+    return MockDataRequest(endpoint=endpoint)
+
+
+def parse_models_request(value: Any) -> Optional[ModelsRequest]:
+    if value is None:
+        return None
+    errors = _Errors()
+    obj = _require_object(value, errors)
+    provider = _string(obj, "provider", errors, required=False)
+    api_key = _string(obj, "apiKey", errors, required=False)
+    errors.raise_if_any()
+    return ModelsRequest(provider=provider, api_key=api_key)
+
+
+def parse_apply_config_request(
+        value: Any) -> Optional[ApplyConfigRequest]:
+    if value is None:
+        return None
+    errors = _Errors()
+    obj = _require_object(value, errors)
+    provider = _string(obj, "provider", errors, required=False)
+    model = _string(obj, "model", errors, required=False)
+    api_key = _string(obj, "apiKey", errors, required=False)
+    errors.raise_if_any()
+    return ApplyConfigRequest(provider=provider, model=model,
+                              api_key=api_key)

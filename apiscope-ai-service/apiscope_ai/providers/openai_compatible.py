@@ -11,10 +11,9 @@ from __future__ import annotations
 import json
 from typing import AsyncIterator, Optional
 
-import httpx
-
+from ..transport import TransportError, as_http_client
 from .base import (ChatResult, EmbedResult, ProviderError, Side, Tokens,
-                   as_int, make_http_client, render_system_prompt)
+                   as_int, render_system_prompt)
 
 
 def endpoint_url(base_url: str, resource: str) -> str:
@@ -35,13 +34,13 @@ class OpenAiCompatibleClient:
     """Chat + embedding client for one resolved side."""
 
     def __init__(self, side: Side, timeout_seconds: int,
-                 transport: Optional[httpx.AsyncBaseTransport] = None,
+                 transport=None,
                  include_stream_usage: bool = True) -> None:
         self._side = side
         self.provider = side.provider or "openai-compatible"
         self.model = side.model
         self._timeout = timeout_seconds
-        self._transport = transport
+        self._http = as_http_client(transport)
         self._include_stream_usage = include_stream_usage
         self._last_stream_tokens: Optional[Tokens] = None
 
@@ -87,18 +86,18 @@ class OpenAiCompatibleClient:
             payload["stream_options"] = {"include_usage": True}
         url = endpoint_url(self._side.base_url or "", "chat/completions")
         try:
-            async with make_http_client(self._transport,
-                                        self._timeout) as client:
-                async with client.stream("POST", url, json=payload,
-                                         headers=self._headers()) as resp:
-                    if resp.status_code != 200:
-                        await resp.aread()
-                        raise ProviderError(self.provider, resp.status_code)
-                    async for line in resp.aiter_lines():
-                        token = self._stream_line(line)
-                        if token:
-                            yield token
-        except httpx.HTTPError:
+            async with self._http.stream(
+                "POST", url, json=payload, headers=self._headers(),
+                timeout_seconds=self._timeout,
+                label=self.provider) as resp:
+                if resp.status_code != 200:
+                    await resp.aread()
+                    raise ProviderError(self.provider, resp.status_code)
+                async for line in resp.aiter_lines():
+                    token = self._stream_line(line)
+                    if token:
+                        yield token
+        except TransportError:
             raise ProviderError(self.provider) from None
 
     def _stream_line(self, line: str) -> Optional[str]:
@@ -144,11 +143,10 @@ class OpenAiCompatibleClient:
     async def _post_json(self, resource: str, payload: dict) -> dict:
         url = endpoint_url(self._side.base_url or "", resource)
         try:
-            async with make_http_client(self._transport,
-                                        self._timeout) as client:
-                response = await client.post(url, json=payload,
-                                             headers=self._headers())
-        except httpx.HTTPError:
+            response = await self._http.post(
+                url, json=payload, headers=self._headers(),
+                timeout_seconds=self._timeout, label=self.provider)
+        except TransportError:
             raise ProviderError(self.provider) from None
         if response.status_code != 200:
             raise ProviderError(self.provider, response.status_code)

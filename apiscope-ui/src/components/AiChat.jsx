@@ -17,7 +17,7 @@ import { formatTimestamp } from '../utils/errors'
 import {
   PROVIDER_NAMES_TEXT, apiKeyFix, describeProvider, missingApiKey, providerLabel,
 } from '../constants/providers'
-import { CONFIG_PROPERTIES } from '../constants/config'
+import { describeAiService } from '../utils/aiService'
 
 /**
  * Health banner inside the chat. This is where AI-service/index/provider
@@ -29,6 +29,7 @@ import { CONFIG_PROPERTIES } from '../constants/config'
  */
 function ChatHealthBanner({ reindex }) {
   const { phase, status, error, refresh } = useStatus()
+  const aiNotice = describeAiService(status?.aiService)
   const notices = []
 
   if (phase === 'loading') {
@@ -58,41 +59,36 @@ function ChatHealthBanner({ reindex }) {
         </p>
       </Notice>,
     )
-  } else if (
-    status.aiService &&
-    (!status.aiService.enabled || !status.aiService.reachable)
-  ) {
-    const disabled = !status.aiService.enabled
+  } else if (aiNotice) {
+    // Starting (embedded auto-start), unavailable, or disabled: copy
+    // comes from the shared helper. The status poll refreshes this
+    // block, so a starting banner clears on its own once ready.
     notices.push(
       <Notice
         key="ai-service-down"
-        tone="error"
-        icon={WifiOff}
-        title={
-          disabled
-            ? 'AI features are turned off in this app'
-            : 'The APIScope AI service is not reachable'
-        }
+        tone={aiNotice.tone}
+        icon={aiNotice.kind === 'starting' ? Loader2 : WifiOff}
+        title={aiNotice.title}
         actions={
           <>
             <SecondaryButton onClick={refresh}>
               <RefreshCw size={14} aria-hidden="true" /> Check again
             </SecondaryButton>
-            {!disabled && <ReindexButton reindex={reindex} />}
+            {aiNotice.kind === 'unavailable' && (
+              <ReindexButton reindex={reindex} />
+            )}
           </>
         }
       >
         <p>
-          {disabled
-            ? `This app set ${CONFIG_PROPERTIES.aiServiceEnabled}=false, so ` +
-              'chat and mock-data generation are unavailable. '
-            : 'Chat, indexing and mock-data generation run in the separate ' +
-              'AI service, which did not answer. Start it (or check ' +
-              `${CONFIG_PROPERTIES.aiServiceBaseUrl}), then check again — ` +
-              'no restart of this app is needed, and documents sync ' +
-              'automatically once it is back. '}
+          {aiNotice.message} Chat, indexing and mock-data generation{' '}
+          {aiNotice.kind === 'starting'
+            ? 'will be available once it is ready. '
+            : 'are unavailable until this is fixed. '}
           API Explorer, API Testing, Flow Tracer and graphs still work.
-          {status.index?.lastError && ` Last error: ${status.index.lastError}`}
+          {aiNotice.kind === 'unavailable' &&
+            status.index?.lastError &&
+            ` Last error: ${status.index.lastError}`}
         </p>
       </Notice>,
     )
@@ -276,11 +272,11 @@ function chatDisabledReason(phase, status) {
     return 'Backend unreachable — chat is unavailable until your app is reachable again.'
   }
   if (phase !== 'ready' || !status) return null
-  if (status.aiService && !status.aiService.enabled) {
-    return 'AI features are turned off in this app — chat is unavailable.'
-  }
-  if (status.aiService && !status.aiService.reachable) {
-    return 'The APIScope AI service is not reachable — chat is unavailable until it is back.'
+  const aiNotice = describeAiService(status.aiService)
+  if (aiNotice) {
+    return aiNotice.kind === 'starting'
+      ? `${aiNotice.summary} Chat will be available once it is ready.`
+      : `${aiNotice.summary} Chat is unavailable until this is fixed.`
   }
   if (missingApiKey(status.llm)) {
     return `${providerLabel(status.llm.provider)} API key missing — chat is unavailable until a key is set in the LLM settings or the AI service.`
@@ -301,6 +297,15 @@ function heroText(phase, status) {
       'parameters, and code samples.'
   }
   const { llm, index, endpointsScanned } = status
+  const aiNotice = describeAiService(status.aiService)
+  if (aiNotice?.kind === 'starting') {
+    return 'AI service is starting automatically… Once it is ready, you ' +
+      'can ask questions about your API endpoints here.'
+  }
+  if (aiNotice) {
+    return `${aiNotice.summary} See the message above — chat will work ` +
+      'once the AI service is available.'
+  }
   if (missingApiKey(llm) || llm.configured === false) {
     return 'Configure a chat provider (see the message above) and this page will ' +
       'answer questions about your API endpoints.'

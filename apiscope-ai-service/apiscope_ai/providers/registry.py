@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import Optional
 
-import httpx
 
 from . import gemini, groq, ollama, openai
 from .base import ProviderDefinition, Side
@@ -42,7 +41,7 @@ def first_embedding_capable() -> Optional[str]:
 
 
 def create_client(side: Side, timeout_seconds: int,
-                  transport: Optional[httpx.AsyncBaseTransport] = None):
+                  transport=None):
     """Build the chat/embedding client for a resolved side (no network)."""
     if side.provider == "ollama":
         return OllamaClient(side, timeout_seconds, transport)

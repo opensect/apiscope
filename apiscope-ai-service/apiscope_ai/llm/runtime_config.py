@@ -17,12 +17,12 @@ from __future__ import annotations
 import threading
 from typing import Callable, Optional
 
-import httpx
-
 from ..errors import ApiError
 from ..providers import registry
 from ..providers.base import Side
 from ..settings import Settings
+from .embedding_cache import (CachingEmbeddingClient, EmbeddingCache,
+                              identity_fingerprint)
 from .sides import LlmSides, resolve_sides
 from .usage import (UsageRecorder, UsageRecordingChatClient,
                     UsageRecordingEmbeddingClient)
@@ -55,11 +55,16 @@ def _first(*values: Optional[str]) -> Optional[str]:
 
 class RuntimeLlmConfig:
     def __init__(self, settings: Settings, recorder: UsageRecorder,
-                 transport: Optional[httpx.AsyncBaseTransport] = None,
-                 client_factory: Optional[Callable] = None) -> None:
+                 transport=None,
+                 client_factory: Optional[Callable] = None,
+                 embedding_cache: Optional[EmbeddingCache] = None
+                 ) -> None:
         self._settings = settings
         self._recorder = recorder
+        # Shared HttpPort in production; raw httpx transport in tests.
         self._transport = transport
+        self._embedding_cache = embedding_cache if embedding_cache is not None else EmbeddingCache(
+            max_entries=settings.embedding_cache_max_entries)
         self._client_factory = client_factory or registry.create_client
         self._initial: LlmSides = resolve_sides(settings)
         self._lock = threading.Lock()
@@ -83,7 +88,14 @@ class RuntimeLlmConfig:
             return None
         client = self._client_factory(
             side, self._settings.llm_timeout_seconds, self._transport)
-        return UsageRecordingEmbeddingClient(client, self._recorder)
+        recording = UsageRecordingEmbeddingClient(client, self._recorder)
+        # Cache outside usage recording: hits make no provider call
+        # and record no usage. Identity includes provider/model/base
+        # URL and a hash of the key, so runtime swaps never cross.
+        identity = identity_fingerprint(
+            side.provider, side.model, side.base_url, side.api_key)
+        return CachingEmbeddingClient(recording, self._embedding_cache,
+                                      identity)
 
     # -- effective state --------------------------------------------------
 

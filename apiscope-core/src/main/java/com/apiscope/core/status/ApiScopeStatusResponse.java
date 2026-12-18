@@ -3,6 +3,7 @@ package com.apiscope.core.status;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Status endpoint response DTO — the exact JSON contract the UI polls.
@@ -33,19 +34,35 @@ public record ApiScopeStatusResponse(String backend,
                 ? "local" : localServiceName.trim();
         protection = protection == null ? ProtectionStatus.protectedDefault() : protection;
         aiService = aiService == null
-                ? new AiServiceStatus(true, false) : aiService;
+                ? new AiServiceStatus(true, false, "embedded",
+                        "unavailable", null, Map.of()) : aiService;
     }
 
     /**
-     * The separate AI service: {@code enabled} mirrors
-     * {@code apiscope.ai-service.enabled}; {@code reachable} says whether
-     * it answered the last index check. The {@code index}, {@code llm},
-     * {@code embedding} and {@code vectorStore} blocks are sourced from
-     * it; when it is down or disabled they report unavailable while
-     * {@code backend} stays {@code "ok"} for the non-AI features.
+     * The Python AI service: {@code enabled} mirrors the effective mode,
+     * {@code mode} is embedded|external|disabled, {@code state} is
+     * starting|ready|unavailable|external|disabled, {@code message} is a
+     * plain-English operator hint (never a secret), and {@code metrics}
+     * carries bounded call counters + circuit-breaker state.
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    public record AiServiceStatus(boolean enabled, boolean reachable) {}
+    public record AiServiceStatus(boolean enabled, boolean reachable,
+                                  String mode, String state, String message,
+                                  Map<String, Object> metrics) {
+        public AiServiceStatus {
+            mode = mode == null ? "external" : mode;
+            state = state == null
+                    ? (reachable ? "external" : "unavailable") : state;
+            metrics = metrics == null ? Map.of() : Map.copyOf(metrics);
+        }
+
+        /** Compatibility constructor predating mode/state/metrics. */
+        public AiServiceStatus(boolean enabled, boolean reachable) {
+            this(enabled, reachable, enabled ? "external" : "disabled",
+                    enabled ? (reachable ? "external" : "unavailable")
+                            : "disabled", null, Map.of());
+        }
+    }
 
     /**
      * Peer aggregation state. {@code configured} says whether any valid

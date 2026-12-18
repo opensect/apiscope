@@ -1,26 +1,36 @@
 """Wiring: build every service from settings (dependency injection).
 
 One place constructs the object graph so routes and tests depend on
-small service interfaces, not on construction details. The optional
-httpx transport lets tests stub every provider call — no network.
+small service interfaces, not on construction details. One shared
+HTTP client/connection pool serves every provider and catalogue
+call; the optional httpx transport lets tests stub provider calls.
+Startup load and the parent-death watchdog run as background tasks:
+``ready`` turns true once the vector store has loaded.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+import logging
+from dataclasses import dataclass, field
 from typing import Optional
-
-import httpx
 
 from .chat.service import ChatService
 from .index.service import IndexService
-from .index.store import VectorStoreFile
+from .index.store import SqliteVecStore
 from .llm.catalogs import ModelCatalogService
+from .llm.catalogue_cache import CatalogueCache
+from .llm.embedding_cache import EmbeddingCache
 from .llm.runtime_config import RuntimeLlmConfig
 from .llm.usage import UsageRecorder
 from .mock.service import MockDataService
+from .observability import Metrics
 from .retrieval.service import RetrievalService
 from .settings import Settings
+from .transport import SharedHttpClient, as_http_client
+from .watchdog import watch_parent
+
+log = logging.getLogger("apiscope_ai.services")
 
 
 @dataclass
@@ -33,16 +43,60 @@ class Services:
     chat: ChatService
     mock_data: MockDataService
     catalogs: ModelCatalogService
+    http: SharedHttpClient = field(default_factory=SharedHttpClient)
+    metrics: Metrics = field(default_factory=Metrics)
+    _watchdog: Optional[asyncio.Task] = field(
+        default=None, repr=False)
+    _started: bool = field(default=False, repr=False)
+    _stopping: bool = field(default=False, repr=False)
+
+    @property
+    def ready(self) -> bool:
+        """Startup load finished and not shutting down."""
+        return self._started and not self._stopping \
+            and not self.index.loading
+
+    async def start(self) -> None:
+        self._started = True
+        await self.index.start()
+        if self.settings.parent_pid is not None \
+                and self._watchdog is None:
+            log.info("Parent watchdog enabled (pid=%d, poll=%.1fs)",
+                     self.settings.parent_pid,
+                     self.settings.parent_poll_seconds)
+            self._watchdog = asyncio.create_task(watch_parent(
+                self.settings.parent_pid,
+                self.settings.parent_poll_seconds))
+
+    async def stop(self) -> None:
+        self._stopping = True
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+            try:
+                await self._watchdog
+            except asyncio.CancelledError:
+                pass
+            self._watchdog = None
+        await self.index.stop()  # flushes + closes the vector DB
+        await self.http.aclose()
 
 
-def build_services(settings: Settings,
-                   transport: Optional[httpx.AsyncBaseTransport] = None
-                   ) -> Services:
+def build_services(settings: Settings, transport=None) -> Services:
+    metrics = Metrics()
+    http = as_http_client(
+        transport,
+        max_concurrency=settings.llm_max_concurrency,
+        max_connections=settings.llm_max_connections,
+        metrics=metrics)
     usage = UsageRecorder(max_entries=settings.llm_usage_max_entries)
-    runtime = RuntimeLlmConfig(settings, usage, transport=transport)
-    index = IndexService(runtime, VectorStoreFile(
-        settings.vector_store_path))
-    retrieval = RetrievalService(settings, runtime)
+    embedding_cache = EmbeddingCache(
+        max_entries=settings.embedding_cache_max_entries,
+        metrics=metrics)
+    runtime = RuntimeLlmConfig(settings, usage, transport=http,
+                               embedding_cache=embedding_cache)
+    index = IndexService(runtime, SqliteVecStore(settings.vector_db_path),
+                         metrics=metrics)
+    retrieval = RetrievalService(settings, runtime, vector_index=index)
     chat = ChatService(settings, runtime, index, retrieval)
     return Services(
         settings=settings,
@@ -52,6 +106,11 @@ def build_services(settings: Settings,
         retrieval=retrieval,
         chat=chat,
         mock_data=MockDataService(runtime),
-        catalogs=ModelCatalogService(settings, runtime,
-                                     transport=transport),
+        catalogs=ModelCatalogService(
+            settings, runtime, transport=http,
+            cache=CatalogueCache(
+                ttl_seconds=settings.llm_models_cache_ttl_seconds,
+                metrics=metrics)),
+        http=http,
+        metrics=metrics,
     )

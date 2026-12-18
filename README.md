@@ -3,7 +3,7 @@
 
 [![CI](https://github.com/opensect/apiscope/actions/workflows/ci.yml/badge.svg)](https://github.com/opensect/apiscope/actions/workflows/ci.yml)
 
-**APIScope** turns static API documentation (like Swagger) into an interactive AI agent. It has two parts: a **Spring Boot starter** (Java) that scans your REST endpoints and serves a built-in web UI at `/apiscope/`, and a separate **Python AI service** (`apiscope-ai-service/`) that does everything AI — LLM chat (RAG over your endpoints), embeddings and the vector index, model catalogues, runtime LLM settings, usage counters, and mock-data generation. The Java app contains **no AI code, no provider SDKs and no API keys** (Spring AI is not used at all); it syncs endpoint documents to the AI service over a small internal HTTP API and proxies the UI's AI calls to it. If the AI service is down, misconfigured or disabled, your app still starts and the UI explains what to fix in plain English — Explorer, API Testing, Flow Tracer and graphs keep working; invalid Java property *values* fail startup validation with a clear message, like any Spring Boot configuration error.
+**APIScope** turns static API documentation (like Swagger) into an interactive AI agent. It has two parts: a **Spring Boot starter** (Java) that scans your REST endpoints and serves a built-in web UI at `/apiscope/`, and a **Python AI service** (`apiscope-ai-service/`, bundled inside the starter JAR and auto-started as a loopback child process by default) that does everything AI — LLM chat (RAG over your endpoints), embeddings and the vector index, model catalogues, runtime LLM settings, usage counters, and mock-data generation. The Java app contains **no AI code, no provider SDKs and no API keys** (Spring AI is not used at all); it syncs endpoint documents to the AI service over a small internal HTTP API and proxies the UI's AI calls to it. If the AI service is down, misconfigured or disabled, your app still starts and the UI explains what to fix in plain English — Explorer, API Testing, Flow Tracer and graphs keep working; invalid Java property *values* fail startup validation with a clear message, like any Spring Boot configuration error.
 
 **What you get:**
 
@@ -40,6 +40,8 @@
 - [Multi-Service Aggregation](#multi-service-aggregation)
 - [How Chat Retrieval Works](#how-chat-retrieval-works)
 - [Security](#security)
+- [System Design](#system-design)
+- [Production](#production)
 - [Contributing](#contributing)
 - [Known Limits](#known-limits)
 - [Known Issues & Fixes](#known-issues--fixes)
@@ -55,22 +57,25 @@ Browser ──► Spring Boot app + APIScope starter (Java 21)
               │  scans endpoints, serves UI at /apiscope/,
               │  Explorer / API Testing / Flow / graphs / tracing
               │  syncs endpoint documents, proxies AI calls
-              ▼  http://127.0.0.1:8765/internal/v1  (optional shared token)
-            APIScope AI service (Python 3.11+, FastAPI)
-              │  chat (RAG) · embeddings · vector index (JSON file)
+              ▼  loopback HTTP /internal/v1  (random per-launch token embedded;
+              │                               shared token in external mode)
+            APIScope AI service (Python 3.11+, small ASGI app + uvicorn)
+              │  embedded: auto-started child process (default)
+              │  external: separately run process / Docker (production)
+              │  chat (RAG) · embeddings · vector index (SQLite + sqlite-vec)
               │  model catalogues · LLM settings · usage · mock data
               ▼
             LLM provider: Ollama / OpenAI / Groq / Gemini
 ```
 
-**Why the split?** AI dependencies (provider SDKs, vector stores) are heavy and fast-moving; your Java app should not carry them. The starter stays small and key-free, the AI service can be restarted, upgraded or pointed at a different provider without touching the host app, and a down AI service degrades only the AI features — never the host. Document sync retries in the background, and if the AI service restarts with an empty index the Java app re-syncs its documents automatically (no Java restart). One AI service serves one document set: give each aggregating app its own AI service.
+**Why the split?** AI dependencies (provider SDKs, vector stores) are heavy and fast-moving; your Java app should not carry them. The starter stays small and key-free. In embedded mode Java extracts the bundled Python source (a single zipapp) to a per-user cache, installs its pinned dependencies once into a cached venv, and launches it on a free loopback port with a random token — host boot never blocks on it. In external mode the AI service can be restarted, upgraded or pointed at a different provider without touching the host app. Either way, a down AI service degrades only the AI features — never the host. Document sync retries in the background, and if the AI service restarts with an empty index the Java app re-syncs its documents automatically (no Java restart). One AI service serves one document set: give each aggregating app its own AI service.
 
 What runs where:
 
 | Piece | Runs | Owns |
 |-------|------|------|
 | `apiscope-spring-boot-starter` (+ core/flow shaded in) | Inside your Spring Boot app | Endpoint scanning, UI, Explorer, API Testing execute, Flow Tracer, tracing, graphs, security/rate limiting, document sync + AI proxying |
-| `apiscope-ai-service` | Separate Python process (or Docker) | LLM providers and keys, embeddings, vector index file, hybrid retrieval, chat, mock data, model lists, runtime settings, usage |
+| `apiscope-ai-service` | Embedded child process by default; separate process/Docker in external mode | LLM providers and keys, embeddings, sqlite-vec index file, hybrid retrieval, chat, mock data, model lists, runtime settings, usage |
 | Ollama (optional) | Separate local process | Local chat/embedding models when you pick the `ollama` provider |
 
 The internal API (Java → AI service; full detail in
@@ -139,12 +144,16 @@ This builds all modules in order: `core` → `flow` → `spring-boot-starter` �
 
 ---
 
-### 3. Start the AI service (with Ollama, local and free)
+### 3. Run it (embedded AI service starts automatically)
 
-> Runs entirely on your machine — no API key, no cost. For a cloud
-> provider instead, skip Ollama and set e.g.
-> `APISCOPE_LLM_PROVIDER=gemini GEMINI_API_KEY=...` for the AI service
-> (see [LLM Providers](#llm-providers)).
+> Embedded mode is the default: with Python 3.11+ installed, the Java
+> app extracts and starts the bundled AI service itself — nothing to
+> start by hand. The first run installs the AI service's pinned Python
+> dependencies once into a cache venv (needs network or a pip cache);
+> later starts reuse it. You still pick an LLM provider: Ollama below
+> runs entirely on your machine — no API key, no cost — or configure a
+> cloud provider in LLM Settings / environment (see
+> [LLM Providers](#llm-providers)).
 
 **Step 1:** Install Ollama from [https://ollama.com/download](https://ollama.com/download), pull the models (one-time; never pulled automatically), and start it:
 
@@ -154,27 +163,32 @@ ollama pull nomic-embed-text
 ollama serve
 ```
 
-**Step 2:** Install and start the Python AI service (binds `127.0.0.1:8765` by default):
-
-```bash
-cd apiscope-ai-service
-python3 -m venv .venv
-.venv/bin/pip install .
-APISCOPE_LLM_PROVIDER=ollama .venv/bin/python -m apiscope_ai
-# equivalent entry point: .venv/bin/apiscope-ai-service
-# or with uvicorn: .venv/bin/uvicorn apiscope_ai.main:app --host 127.0.0.1 --port 8765
-```
-
-Check it: `curl http://127.0.0.1:8765/health` → `{"status":"ok"}`.
-
-**Step 3:** Run the sample app (or your own app with the starter):
+**Step 2:** Run the sample app (or your own app with the starter). The
+embedded AI service starts with it; watch the log line
+`[APIScope] Embedded AI service ready ...` or `GET /apiscope/api/status`
+(`aiService.mode` / `aiService.state`):
 
 ```bash
 cd apiscope-sample-app
 mvn spring-boot:run
 ```
 
-Then open <http://localhost:8080/apiscope/>. The app scans its endpoints, syncs them to the AI service, and AI Chat answers once the index is `ready` (watch `GET /apiscope/api/status`). Start order does not matter: if the AI service comes up later, documents sync automatically.
+Then open <http://localhost:8080/apiscope/>. The app scans its endpoints, syncs them to the AI service, and AI Chat answers once the index is `ready`. If Python 3.11+ is missing, the app still starts and the UI explains how to install Python or switch to an external AI service.
+
+**External mode (recommended for production):** run the AI service yourself and point Java at it:
+
+```bash
+cd apiscope-ai-service
+python3 -m venv .venv
+.venv/bin/pip install .
+APISCOPE_LLM_PROVIDER=ollama APISCOPE_AI_TOKEN=<choose-a-secret> .venv/bin/python -m apiscope_ai
+```
+
+```properties
+apiscope.ai-service.mode=external
+apiscope.ai-service.base-url=http://127.0.0.1:8765
+apiscope.ai-service.token=<same secret as APISCOPE_AI_TOKEN>
+```
 
 **Optional Docker:** `docker compose up -d ai-service` runs just the AI service (loopback-published, data in a named volume); `--profile ollama` adds Ollama, and `--profile sample` adds the sample app (build its jar first with `mvn clean package -DskipTests`). Compose is a convenience, never required. See `docker-compose.yml` for the provider/token environment variables.
 
@@ -195,17 +209,34 @@ Spring Boot 3.x app on **Java 21+**:
 ```
 
 That is the only dependency your app needs — no provider SDK, no Spring
-AI, no API keys in Java. AI features additionally need the Python AI
-service running (Step 3 above, or the Docker image): by default the
-starter talks to `http://127.0.0.1:8765`, so on the same machine there
-is nothing to configure. Elsewhere, point it at the service and set a
-shared token on both sides:
+AI, no API keys in Java. With **Python 3.11+** on the machine, AI
+features work with zero extra configuration: the starter embeds the
+Python AI service, starts it as a loopback child process with a random
+token, and stops it on shutdown. First run installs its pinned Python
+dependencies once into a per-user cache (`~/.cache/apiscope/ai-service`
+on Linux, `~/Library/Caches/apiscope/ai-service` on macOS,
+`%LOCALAPPDATA%\APIScope\ai-service` on Windows; override with
+`apiscope.ai-service.embedded.cache-dir`). Later starts reuse the cache.
+
+Modes (`apiscope.ai-service.mode`):
 
 ```properties
+# embedded (default) — Java auto-starts the bundled Python service
+# apiscope.ai-service.mode=embedded
+# apiscope.ai-service.embedded.lazy=true   # start on first AI use instead of at boot
+
+# external (recommended for production) — you run the AI service
+apiscope.ai-service.mode=external
 apiscope.ai-service.base-url=http://ai-service-host:8765
 apiscope.ai-service.token=<same value as APISCOPE_AI_TOKEN in the AI service>
-# apiscope.ai-service.enabled=false   # turn AI features off entirely
+
+# disabled — no AI features, everything else keeps working
+# apiscope.ai-service.mode=disabled
 ```
+
+Migration: if `mode` is unset but you already set a non-default
+`base-url` or a `token`, external mode is inferred, so existing
+separate-service setups keep working unchanged.
 
 Start your app and open `http://localhost:8080/apiscope/` (`/` and
 `/apiscope` redirect there, context-path aware). Your endpoints are
@@ -231,8 +262,9 @@ See the [Configuration Reference](#configuration-reference).
 
 ## Running the Sample App
 
-Once started, the backend runs on **http://localhost:8080**. Start the
-AI service first (or later — sync recovers on its own) for AI Chat and
+Once started, the backend runs on **http://localhost:8080**. The
+embedded AI service starts automatically with it (Python 3.11+
+required) for AI Chat and
 mock data; without it the sample still boots and Explorer / API Testing
 / Flow / graphs work.
 
@@ -485,10 +517,24 @@ Inputs & Outputs panel shows both sides, and chat context includes them.
 
 Recent work (see git history for details):
 
+- **Embedded AI service (default)** — the starter JAR now bundles the
+  Python AI service as a single zipapp and auto-starts it as a loopback
+  child process (random token, free port, bounded restart, clean
+  shutdown) when Python 3.11+ is present: add the dependency and AI
+  works, nothing else to run. First run installs pinned Python
+  dependencies once into a cache venv; warm starts reuse it.
+  `apiscope.ai-service.mode=external|disabled` keeps the separate
+  service (recommended for production) and off switches. The vector
+  index is now SQLite + sqlite-vec (one `.db` file, WAL, atomic sync),
+  FastAPI/Pydantic are gone (small ASGI app + uvicorn + httpx), and the
+  Java→AI link gained a circuit breaker, bulkhead, idempotent retries,
+  correlation IDs and metrics. Placeholder/dummy content was removed
+  across UI, sample app and docs.
+
 - **Python AI service split** — all AI (LLM chat/RAG, embeddings, vector
   index, retrieval, model catalogues, runtime LLM settings, usage,
   mock data) moved out of the Java app into `apiscope-ai-service/`
-  (Python 3.11+, FastAPI + httpx, one provider file each incl. a
+  (Python 3.11+, small ASGI app + uvicorn + httpx, one provider file each incl. a
   dedicated Gemini module). Java keeps scanning/UI/Explorer/Testing/
   Flow/graphs and a thin AI-service client: **Spring AI and every
   provider SDK are gone from the Java dependency tree**, provider keys
@@ -703,7 +749,19 @@ to fill the model field, and Save — no restart, no environment edit.
 |----------|---------|-------------|
 | `apiscope.enabled` | `true` | Enable/disable APIScope entirely — chat, Explorer, API Testing, Flow Tracer, tracing and Graph all turn off |
 | `apiscope.ai-service.enabled` | `true` | `false` turns every AI feature off (chat, mock data, models, settings, usage, reindex/document sync) while scanning, Explorer, API Testing execute, Flow, tracing and graphs keep working |
-| `apiscope.ai-service.base-url` | `http://127.0.0.1:8765` | Base URL of the Python AI service (its internal API lives under `/internal/v1`) |
+| `apiscope.ai-service.mode` | `embedded` | `embedded` = Java auto-starts the bundled Python AI service (Python 3.11+ required); `external` = use `base-url` + `token`; `disabled` = AI features off. Unset mode with a non-default `base-url` or a token infers `external` for migration |
+| `apiscope.ai-service.base-url` | `http://127.0.0.1:8765` | External mode only: base URL of the Python AI service (internal API under `/internal/v1`) |
+| `apiscope.ai-service.embedded.lazy` | `false` | `true` starts the embedded service on first AI use instead of asynchronously at boot |
+| `apiscope.ai-service.embedded.cache-dir` | per-OS user cache | Where the extracted bundle, dependency venv and index data live |
+| `apiscope.ai-service.embedded.python-executable` | *(auto-detect)* | Python 3.11+ executable override (otherwise `python3`/`python`, `py -3` on Windows) |
+| `apiscope.ai-service.embedded.port` | `0` (free port) | Fixed loopback port for the embedded child |
+| `apiscope.ai-service.embedded.install-dependencies` | `true` | One-time pip install of pinned dependencies into the cached venv; `false` for pre-provisioned Python environments |
+| `apiscope.ai-service.embedded.startup-timeout-seconds` | `600` | Embedded startup deadline (first run includes dependency install) |
+| `apiscope.ai-service.embedded.restart-max-attempts` | `3` | Bounded child restarts with exponential backoff + jitter after unexpected exit |
+| `apiscope.ai-service.embedded.shutdown-timeout-seconds` | `5` | Graceful child stop wait before force-kill |
+| `apiscope.ai-service.resilience.circuit-breaker-enabled` | `true` | Fail fast while the AI service is down; half-open probe after `circuit-breaker-open-seconds` (default `30`, threshold `5`) |
+| `apiscope.ai-service.resilience.retry-max-attempts` | `2` | Retries with backoff + jitter for idempotent calls only (GETs, document sync); chat/mock/settings never retry |
+| `apiscope.ai-service.resilience.max-concurrent-calls` | `32` | Bulkhead: max concurrent Java→AI calls; excess waits up to `bulkhead-wait-seconds` (default `5`) then fails plainly |
 | `apiscope.ai-service.token` | *(unset)* | Shared secret sent as `X-APIScope-AI-Token` on every AI-service call; set the same value as `APISCOPE_AI_TOKEN` in the AI service. Never logged/returned |
 | `apiscope.ai-service.connect-timeout-seconds` | `2` | Connect timeout for AI-service calls |
 | `apiscope.ai-service.read-timeout-seconds` | `120` | Read timeout for AI-service calls (chat, mock data, models, settings) |
@@ -770,7 +828,7 @@ see also [`apiscope-ai-service/README.md`](apiscope-ai-service/README.md).
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — / `https://api.openai.com/v1` | OpenAI |
 | `GROQ_API_KEY` / `GROQ_BASE_URL` | — / `https://api.groq.com/openai/v1` | Groq (chat only) |
 | `GEMINI_API_KEY` / `GEMINI_BASE_URL` | — / `https://generativelanguage.googleapis.com/v1beta/openai/` | Gemini |
-| `APISCOPE_VECTOR_STORE_PATH` | `./apiscope-vector-store.json` | Persisted vector index file (plus `.meta` marker sidecar) |
+| `APISCOPE_SQLITE_VEC_PATH` | `./apiscope-vector-store.db` | SQLite + sqlite-vec index database file (WAL mode). Backup = copy the file while stopped. Legacy `APISCOPE_VECTOR_STORE_PATH` is still honoured |
 | `APISCOPE_TOP_K` | `5` | Documents retrieved per chat question (1–50) |
 | `APISCOPE_RETRIEVAL_CANDIDATE_POOL_SIZE` | `20` | Hybrid-search candidates gathered before reranking |
 | `APISCOPE_RETRIEVAL_MIN_SCORE` | `0.15` | Minimum reranked score (0–1); below it chat answers "not found in the scanned APIs" |
@@ -793,7 +851,7 @@ are the AI-service environment variables above. Host Spring AI beans
   The starter is compiled to Java 21 bytecode and the Flow Tracer runs
   executions on virtual threads, so a Java 17 host cannot load it
   (servlet) is the supported target. The sample app and starter are built
-  and tested against Boot 3.4. The AI service needs Python 3.11+ and
+  and tested against Boot 3.5. The AI service needs Python 3.11+ and
   has no Java/Spring dependency; the Java side has no AI dependency.
 - **Boot 2.x (javax) is not supported** — APIScope uses jakarta APIs.
 - **WebFlux is not supported**: APIScope activates only in servlet web
@@ -1072,6 +1130,112 @@ like an admin surface:
 
 ---
 
+## System Design
+
+Techniques actually used, and why:
+
+- **Graceful degradation everywhere** — the AI service is an optional
+  sidecar. Down/misconfigured/disabled AI never blocks host boot or
+  non-AI features; the UI shows a plain-English state
+  (`starting`/`ready`/`unavailable`/`external`/`disabled`).
+- **Embedded child process** — single-file zipapp extracted once to a
+  content-hash-keyed cache (atomic rename + file lock), pinned
+  dependencies pip-installed once into a cached venv, free loopback
+  port, random per-launch token, argument-array launch (no shell),
+  secret-redacted log forwarding, bounded restart with backoff +
+  jitter, graceful stop on context close/JVM shutdown, and a Python
+  parent-death watchdog for `kill -9` of the host.
+- **Circuit breaker + bulkhead + bounded retries** (Java→AI) — fail
+  fast while the service is down, half-open probe to recover, a
+  semaphore bulkhead so AI calls cannot starve the host, retries with
+  exponential backoff + jitter only for idempotent operations.
+- **Timeouts on every call**, connection pooling/keep-alive on both
+  hops (Java→Python, Python→providers via one shared httpx client),
+  streaming end-to-end without buffering whole answers.
+- **Caching where it pays** — model catalogue TTL cache (never across
+  different entered keys), embedding cache with request coalescing,
+  document fingerprint short-circuit so unchanged syncs are no-ops,
+  short status-snapshot cache for UI polling.
+- **Idempotent sync** — full-set document sync with fingerprint;
+  either process can restart and the set re-syncs automatically.
+- **sqlite-vec index** — one SQLite file, WAL mode, atomic
+  transactions, embedding-identity marker (provider/model/dimension
+  change re-embeds safely), corruption quarantine + resync, hybrid
+  retrieval (sqlite-vec KNN cosine + BM25 + reciprocal-rank fusion +
+  reranking).
+- **Correlation IDs** — Java sends `X-Correlation-ID` on every AI call;
+  Python logs it (never keys or bodies) and echoes it back.
+- **Health vs readiness + metrics** — `/health` (liveness),
+  readiness/index state, and request/latency/error/breaker counters in
+  the status endpoint.
+- **Bounded everything** — payload caps, provider concurrency
+  semaphore, rate limits, capped caches/queues; all tunable by
+  property/environment.
+
+Deliberately not used: message queues, service mesh, distributed
+locking, or a shared multi-writer index — the deployment shape is one
+AI service per app/document set, so those would add weight without
+buying reliability.
+
+## Production
+
+**Recommended shape:** run the AI service in **external mode** as its
+own process/container per app, behind your normal process supervision,
+with `APISCOPE_AI_TOKEN` set and the same value in
+`apiscope.ai-service.token`. Embedded mode is for development and
+single-host convenience; it works in production on one host, but
+external mode separates lifecycle, logs, resources and upgrades.
+
+- **Network:** keep the AI service on loopback or a private network.
+  It speaks plain HTTP; if it must cross hosts, put it behind a
+  TLS-terminating reverse proxy and keep the shared token set. Never
+  expose `/internal/v1/*` publicly.
+- **Host framework patches:** keep your Spring Boot line patched.
+  APIScope does not use the `EndpointRequest`/`PathRequest` matchers
+  affected by CVE-2026-59414, but your app might; use a fixed Boot
+  release for your line.
+- **Secrets:** provider keys live only in the AI service environment
+  (or runtime LLM Settings, memory-only). Rotate the shared token by
+  restarting both sides with the new value. Keys are never logged,
+  persisted or returned.
+- **Resources:** the AI service is a small Python process (tens of MB
+  idle); size CPU for embedding bursts on reindex. Java adds no AI
+  dependencies and no blocking boot cost.
+- **Scaling limits (honest):** one AI service serves one document set
+  (one aggregating app). SQLite is single-writer: do not share one
+  index file between instances. For N app instances, run N AI
+  services (embedded per instance also works — each gets its own
+  child and index) or one external service per document set.
+  Runtime LLM settings and usage counters are in-memory and reset on
+  AI-service restart.
+- **Backup/restore:** stop the AI service (or the embedded child by
+  stopping the app) and copy the `.db` file
+  (`APISCOPE_SQLITE_VEC_PATH`, or under the embedded cache
+  `instances/<id>/apiscope-index.db`). Restore by copying it back.
+  The index is also fully rebuildable: delete it and the Java app
+  re-syncs and re-embeds automatically.
+- **Upgrade/rollback:** upgrade the starter JAR; embedded mode
+  re-extracts on content-hash change and reuses the dependency venv
+  when pins are unchanged. Rollback is the previous JAR; the index
+  file is forward/backward compatible within a major version, and
+  deleting it always recovers by resync.
+- **Observability:** `GET /apiscope/api/status` reports AI mode/state,
+  index state/counts and call metrics; AI-service logs carry
+  correlation IDs; child logs are forwarded with an `[APIScope AI]`
+  prefix in embedded mode.
+
+### Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---------|--------------|-----|
+| UI: "AI service is starting automatically…" for a long time | First run is installing pinned Python dependencies | Wait; check host logs for pip progress. Offline? Pre-provision Python deps and set `embedded.install-dependencies=false`, or use external mode |
+| UI: embedded unavailable, Python not found | No Python 3.11+ on PATH | Install Python 3.11+, or set `apiscope.ai-service.embedded.python-executable`, or switch to `mode=external` |
+| Embedded child keeps restarting then gives up | Port conflict (fixed port), broken venv, or provider crash loop | Check `[APIScope AI]` log lines; unset fixed `embedded.port`; delete the cache dir to rebuild the venv |
+| External mode unreachable | Service not running, wrong `base-url`, token mismatch | Start the service, check `base-url`, make `apiscope.ai-service.token` match `APISCOPE_AI_TOKEN` |
+| Chat says index empty / not ready | Documents not synced or embedding provider down | Check status endpoint index state; verify embedding provider/model/key; use Reindex |
+| Answers say "not found" for real endpoints | Retrieval threshold or stale index | Reindex; check `APISCOPE_RETRIEVAL_MIN_SCORE` |
+| Orphan Python process after `kill -9` of Java | Host could not run shutdown hooks | The child's parent-death watchdog exits it within seconds; random port/token limit harm meanwhile |
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, build/test/lint
@@ -1081,10 +1245,12 @@ commands, the module map, code rules and PR expectations.
 
 Stated honestly, so nothing here surprises you in production:
 
-- **Two processes**: AI features need the Python AI service running
-  (Python 3.11+). Without it, Explorer / API Testing execute / Flow /
-  tracing / graphs work and AI features report
-  `ai-service-unavailable` in plain English. Docker Compose is optional.
+- **Python 3.11+ for AI features**: embedded mode auto-starts the
+  bundled Python AI service; without Python (or with it disabled),
+  Explorer / API Testing execute / Flow / tracing / graphs work and AI
+  features report the reason in plain English. First embedded run
+  needs network (or a pip cache) to install pinned dependencies once.
+  Docker Compose is optional.
 - **One AI service per document set**: the service holds one full-set
   index. Two Java apps syncing to the same AI service would overwrite
   each other's documents — give each aggregating app its own service
@@ -1092,8 +1258,9 @@ Stated honestly, so nothing here surprises you in production:
 - **Host AI beans are not used**: Spring AI `ChatModel` /
   `EmbeddingModel` / `VectorStore` beans in your app are ignored
   (support removed in the split); providers and the vector index live
-  in the AI service. The index is a JSON file with a validity marker —
-  sized for hundreds of endpoints, not a general vector database.
+  in the AI service. The index is a single SQLite + sqlite-vec file —
+  sized for hundreds to thousands of endpoints, single-writer, not a
+  general multi-instance vector database.
 - **Runtime settings and usage are in-memory** in the AI service:
   restarting it reverts LLM Settings to its environment and clears
   usage counters. Keys are never persisted, by design.
@@ -1150,11 +1317,11 @@ The agent reads your project's REST endpoints and generates the specific **React
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | Java 21+ (build and host apps) + Spring Boot 3.4.0; Python 3.11+ AI service |
-| AI / RAG | Python AI service (FastAPI + httpx), hybrid vector + BM25 retrieval |
+| Backend | Java 21+ (build and host apps) + Spring Boot 3.5.16 (build/sample; host apps on Boot 3.x); Python 3.11+ AI service |
+| AI / RAG | Python AI service (small ASGI app + uvicorn + httpx), hybrid vector + BM25 retrieval |
 | LLM (cloud) | OpenAI `gpt-4o-mini`, Groq `llama-3.3-70b-versatile`, Google Gemini |
 | LLM (local) | Ollama `llama3.2` + `nomic-embed-text` |
-| Vector index | JSON file in the AI service (persisted with validity marker, quarantined on mismatch) |
+| Vector index | SQLite + sqlite-vec file in the AI service (WAL, identity marker, quarantined on corruption) |
 | Tracing | W3C Trace Context, OpenTelemetry span conventions |
 | Frontend | React 18 + Vite + Tailwind CSS |
 

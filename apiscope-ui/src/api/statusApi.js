@@ -4,6 +4,10 @@ import { STATUS_URL } from '../constants/apiUrls'
 const INDEX_STATES = new Set(['ready', 'indexing', 'failed', 'empty', 'unavailable'])
 const PROVIDERS = new Set(['ollama', 'openai', 'groq', 'gemini'])
 const PEER_STATES = new Set(['reachable', 'stale', 'unreachable', 'pending'])
+const AI_SERVICE_MODES = new Set(['embedded', 'external', 'disabled'])
+const AI_SERVICE_STATES = new Set([
+  'starting', 'ready', 'unavailable', 'external', 'disabled',
+])
 
 /**
  * Normalises one provider block (llm / embedding). Defensive against older
@@ -66,6 +70,49 @@ function normalizeProtection(raw, adminTokenRequired) {
 }
 
 /**
+ * Normalises the aiService block. Absent on older backends -> null
+ * (unknown, AI features are not blocked on a guess). Newer backends add
+ * mode/state/message next to enabled/reachable; each is validated on
+ * its own, so an older or partial payload degrades field by field:
+ * unknown mode/state/message become null, never invented values.
+ *
+ * Contradictory fields resolve the way the UI must behave: disabled
+ * configuration wins over everything, a reachable service is usable
+ * whatever a stale state says, and 'starting'/'unavailable' only
+ * survive while the service is enabled and not yet reachable. The
+ * shared status poll re-fetches this block, so a 'starting' state
+ * clears by itself once the embedded service answers.
+ */
+function normalizeAiService(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const enabled = raw.enabled === true
+  const reachable = raw.reachable === true
+  const mode = AI_SERVICE_MODES.has(raw.mode) ? raw.mode : null
+  const reportedState = AI_SERVICE_STATES.has(raw.state) ? raw.state : null
+  const message =
+    typeof raw.message === 'string' && raw.message.trim()
+      ? raw.message.trim()
+      : null
+  let state
+  if (mode === 'disabled' || !enabled) {
+    state = 'disabled'
+  } else if (reachable) {
+    state = mode === 'external' ? 'external' : 'ready'
+  } else if (reportedState === 'starting' || reportedState === 'unavailable') {
+    state = reportedState
+  } else if (reportedState === 'disabled') {
+    state = 'disabled'
+  } else if (reportedState == null && mode == null) {
+    // Older backend: no mode/state to report, keep them null so the
+    // copy layer can tell legacy payloads from partial new ones.
+    state = null
+  } else {
+    state = 'unavailable'
+  }
+  return { enabled, reachable, mode, state, message }
+}
+
+/**
  * Normalises the /status payload into the shape the UI relies on, so a
  * missing or unexpected field degrades to "unknown/unavailable" instead of
  * crashing a component.
@@ -87,14 +134,7 @@ function normalizeStatus(raw) {
     llm: normalizeProvider(raw?.llm),
     embedding: normalizeProvider(raw?.embedding),
     vectorStore: { configured: raw?.vectorStore?.configured === true },
-    // Separate AI service: absent on older backends -> null (unknown).
-    aiService:
-      raw?.aiService && typeof raw.aiService === 'object'
-        ? {
-            enabled: raw.aiService.enabled === true,
-            reachable: raw.aiService.reachable === true,
-          }
-        : null,
+    aiService: normalizeAiService(raw?.aiService),
     adminTokenRequired: raw?.adminTokenRequired === true,
     localServiceName:
       typeof raw?.localServiceName === 'string' && raw.localServiceName

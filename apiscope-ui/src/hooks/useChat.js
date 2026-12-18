@@ -27,7 +27,13 @@ export function useChat() {
   const abortRef = useRef(null) // { generation, abort }
   const generationRef = useRef(0)
   const loadingRef = useRef(false)
-  const { refresh: refreshStatus } = useStatus()
+  const { status, refresh: refreshStatus } = useStatus()
+  // Last known aiService block, for error copy only. A ref, so the
+  // 10s status poll does not recreate the streaming callbacks.
+  const aiServiceRef = useRef(null)
+  useEffect(() => {
+    aiServiceRef.current = status?.aiService ?? null
+  }, [status?.aiService])
 
   useEffect(
     () => () => {
@@ -76,6 +82,7 @@ export function useChat() {
         )
 
       const abort = sendChatMessageStream(question, history, {
+        aiService: aiServiceRef.current,
         onToken: (token) => {
           if (isCurrent()) updateAssistant((msg) => ({ content: msg.content + token }))
         },

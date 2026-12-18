@@ -176,7 +176,7 @@ public class DocumentSyncService {
             attempt++;
         }
         try {
-            client.syncDocuments(documents, fingerprint);
+            client.syncDocuments(documents, fingerprint, false, false);
         } catch (AiServiceException ex) {
             onSyncFailure(ex, fingerprint);
             return;

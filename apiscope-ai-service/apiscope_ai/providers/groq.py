@@ -7,9 +7,6 @@ exactly as in Java. Key from ``GROQ_API_KEY``.
 
 from __future__ import annotations
 
-from typing import Optional
-
-import httpx
 
 from .base import ProviderDefinition, ProviderError, Side
 from .openai_compatible import OpenAiCompatibleClient
@@ -34,6 +31,6 @@ class GroqClient(OpenAiCompatibleClient):
 
 
 def create_client(side: Side, timeout_seconds: int,
-                  transport: Optional[httpx.AsyncBaseTransport] = None
+                  transport=None
                   ) -> GroqClient:
     return GroqClient(side, timeout_seconds, transport)

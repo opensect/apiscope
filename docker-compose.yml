@@ -59,6 +59,7 @@ services:
       - ai-service
     command: >
       java -jar /sample/apiscope-sample-app.jar
+      --apiscope.ai-service.mode=external
       --apiscope.ai-service.base-url=http://ai-service:8765
       --apiscope.ai-service.token=${APISCOPE_AI_TOKEN:-}
     volumes:

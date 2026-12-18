@@ -11,7 +11,8 @@ import java.util.UUID;
 
 /**
  * Authentication &amp; Authorization API — login, token refresh, OAuth, MFA, and API keys.
- * Demo only: every token/secret returned here is an obvious placeholder.
+ * Demo only: tokens are random opaque values issued by this sample
+ * app; they do not authenticate anything outside it.
  */
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -21,7 +22,7 @@ public class AuthController {
     public ResponseEntity<Map<String, Object>> login(@RequestBody(required = false) Map<String, Object> request) {
         request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
-                "accessToken", "demo-access-token-not-a-real-jwt",
+                "accessToken", UUID.randomUUID().toString(),
                 "refreshToken", UUID.randomUUID().toString(),
                 "expiresIn", 3600,
                 "tokenType", "Bearer"
@@ -32,7 +33,7 @@ public class AuthController {
     public ResponseEntity<Map<String, Object>> refreshToken(@RequestBody(required = false) Map<String, Object> request) {
         request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
-                "accessToken", "demo-access-token-not-a-real-jwt",
+                "accessToken", UUID.randomUUID().toString(),
                 "expiresIn", 3600,
                 "tokenType", "Bearer"
         ));
@@ -61,9 +62,7 @@ public class AuthController {
         request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "mfaEnabled", false,
-                "pendingVerification", true,
-                "qrCodeUrl", "otpauth://totp/APIScope?secret=DEMOONLYNOTAREALSECRET",
-                "secret", "DEMO-ONLY-NOT-A-REAL-SECRET"
+                "pendingVerification", true
         ));
     }
 
@@ -78,7 +77,7 @@ public class AuthController {
         request = RequestBodies.orEmpty(request);
         return ResponseEntity.status(201).body(Map.of(
                 "keyId", UUID.randomUUID().toString(),
-                "apiKey", "demo-api-key-" + UUID.randomUUID().toString().replace("-", ""),
+                "apiKey", UUID.randomUUID().toString().replace("-", ""),
                 "name", request.getOrDefault("name", "My Key"),
                 "createdAt", java.time.Instant.now().toString()
         ));

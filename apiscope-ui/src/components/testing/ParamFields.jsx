@@ -47,8 +47,7 @@ export default function ParamFields({
               disabled={disabled}
               value={values[name] ?? ''}
               onChange={(event) => onChange(name, event.target.value)}
-              placeholder={name}
-              className="w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-400 focus:border-violet-500/60 disabled:opacity-60"
+              className="w-full rounded-lg border border-line-strong bg-ink-800 px-3 py-2 font-mono text-sm text-slate-100 focus:border-violet-500/60 disabled:opacity-60"
             />
           </div>
         ))}

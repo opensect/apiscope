@@ -12,10 +12,8 @@ from __future__ import annotations
 from typing import Optional
 from urllib.parse import urlparse
 
-import httpx
-
 from ..errors import ApiError
-from ..providers.base import http_timeout
+from ..transport import TransportError, as_http_client
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
@@ -72,8 +70,7 @@ def _unreachable(provider_label: str, what: str) -> ModelCatalogError:
 
 async def catalog_get(url: str, headers: dict[str, str],
                       timeout_seconds: int, provider_label: str,
-                      transport: Optional[httpx.AsyncBaseTransport] = None
-                      ) -> str:
+                      transport=None) -> str:
     """GET ``url`` and return the body on HTTP 200, else raise."""
     if timeout_seconds <= 0:
         raise ModelCatalogError(
@@ -96,28 +93,27 @@ async def catalog_get(url: str, headers: dict[str, str],
                 "breaks or control characters — check the key value for "
                 "stray whitespace and try again.")
     request_headers = {"Accept": "application/json", **headers}
+    http = as_http_client(transport)
     try:
-        async with httpx.AsyncClient(
-                transport=transport,
-                timeout=http_timeout(timeout_seconds),
-                trust_env=False, follow_redirects=False) as client:
-            async with client.stream("GET", url,
-                                     headers=request_headers) as response:
-                failure = failure_for_status(response.status_code,
-                                             provider_label)
-                if failure is not None:
-                    raise failure
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > MAX_RESPONSE_BYTES:
-                        raise ModelCatalogError(
-                            ModelCatalogError.UPSTREAM_ERROR,
-                            f"{provider_label} returned a model list "
-                            "that is too large to read safely — try "
-                            "again shortly.")
-                return bytes(body).decode("utf-8", errors="replace")
-    except httpx.TimeoutException:
-        raise _unreachable(provider_label, "timed out") from None
-    except httpx.HTTPError:
-        raise _unreachable(provider_label, "could not be reached") from None
+        async with http.stream(
+                "GET", url, headers=request_headers,
+                timeout_seconds=timeout_seconds,
+                label=provider_label) as response:
+            failure = failure_for_status(response.status_code,
+                                         provider_label)
+            if failure is not None:
+                raise failure
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ModelCatalogError(
+                        ModelCatalogError.UPSTREAM_ERROR,
+                        f"{provider_label} returned a model list "
+                        "that is too large to read safely — try "
+                        "again shortly.")
+            return bytes(body).decode("utf-8", errors="replace")
+    except TransportError as error:
+        what = "timed out" if error.kind == "timeout" \
+            else "could not be reached"
+        raise _unreachable(provider_label, what) from None

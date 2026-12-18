@@ -60,6 +60,7 @@ export const LIMITS = {
 export const CONFIG_PROPERTIES = {
   adminToken: 'apiscope.admin-token',
   aiServiceEnabled: 'apiscope.ai-service.enabled',
+  aiServiceMode: 'apiscope.ai-service.mode',
   aiServiceBaseUrl: 'apiscope.ai-service.base-url',
   flowAllowRemoteAccess: 'apiscope.flow.allow-remote-access',
   tracingEnabled: 'apiscope.tracing.enabled',

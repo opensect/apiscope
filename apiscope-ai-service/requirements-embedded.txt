@@ -1,0 +1,13 @@
+# Pinned dependencies for the embedded AI service. Java pip-installs
+# this exact set once into a cached venv on first embedded start.
+# Keep in sync with pyproject.toml dependencies (CI checks the bundle).
+anyio==4.16.0
+certifi==2026.11.20
+click==8.5.1
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+sqlite-vec==0.1.9
+typing_extensions==4.16.0
+uvicorn==0.58.0

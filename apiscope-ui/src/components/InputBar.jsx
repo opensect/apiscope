@@ -58,9 +58,7 @@ export default function InputBar({ onSend, loading, onStop, disabledReason }) {
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={handleKeyDown}
             disabled={disabled}
-            placeholder={
-              disabled ? 'Chat is unavailable right now — see the message above' : 'Ask about any API endpoint…'
-            }
+            placeholder={disabled ? undefined : 'Ask about any API endpoint…'}
             className="max-h-36 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-1 text-[15px] leading-relaxed text-slate-100 placeholder:text-slate-400 disabled:cursor-not-allowed"
           />
           {loading ? (

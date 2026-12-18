@@ -190,7 +190,7 @@ public class OrderController {
                 "returnId",    UUID.randomUUID().toString(),
                 "orderId",     orderId,
                 "status",      "RETURN_INITIATED",
-                "returnLabel", "https://returns.example.com/label/RL001"
+                "returnLabelId", UUID.randomUUID().toString()
         ));
     }
 
@@ -219,7 +219,7 @@ public class OrderController {
     public ResponseEntity<Map<String, Object>> getInvoice(@PathVariable String orderId) {
         return ResponseEntity.ok(Map.of(
                 "orderId",      orderId,
-                "invoiceUrl",   "https://invoices.example.com/INV-" + orderId + ".pdf",
+                "invoiceId",    "INV-" + orderId,
                 "generatedAt",  java.time.Instant.now().toString()
         ));
     }

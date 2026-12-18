@@ -12,8 +12,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Optional, Protocol
 
-import httpx
-
 
 @dataclass(frozen=True)
 class ProviderDefinition:
@@ -126,37 +124,13 @@ class EmbeddingClient(Protocol):
     model: Optional[str]
 
     async def embed(self, text: str,
-                    record_tokens: bool = True) -> EmbedResult: ...
+                    record_tokens: bool = True,
+                    bypass_cache: bool = False) -> EmbedResult: ...
 
 
 def render_system_prompt(template: str, context: str) -> str:
     """Fill the ``{context}`` placeholder (Java template semantics)."""
     return template.replace("{context}", context)
-
-
-def http_timeout(timeout_seconds: int) -> httpx.Timeout:
-    """Read timeout with a capped connect timeout, as in Java."""
-    return httpx.Timeout(
-        connect=min(10.0, float(timeout_seconds)),
-        read=float(timeout_seconds),
-        write=float(timeout_seconds),
-        pool=float(timeout_seconds),
-    )
-
-
-def make_http_client(transport: Optional[httpx.AsyncBaseTransport],
-                     timeout_seconds: int) -> httpx.AsyncClient:
-    """One client per call keeps timeouts exact and transports stub-able.
-
-    ``trust_env=False``: requests carrying API keys must go direct to
-    the configured provider endpoint, never through an ambient proxy.
-    """
-    return httpx.AsyncClient(
-        transport=transport,
-        timeout=http_timeout(timeout_seconds),
-        trust_env=False,
-        follow_redirects=False,
-    )
 
 
 def as_int(value: object) -> Optional[int]:

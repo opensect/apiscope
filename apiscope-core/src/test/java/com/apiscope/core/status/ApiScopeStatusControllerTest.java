@@ -171,7 +171,8 @@ class ApiScopeStatusControllerTest extends ApiScopeStatusTestSupport {
                 "configured", "provider", "model", "apiKeyRequired",
                 "apiKeyConfigured");
         assertThat(fieldNames(node.get("aiService")))
-                .containsExactlyInAnyOrder("enabled", "reachable");
+                .containsExactlyInAnyOrder("enabled", "reachable", "mode",
+                        "state", "message", "metrics");
         // No key material anywhere in the payload.
         assertThat(json).doesNotContain("apiKey\"").doesNotContain("token\"");
     }

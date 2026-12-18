@@ -92,3 +92,27 @@ jobs:
       - name: Run pytest
         working-directory: apiscope-ai-service
         run: pytest -q
+
+      # The starter JAR embeds the Python service as a zipapp; fail if
+      # the bundled copy does not match apiscope-ai-service/ source.
+      - name: Fail if embedded AI bundle is stale
+        run: python apiscope-ai-service/tools/build_embedded_zipapp.py --check
+
+      - name: Check version consistency
+        run: |
+          python - <<'PYEOF'
+          import json, re, tomllib
+          from pathlib import Path
+          pom = Path("pom.xml").read_text()
+          java_version = re.search(
+              r"<artifactId>apiscope-parent</artifactId>\s*<version>([^<]+)</version>",
+              pom).group(1)
+          python_version = tomllib.loads(
+              Path("apiscope-ai-service/pyproject.toml").read_text()
+          )["project"]["version"]
+          ui_version = json.loads(
+              Path("apiscope-ui/package.json").read_text())["version"]
+          versions = {java_version, python_version, ui_version}
+          print("versions:", java_version, python_version, ui_version)
+          assert len(versions) == 1, f"version mismatch: {versions}"
+          PYEOF

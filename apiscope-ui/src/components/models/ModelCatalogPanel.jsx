@@ -3,6 +3,7 @@ import { AlertTriangle, Loader2, RefreshCw, Search, X } from 'lucide-react'
 import { useLlmModels } from '../../hooks/useLlmModels'
 import { providerLabel } from '../../constants/providers'
 import ModelRow from './ModelRow'
+import { aiServiceErrorCopy, describeAiService } from '../../utils/aiService'
 
 /**
  * "Available models" dialog: lists what the configured API key for the
@@ -12,7 +13,7 @@ import ModelRow from './ModelRow'
  * status payload (chat + embedding providers); loading, empty,
  * missing-key, and error states are all plain English with retry.
  */
-export default function ModelCatalogPanel({ providers, onClose }) {
+export default function ModelCatalogPanel({ providers, aiService, onClose }) {
   const [provider, setProvider] = useState(providers[0])
   const [filter, setFilter] = useState('')
   const { phase, data, error, retry } = useLlmModels(provider, true)
@@ -67,6 +68,11 @@ export default function ModelCatalogPanel({ providers, onClose }) {
     )
   }, [data, filter])
 
+  const aiErrorCopy =
+    error?.kind === 'ai-service-unavailable' ||
+    (error?.status === 503 && describeAiService(aiService))
+      ? aiServiceErrorCopy(aiService, error?.serverMessage)
+      : null
   const label = providerLabel(provider) ?? provider
   const isOllama = provider === 'ollama'
   const accessText = isOllama
@@ -169,7 +175,12 @@ export default function ModelCatalogPanel({ providers, onClose }) {
             <div role="alert" className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3">
               <p className="flex items-start gap-2 text-sm text-red-100">
                 <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
-                <span>{error?.message ?? 'The model list could not be loaded.'}</span>
+                <span>
+                  {aiErrorCopy
+                    ? `${aiErrorCopy.title}. ${aiErrorCopy.message}`
+                    : (error?.message ??
+                      'The model list could not be loaded.')}
+                </span>
               </p>
               <button
                 type="button"

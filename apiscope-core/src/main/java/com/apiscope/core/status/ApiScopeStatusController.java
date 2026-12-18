@@ -60,7 +60,9 @@ import java.util.Set;
  *   "protection": { "mutatingEndpointsProtected": true,
  *                   "adminTokenConfigured": false,
  *                   "allowRemoteAdmin": false, "allowRemoteAccess": false },
- *   "aiService": { "enabled": true, "reachable": true }
+ *   "aiService": { "enabled": true, "reachable": true,
+ *                  "mode": "embedded", "state": "ready",
+ *                  "message": null, "metrics": { ... } }
  * }
  * </pre>
  *
@@ -156,7 +158,9 @@ public class ApiScopeStatusController {
                 localServiceName(),
                 protectionStatus(),
                 new ApiScopeStatusResponse.AiServiceStatus(
-                        snapshot.enabled(), snapshot.reachable())));
+                        snapshot.enabled(), snapshot.reachable(),
+                        snapshot.mode(), snapshot.state(),
+                        snapshot.message(), aiService.metricsSnapshot())));
     }
 
     private static String indexState(JsonNode index) {

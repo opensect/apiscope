@@ -33,7 +33,7 @@ export default function ViewModelsButton({ status }) {
         View available models
       </button>
       {open && (
-        <ModelCatalogPanel providers={providers} onClose={close} />
+        <ModelCatalogPanel providers={providers} aiService={status?.aiService} onClose={close} />
       )}
     </>
   )

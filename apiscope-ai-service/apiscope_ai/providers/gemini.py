@@ -7,9 +7,6 @@ native ``v1beta/models`` API instead — see ``llm/catalogs.py``.
 
 from __future__ import annotations
 
-from typing import Optional
-
-import httpx
 
 from .base import ProviderDefinition, Side
 from .openai_compatible import OpenAiCompatibleClient
@@ -26,7 +23,7 @@ DEFINITION = ProviderDefinition(
 
 
 def create_client(side: Side, timeout_seconds: int,
-                  transport: Optional[httpx.AsyncBaseTransport] = None
+                  transport=None
                   ) -> OpenAiCompatibleClient:
     # Gemini's OpenAI-compatible streaming does not document
     # stream_options.include_usage; don't send options it may reject.

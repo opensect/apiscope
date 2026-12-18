@@ -32,7 +32,7 @@ public class ShippingController {
         return ResponseEntity.status(201).body(Map.of(
                 "shipmentId", UUID.randomUUID().toString(),
                 "trackingNumber", "TRK" + System.currentTimeMillis(),
-                "labelUrl", "https://labels.example.com/label.pdf",
+                "labelId", UUID.randomUUID().toString(),
                 "carrier", "FedEx",
                 "estimatedDelivery", java.time.LocalDate.now().plusDays(5).toString()
         ));
@@ -73,7 +73,7 @@ public class ShippingController {
         request = RequestBodies.orEmpty(request);
         return ResponseEntity.ok(Map.of(
                 "returnLabelId", UUID.randomUUID().toString(),
-                "labelUrl", "https://returns.example.com/return-label.pdf",
+                "status", "CREATED",
                 "expiresAt", java.time.LocalDate.now().plusDays(30).toString()
         ));
     }

@@ -12,6 +12,7 @@ import {
 } from '../../api/llmSettingsApi'
 import LlmSideSection from './LlmSideSection'
 import UsageSection from './UsageSection'
+import { describeAiService } from '../../utils/aiService'
 
 /**
  * LLM settings dialog (gear icon): configure chat and embedding
@@ -26,7 +27,9 @@ import UsageSection from './UsageSection'
  */
 export default function LlmSettingsDialog({ onClose }) {
   const { adminToken, setAdminToken } = useTokens()
-  const { refresh: refreshStatus } = useStatus()
+  const { phase, status, refresh: refreshStatus } = useStatus()
+  const aiNotice =
+    phase === 'ready' ? describeAiService(status?.aiService) : null
   const [config, setConfig] = useState(null)
   const [loadError, setLoadError] = useState(null)
   const [pendingAction, setPendingAction] = useState(null)
@@ -195,14 +198,39 @@ export default function LlmSettingsDialog({ onClose }) {
             />
           )}
 
-          {config == null && !loadError && (
+          {aiNotice && (
+            <Notice
+              tone={aiNotice.tone}
+              title={aiNotice.title}
+              actions={
+                <SecondaryButton
+                  onClick={() => {
+                    load()
+                    refreshStatus()
+                  }}
+                >
+                  Try again
+                </SecondaryButton>
+              }
+            >
+              <p>
+                {aiNotice.message} LLM settings and usage counters need
+                the AI service
+                {aiNotice.kind === 'starting'
+                  ? ', so they will be available once it is ready.'
+                  : '.'}
+              </p>
+            </Notice>
+          )}
+
+          {config == null && !loadError && !aiNotice && (
             <p className="flex items-center gap-2 text-sm text-slate-300" role="status">
               <Loader2 size={15} className="animate-spin text-violet-300" aria-hidden="true" />
               Loading LLM settings…
             </p>
           )}
 
-          {loadError && (
+          {loadError && !aiNotice && (
             <Notice
               tone="error"
               title="Could not load LLM settings"
@@ -231,6 +259,7 @@ export default function LlmSettingsDialog({ onClose }) {
                 title="Chat"
                 description="Answers questions and generates mock data."
                 side={config.chat}
+                aiService={status?.aiService}
                 providers={config.providers}
                 disabled={disabled}
                 runProtected={runProtected}
@@ -249,6 +278,7 @@ export default function LlmSettingsDialog({ onClose }) {
                 title="Embeddings"
                 description="Indexes your endpoints for AI Chat search. Saving triggers a reindex."
                 side={config.embedding}
+                aiService={status?.aiService}
                 providers={config.providers}
                 disabled={disabled}
                 runProtected={runProtected}
@@ -265,7 +295,7 @@ export default function LlmSettingsDialog({ onClose }) {
             </>
           )}
 
-          <UsageSection runProtected={runProtected} />
+          <UsageSection runProtected={runProtected} unavailableSummary={aiNotice?.summary} />
         </div>
       </div>
     </div>

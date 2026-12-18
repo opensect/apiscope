@@ -13,10 +13,9 @@ from __future__ import annotations
 import json
 from typing import AsyncIterator, Optional
 
-import httpx
-
+from ..transport import TransportError, as_http_client
 from .base import (ChatResult, EmbedResult, ProviderDefinition,
-                   ProviderError, Side, Tokens, as_int, make_http_client,
+                   ProviderError, Side, Tokens, as_int,
                    render_system_prompt)
 from .openai_compatible import _vector
 
@@ -35,13 +34,14 @@ class OllamaClient:
     """Chat + embedding client for one resolved Ollama side."""
 
     def __init__(self, side: Side, timeout_seconds: int,
-                 transport: Optional[httpx.AsyncBaseTransport] = None
-                 ) -> None:
+                 transport=None) -> None:
+        # ``transport`` is the shared HttpPort in production, or a raw
+        # httpx transport in tests (wrapped by as_http_client).
         self._side = side
         self.provider = "ollama"
         self.model = side.model
         self._timeout = timeout_seconds
-        self._transport = transport
+        self._http = as_http_client(transport)
         self._last_stream_tokens: Optional[Tokens] = None
 
     @property
@@ -79,20 +79,20 @@ class OllamaClient:
             "stream": True,
         }
         try:
-            async with make_http_client(self._transport,
-                                        self._timeout) as client:
-                async with client.stream(
-                        "POST", self._url("/api/chat"), json=payload,
-                        headers={"Accept": "application/json",
-                                 "Content-Type": "application/json"}) as resp:
-                    if resp.status_code != 200:
-                        await resp.aread()
-                        raise ProviderError(self.provider, resp.status_code)
-                    async for line in resp.aiter_lines():
-                        token = self._stream_line(line)
-                        if token:
-                            yield token
-        except httpx.HTTPError:
+            async with self._http.stream(
+                "POST", self._url("/api/chat"), json=payload,
+                headers={"Accept": "application/json",
+                         "Content-Type": "application/json"},
+                timeout_seconds=self._timeout,
+                label=self.provider) as resp:
+                if resp.status_code != 200:
+                    await resp.aread()
+                    raise ProviderError(self.provider, resp.status_code)
+                async for line in resp.aiter_lines():
+                    token = self._stream_line(line)
+                    if token:
+                        yield token
+        except TransportError:
             raise ProviderError(self.provider) from None
 
     def _stream_line(self, line: str) -> Optional[str]:
@@ -129,13 +129,12 @@ class OllamaClient:
 
     async def _post_json(self, path: str, payload: dict) -> dict:
         try:
-            async with make_http_client(self._transport,
-                                        self._timeout) as client:
-                response = await client.post(
-                    self._url(path), json=payload,
-                    headers={"Accept": "application/json",
-                             "Content-Type": "application/json"})
-        except httpx.HTTPError:
+            response = await self._http.post(
+                self._url(path), json=payload,
+                headers={"Accept": "application/json",
+                         "Content-Type": "application/json"},
+                timeout_seconds=self._timeout, label=self.provider)
+        except TransportError:
             raise ProviderError(self.provider) from None
         if response.status_code != 200:
             raise ProviderError(self.provider, response.status_code)

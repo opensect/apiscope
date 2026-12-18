@@ -24,6 +24,10 @@ python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest
 
+# Rebuild the embedded Python bundle after changing apiscope-ai-service/
+python3 apiscope-ai-service/tools/build_embedded_zipapp.py
+python3 apiscope-ai-service/tools/build_embedded_zipapp.py --check
+
 # Package everything, including the shaded starter JAR
 mvn clean package
 
@@ -39,23 +43,24 @@ CI (`.github/workflows/ci.yml`) runs three jobs on every push/PR to
 `main` or `develop`: **Build & Test (Java 21)** (`mvn verify`), **Lint
 Frontend** (`npm ci`, `npm run lint`, `npm run build`, plus a check that
 the committed UI bundle in the starter is not stale), and **Test AI
-Service (Python 3.12)** (`pip install -e ".[dev]"`, `pytest`). All must
-be green.
+Service (Python 3.12)** (`pip install -e ".[dev]"`, `pytest`, plus
+checks that the embedded Python zipapp is not stale and that the
+Java/Python/UI versions match). All must be green.
 
 ## Run the sample app
 
 ```bash
 mvn clean install -DskipTests
-# Terminal 1: AI service (Ollama example; see README for cloud providers)
-cd apiscope-ai-service && APISCOPE_LLM_PROVIDER=ollama .venv/bin/python -m apiscope_ai
-# Terminal 2: sample app
+# Embedded mode (default): the sample app auto-starts the bundled
+# Python AI service (Python 3.11+ required). For external mode, start
+# apiscope-ai-service yourself and set apiscope.ai-service.mode=external.
 cd apiscope-sample-app
-mvn spring-boot:run
+APISCOPE_LLM_PROVIDER=ollama mvn spring-boot:run
 ```
 
 Then open <http://localhost:8080/apiscope/>. For local AI chat, install
 Ollama, pull `llama3.2` + `nomic-embed-text`, and keep `ollama serve`
-running. Without the AI service the sample still boots — only AI
+running. Without Python 3.11+ the sample still boots — only AI
 features report unavailable. For UI development,
 run `npm run dev` in `apiscope-ui/` (Vite on port 5173, proxying to the
 backend on 8080); run `npm run build` afterwards so the bundled UI in the
@@ -137,7 +142,9 @@ rules:
 ## Releasing
 
 1. Bump the version everywhere: `mvn versions:set -DnewVersion=X.Y.Z`
-   (also update `apiscope-ui/package.json` to match), commit, and tag
+   (also update `apiscope-ui/package.json` and
+   `apiscope-ai-service/pyproject.toml` to match, then rebuild the
+   embedded zipapp), commit, and tag
    `vX.Y.Z`.
 2. Publish a GitHub release for that tag. The release workflow
    (`.github/workflows/release.yml`) fails if the tag does not match the

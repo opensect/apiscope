@@ -58,8 +58,7 @@ export default function AdminTokenPrompt({
           autoComplete="off"
           value={token}
           onChange={(event) => setToken(event.target.value)}
-          placeholder="Admin token"
-          className="min-w-56 flex-1 rounded-lg border border-line-strong bg-ink-900 px-3 py-2 font-mono text-sm text-slate-100 placeholder:font-sans placeholder:text-slate-400 focus:border-amber-500/60"
+          className="min-w-56 flex-1 rounded-lg border border-line-strong bg-ink-900 px-3 py-2 font-mono text-sm text-slate-100 focus:border-amber-500/60"
         />
         <PrimaryButton type="submit" disabled={!token.trim()}>
           Save token &amp; {actionLabel}

@@ -293,7 +293,7 @@ public class AnalyticsController {
     public ResponseEntity<Map<String, Object>> downloadExport(@PathVariable String exportId) {
         return ResponseEntity.ok(Map.of(
                 "exportId",    exportId,
-                "downloadUrl", "https://exports.example.com/" + exportId + ".csv",
+                "status", "READY",
                 "expiresAt",   java.time.Instant.now().plusSeconds(86400).toString()
         ));
     }

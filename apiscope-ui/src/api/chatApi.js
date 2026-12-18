@@ -3,6 +3,7 @@ import { createSseParser } from './sse'
 import { extractServerMessage } from '../utils/errors'
 import { PROVIDER_NAMES_TEXT } from '../constants/providers'
 import { LIMITS } from '../constants/config'
+import { aiServiceErrorCopy } from '../utils/aiService'
 
 /**
  * Sends a question to POST /apiscope/api/chat/stream and streams the answer
@@ -21,10 +22,11 @@ import { LIMITS } from '../constants/config'
  *   onDone: () => void,
  *   onError: (error: { title: string, message: string }) => void,
  *   onAbort: () => void,
+ *   aiService?: object | null,  // last known status block, for copy
  * }} handlers
  * @returns {() => void} abort — cancels the stream
  */
-export function sendChatMessageStream(question, history, { onToken, onSources, onDone, onError, onAbort }) {
+export function sendChatMessageStream(question, history, { onToken, onSources, onDone, onError, onAbort, aiService }) {
   const controller = new AbortController()
   let settled = false
   let receivedToken = false
@@ -103,13 +105,10 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
               'Configure one in the LLM settings (gear icon), then retry.',
           )
         } else if (kind === 'ai-service-unavailable' || response.status === 503) {
+          const copy = aiServiceErrorCopy(aiService, serverMessage)
           fail(
-            'The AI service is not reachable',
-            (serverMessage
-              ? `${serverMessage} `
-              : 'The APIScope AI service did not answer. ') +
-              'Explorer, API Testing and Flow still work — start the AI ' +
-              'service, then retry. No restart of this app is needed.',
+            copy.title,
+            `${copy.message} Explorer, API Testing and Flow still work.`,
           )
         } else if (kind === 'llm-error' || response.status === 502) {
           fail(
@@ -174,16 +173,22 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
           } catch {
             serverMessage = serverMessage ?? (data.trim() || null)
           }
+          if (kind === 'ai-service-unavailable') {
+            const copy = aiServiceErrorCopy(aiService, serverMessage)
+            fail(
+              copy.title,
+              `${copy.message} Explorer, API Testing and Flow still work.`,
+            )
+            return
+          }
           fail(
-            kind === 'ai-service-unavailable'
-              ? 'The AI service is not reachable'
-              : kind === 'index-not-ready'
-                ? 'The knowledge index is not ready yet'
-                : kind === 'llm-not-configured'
-                  ? 'No chat provider is configured'
-                  : kind === 'llm-error'
-                    ? 'The AI model could not answer'
-                    : 'The AI could not answer',
+            kind === 'index-not-ready'
+              ? 'The knowledge index is not ready yet'
+              : kind === 'llm-not-configured'
+                ? 'No chat provider is configured'
+                : kind === 'llm-error'
+                  ? 'The AI model could not answer'
+                  : 'The AI could not answer',
             (serverMessage
               ? `${serverMessage} `
               : 'The backend reported an error while generating the answer. ') +

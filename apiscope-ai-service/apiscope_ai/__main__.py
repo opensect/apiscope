@@ -7,18 +7,26 @@ import logging
 import uvicorn
 
 from .main import create_app
+from .observability import CorrelationLogFilter
 from .settings import Settings
 
 
 def main() -> None:
+    handler = logging.StreamHandler()
+    handler.addFilter(CorrelationLogFilter())
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+        format="%(asctime)s %(levelname)s %(name)s "
+               "[%(correlation_id)s] %(message)s",
+        handlers=[handler])
     settings = Settings.from_env()
-    # Access logs stay off: request lines add nothing here and the
-    # service handles API keys in bodies (never logged either way).
+    # Access logs stay off: our structured request line carries
+    # method/path/status/duration/correlation only — never headers,
+    # query or bodies (API keys ride in some bodies).
     uvicorn.run(create_app(settings), host=settings.host,
-                port=settings.port, access_log=False)
+                port=settings.port, access_log=False, workers=1,
+                server_header=False, date_header=False,
+                timeout_graceful_shutdown=10, ws="none")
 
 
 if __name__ == "__main__":
