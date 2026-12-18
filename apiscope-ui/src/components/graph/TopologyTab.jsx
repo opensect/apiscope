@@ -6,6 +6,7 @@ import { useStatus } from '../../hooks/useStatus'
 import { DEFAULT_WINDOW_OPTIONS, useTopology } from '../../hooks/graph/useTopology'
 import { useNow } from '../../hooks/graph/useNow'
 import GraphCanvas from './GraphCanvas'
+import FullscreenRegion from './FullscreenRegion'
 import { GraphSearch, SegmentedControl, WindowSelector } from './GraphControls'
 import { GraphErrorNotice, GraphErrorPanel, GraphLoading, GraphWarnings } from './GraphStates'
 import TopologyNodeDetail from './TopologyNodeDetail'
@@ -338,8 +339,16 @@ export default function TopologyTab({ active = true, onOpenEndpoint }) {
               </p>
             </Notice>
           )}
-          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px]">
+          <FullscreenRegion label="Service topology">
+            {({ isFullscreen }) => (
+              <>
+          <div
+              className={`grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px] ${
+                isFullscreen ? 'min-h-0 flex-1' : ''
+              }`}
+            >
             <GraphCanvas
+              heightClass={isFullscreen ? 'h-[calc(100dvh-8.5rem)] min-h-[420px]' : 'h-[540px]'}
               active={active}
               nodes={canvasNodes}
               edges={canvasEdges}
@@ -359,7 +368,11 @@ export default function TopologyTab({ active = true, onOpenEndpoint }) {
               nowEpochMs={data.generatedAtEpochMs ?? now}
               recentWindowMs={Math.max(30_000, (refreshSeconds ?? 15) * 4000)}
             />
-            <div className="min-w-0">
+            <div
+              className={`min-w-0 ${
+                isFullscreen ? 'xl:h-[calc(100dvh-8.5rem)]' : ''
+              }`}
+            >
               {selectedRawNode ? (
                 <TopologyNodeDetail
                   node={selectedRawNode}
@@ -411,6 +424,9 @@ export default function TopologyTab({ active = true, onOpenEndpoint }) {
             </div>
           </div>
           <TraceViewer traceId={selectedTraceId} onClose={() => setSelectedTraceId(null)} />
+              </>
+            )}
+          </FullscreenRegion>
         </>
       )}
     </div>

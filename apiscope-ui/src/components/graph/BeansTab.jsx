@@ -4,6 +4,7 @@ import { SecondaryButton, StatePanel } from '../Notice'
 import { fetchBeans } from '../../api/graphApi'
 import { useGraphResource } from '../../hooks/graph/useGraphResource'
 import GraphCanvas from './GraphCanvas'
+import FullscreenRegion from './FullscreenRegion'
 import { GraphSearch } from './GraphControls'
 import { GraphErrorNotice, GraphErrorPanel, GraphLoading, GraphWarnings } from './GraphStates'
 import BeanDetail from './BeanDetail'
@@ -147,8 +148,15 @@ export default function BeansTab({ active = true, onOpenEndpoint }) {
       )}
 
       {data && data.nodes.length > 0 && (
-        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px]">
+        <FullscreenRegion label="Bean dependencies">
+          {({ isFullscreen }) => (
+        <div
+              className={`grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px] ${
+                isFullscreen ? 'min-h-0 flex-1' : ''
+              }`}
+            >
           <GraphCanvas
+            heightClass={isFullscreen ? 'h-[calc(100dvh-8.5rem)] min-h-[420px]' : 'h-[540px]'}
             active={active}
             nodes={canvasNodes}
             edges={canvasEdges}
@@ -161,7 +169,11 @@ export default function BeansTab({ active = true, onOpenEndpoint }) {
             ariaLabel="Spring bean dependency graph"
             focusRequest={focusRequest}
           />
-          <div className="min-w-0">
+          <div
+              className={`min-w-0 ${
+                isFullscreen ? 'xl:h-[calc(100dvh-8.5rem)]' : ''
+              }`}
+            >
             {selected ? (
               <BeanDetail
                 bean={selected}
@@ -182,6 +194,8 @@ export default function BeansTab({ active = true, onOpenEndpoint }) {
             )}
           </div>
         </div>
+          )}
+        </FullscreenRegion>
       )}
     </div>
   )

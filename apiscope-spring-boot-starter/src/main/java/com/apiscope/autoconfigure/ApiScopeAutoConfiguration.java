@@ -1,9 +1,11 @@
 package com.apiscope.autoconfigure;
 
 import com.apiscope.core.config.ApiScopeProperties;
+import org.springframework.beans.factory.ObjectProvider;
 import com.apiscope.core.config.VectorStoreConfig;
 import com.apiscope.core.infrastructure.LlmAdapter;
 import com.apiscope.core.llm.LlmChatNotSelectedCondition;
+import com.apiscope.core.llm.usage.LlmUsageRecorder;
 import com.apiscope.core.port.LlmPort;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -85,8 +87,10 @@ public class ApiScopeAutoConfiguration {
     @Conditional(LlmChatNotSelectedCondition.class)
     @ConditionalOnBean(ChatClient.Builder.class)
     @ConditionalOnMissingBean(LlmPort.class)
-    public LlmAdapter llmAdapter(ChatClient.Builder chatClientBuilder) {
-        return new LlmAdapter(chatClientBuilder);
+    public LlmAdapter llmAdapter(ChatClient.Builder chatClientBuilder,
+                                 ObjectProvider<LlmUsageRecorder> usageRecorder) {
+        return new LlmAdapter(chatClientBuilder,
+                usageRecorder.getIfAvailable(), "host", null);
     }
 
     /**

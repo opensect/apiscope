@@ -1,5 +1,4 @@
-import { BookOpen, Bot, Crosshair, FlaskConical, Network, RotateCcw, Workflow } from 'lucide-react'
-import { LIMITS } from '../constants/config'
+import { BookOpen, Bot, Crosshair, FlaskConical, Network, RotateCcw, Settings, Workflow } from 'lucide-react'
 
 /**
  * App navigation. Desktop: a labelled sidebar. Narrow screens: a top brand
@@ -66,7 +65,7 @@ function Brand({ compact = false }) {
   )
 }
 
-export function Sidebar({ tab, onTab, onNewChat }) {
+export function Sidebar({ tab, onTab, onNewChat, onOpenSettings }) {
   return (
     <aside className="hidden h-full w-72 shrink-0 flex-col border-r border-line bg-ink-850 md:flex">
       <div className="border-b border-line px-5 py-5">
@@ -134,23 +133,43 @@ export function Sidebar({ tab, onTab, onNewChat }) {
             </span>
           </span>
         </button>
-        <p className="px-3 text-xs leading-relaxed text-slate-400">
-          System status is shown at the top of every view and refreshes every{' '}
-          {LIMITS.statusPollMs / 1000} seconds.
-        </p>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="flex w-full items-center gap-3 rounded-xl border border-transparent px-3 py-2.5 text-left text-slate-300 transition-colors hover:bg-white/5 hover:text-white"
+        >
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/5">
+            <Settings size={16} aria-hidden="true" />
+          </span>
+          <span>
+            <span className="block text-sm font-semibold">LLM Settings</span>
+            <span className="mt-0.5 block text-xs text-slate-400">
+              Provider, model, API key &amp; usage
+            </span>
+          </span>
+        </button>
       </div>
     </aside>
   )
 }
 
-export function MobileTopBar({ onNewChat }) {
+export function MobileTopBar({ onNewChat, onOpenSettings }) {
   return (
     <header className="flex shrink-0 items-center gap-3 border-b border-line bg-ink-850 px-4 py-3 md:hidden">
       <Brand compact />
       <button
         type="button"
-        onClick={onNewChat}
+        onClick={onOpenSettings}
+        aria-label="Open LLM settings"
         className="ml-auto inline-flex items-center gap-2 rounded-lg border border-line-strong bg-ink-800 px-3 py-2 text-sm font-semibold text-slate-200 transition-colors hover:border-violet-500/50 hover:text-white"
+      >
+        <Settings size={15} aria-hidden="true" />
+        Settings
+      </button>
+      <button
+        type="button"
+        onClick={onNewChat}
+        className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-ink-800 px-3 py-2 text-sm font-semibold text-slate-200 transition-colors hover:border-violet-500/50 hover:text-white"
       >
         <RotateCcw size={15} aria-hidden="true" />
         New Chat

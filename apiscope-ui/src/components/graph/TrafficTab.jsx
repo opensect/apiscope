@@ -10,6 +10,7 @@ import { WindowSelector } from './GraphControls'
 import { GraphErrorNotice, GraphErrorPanel, GraphLoading, GraphWarnings } from './GraphStates'
 import { DetailHeading, EndpointLinks, StatGrid } from './DetailPanel'
 import TrafficHeatmap from './TrafficHeatmap'
+import FullscreenRegion from './FullscreenRegion'
 import TrafficChart from './TrafficChart'
 import { formatAgo, formatClock, formatCount, formatMs, formatPercent, formatWindow } from './graphUtils'
 
@@ -131,7 +132,8 @@ export default function TrafficTab({ active = true, onOpenEndpoint }) {
       )}
 
       {data && hasTraffic && (
-        <>
+        <FullscreenRegion label="Endpoint traffic">
+          <div className="flex flex-col gap-4">
           <section aria-label="Busiest endpoints heatmap">
             <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-white">
               <Activity size={15} className="text-violet-300" aria-hidden="true" />
@@ -210,7 +212,8 @@ export default function TrafficTab({ active = true, onOpenEndpoint }) {
               </div>
             </section>
           )}
-        </>
+          </div>
+        </FullscreenRegion>
       )}
 
       {data && hasTraffic && data.retentionBuckets && (

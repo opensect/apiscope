@@ -5,6 +5,7 @@ import com.apiscope.core.config.JsonEscapes;
 import com.apiscope.core.model.ChatRequest;
 import com.apiscope.core.model.ChatResponse;
 import com.apiscope.core.model.ChatStreamEvent;
+import com.apiscope.core.llm.RuntimeLlmConfig;
 import com.apiscope.core.port.LlmPort;
 import com.apiscope.core.port.VectorStorePort;
 import com.apiscope.core.retrieval.QueryExpander;
@@ -92,19 +93,41 @@ public class ApiScopeChatService implements ChatPort {
                     + "Please check the API Explorer tab.";
 
     private final ObjectProvider<LlmPort> llmPortProvider;
+    private final ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider;
     private final ApiScopeProperties properties;
     private final RetrievalService retrievalService;
     private final QueryExpander queryExpander;
 
     @Autowired
     public ApiScopeChatService(ObjectProvider<LlmPort> llmPortProvider,
+                                   ObjectProvider<RuntimeLlmConfig> runtimeConfigProvider,
                                    ApiScopeProperties properties,
                                    RetrievalService retrievalService,
                                    QueryExpander queryExpander) {
-        this.llmPortProvider  = llmPortProvider;
-        this.properties       = properties;
-        this.retrievalService = retrievalService;
-        this.queryExpander    = queryExpander;
+        this.llmPortProvider       = llmPortProvider;
+        this.runtimeConfigProvider = runtimeConfigProvider;
+        this.properties            = properties;
+        this.retrievalService      = retrievalService;
+        this.queryExpander         = queryExpander;
+    }
+
+    /** Compatibility constructor without runtime LLM configuration. */
+    public ApiScopeChatService(ObjectProvider<LlmPort> llmPortProvider,
+                                   ApiScopeProperties properties,
+                                   RetrievalService retrievalService,
+                                   QueryExpander queryExpander) {
+        this(llmPortProvider, null, properties, retrievalService, queryExpander);
+    }
+
+    /**
+     * Effective chat client: a runtime override from the LLM settings
+     * wins over the startup bean; null when neither exists.
+     */
+    private LlmPort resolveLlmPort() {
+        RuntimeLlmConfig runtime = runtimeConfigProvider == null
+                ? null : runtimeConfigProvider.getIfAvailable();
+        LlmPort override = runtime == null ? null : runtime.chatDelegate();
+        return override != null ? override : llmPortProvider.getIfAvailable();
     }
 
     /** Compatibility constructor: keyword index empty, vector retrieval only. */
@@ -119,8 +142,8 @@ public class ApiScopeChatService implements ChatPort {
     @Override
     public ChatResponse answer(ChatRequest request) {
         String safeQuestion = sanitize(request.question());
-        LlmPort llmPort = llmPortProvider.getIfAvailable();
-        if (llmPort == null) return new ChatResponse("AI chat is not configured. Please add an LLM provider (e.g. spring-ai-starter-model-ollama).");
+        LlmPort llmPort = resolveLlmPort();
+        if (llmPort == null) return new ChatResponse("AI chat is not configured. Set an LLM provider in the LLM settings (gear icon), or add one via apiscope.llm.* properties.");
         log.debug("[APIScope] Processing question ({} chars).", safeQuestion.length());
         List<RetrievedEndpoint> retrieved = retrieve(request, safeQuestion);
         if (retrieved.isEmpty()) return new ChatResponse(FALLBACK_ANSWER);
@@ -155,11 +178,13 @@ public class ApiScopeChatService implements ChatPort {
         // The sources event is emitted before the first token.
         return Flux.defer(() -> {
             String safeQuestion = sanitize(request.question());
-            LlmPort llmPort = llmPortProvider.getIfAvailable();
+            LlmPort llmPort = resolveLlmPort();
             if (llmPort == null) {
                 return Flux.just(ChatStreamEvent.sources("[]"),
                         ChatStreamEvent.token(
-                                "AI chat is not configured. Please add an LLM provider."));
+                                "AI chat is not configured. Set an LLM provider "
+                                        + "in the LLM settings (gear icon), or via "
+                                        + "apiscope.llm.* properties."));
             }
             log.debug("[APIScope] Streaming question ({} chars).", safeQuestion.length());
             List<RetrievedEndpoint> retrieved = retrieve(request, safeQuestion);

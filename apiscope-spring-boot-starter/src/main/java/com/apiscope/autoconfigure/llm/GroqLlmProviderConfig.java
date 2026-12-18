@@ -5,10 +5,14 @@ import com.apiscope.core.config.ApiScopeProperties;
 import com.apiscope.core.llm.ApiscopeChatProvider;
 import com.apiscope.core.llm.ApiscopeChatProviderCondition;
 import com.apiscope.core.llm.LlmProviderDefinition;
+import com.apiscope.core.llm.LlmClientFactory;
+import com.apiscope.core.llm.usage.LlmUsageRecorder;
+import org.springframework.ai.embedding.EmbeddingModel;
 import com.apiscope.core.llm.LlmSettings;
 import com.apiscope.core.port.LlmPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.AutoConfigureBefore;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -50,10 +54,40 @@ public class GroqLlmProviderConfig {
     @ApiscopeChatProvider("groq")
     @ConditionalOnMissingBean(LlmPort.class)
     public LlmPort apiscopeGroqLlmPort(ApiScopeProperties properties,
-                                       Environment environment) {
+                                       Environment environment, ObjectProvider<LlmUsageRecorder> usageRecorder) {
         LlmSettings.Side side = LlmSettings.resolve(properties.llm(), LlmSettings.envLookup(environment)).chat();
         log.info("[APIScope] LLM chat provider: groq, model \'{}\'", LogSanitizer.model(side.model()));
-        return OpenAiCompatibleModels.chatLlmPort(side, environment);
+        return OpenAiCompatibleModels.chatLlmPort(side, environment, usageRecorder.getIfAvailable());
+    }
+
+
+    /**
+     * Runtime-configuration factory: builds groq clients for the
+     * LLM settings UI whenever the OpenAI client library is present,
+     * independent of the startup provider selection.
+     */
+    @Bean
+    public LlmClientFactory apiscopeGroqClientFactory(
+            Environment environment) {
+        return new LlmClientFactory() {
+            @Override
+            public String provider() {
+                return "groq";
+            }
+
+            @Override
+            public LlmPort createChat(LlmSettings.Side side,
+                                      LlmUsageRecorder usageRecorder) {
+                return OpenAiCompatibleModels.chatLlmPort(
+                        side, environment, usageRecorder);
+            }
+
+            @Override
+            public EmbeddingModel createEmbedding(LlmSettings.Side side) {
+                throw new UnsupportedOperationException(
+                        "'groq' has no embeddings API");
+            }
+        };
     }
 
     /** Provider definition discovered via ServiceLoader; see LlmProviderDefinition. */

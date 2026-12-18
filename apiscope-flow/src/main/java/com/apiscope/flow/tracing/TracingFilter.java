@@ -32,7 +32,7 @@ import java.util.function.Predicate;
  * traffic also starts a trace — sampling still applies — so the Graph
  * topology view has live data; turn it off to keep the original
  * header-only behaviour. APIScope's own endpoints (including the
- * deprecated {@code /agentic-docs} alias), Actuator and static assets
+ * Actuator and static assets
  * never create server spans; the exclusion check runs on the decoded
  * path Spring routes on, so {@code /%61piscope/...} cannot slip past.
  *
@@ -228,7 +228,6 @@ public class TracingFilter extends OncePerRequestFilter {
     private boolean isExcludedPath(HttpServletRequest request) {
         String path = decodedPath(request).toLowerCase(Locale.ROOT);
         if (path.equals("/apiscope") || path.startsWith("/apiscope/")
-                || path.equals("/agentic-docs") || path.startsWith("/agentic-docs/")
                 || path.equals("/actuator") || path.startsWith("/actuator/")
                 || path.equals("/favicon.ico") || path.startsWith("/h2-console")
                 || path.startsWith("/static/") || path.startsWith("/assets/")

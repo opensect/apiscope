@@ -23,12 +23,24 @@ class ProtectedEndpointInterceptorTest {
             ProtectedEndpoints.REINDEX_PATH,
             ProtectedEndpoints.MOCK_DATA_PATH,
             ProtectedEndpoints.TESTING_EXECUTE_PATH,
-            ProtectedEndpoints.FLOW_EXECUTE_PATH);
+            ProtectedEndpoints.FLOW_EXECUTE_PATH,
+            ProtectedEndpoints.LLM_CONFIG_CHAT_PATH,
+            ProtectedEndpoints.LLM_CONFIG_EMBEDDING_PATH,
+            ProtectedEndpoints.LLM_CONFIG_CHAT_CLEAR_PATH,
+            ProtectedEndpoints.LLM_CONFIG_EMBEDDING_CLEAR_PATH,
+            ProtectedEndpoints.LLM_MODELS_PATH,
+            ProtectedEndpoints.LLM_USAGE_RESET_PATH);
     private static final Map<String, String> OPT_OUT_BY_PATH = Map.of(
             ProtectedEndpoints.REINDEX_PATH, "apiscope.security.allow-remote-admin",
             ProtectedEndpoints.MOCK_DATA_PATH, "apiscope.security.allow-remote-admin",
             ProtectedEndpoints.TESTING_EXECUTE_PATH, "apiscope.flow.allow-remote-access",
-            ProtectedEndpoints.FLOW_EXECUTE_PATH, "apiscope.flow.allow-remote-access");
+            ProtectedEndpoints.FLOW_EXECUTE_PATH, "apiscope.flow.allow-remote-access",
+            ProtectedEndpoints.LLM_CONFIG_CHAT_PATH, "apiscope.security.allow-remote-admin",
+            ProtectedEndpoints.LLM_CONFIG_EMBEDDING_PATH, "apiscope.security.allow-remote-admin",
+            ProtectedEndpoints.LLM_CONFIG_CHAT_CLEAR_PATH, "apiscope.security.allow-remote-admin",
+            ProtectedEndpoints.LLM_CONFIG_EMBEDDING_CLEAR_PATH, "apiscope.security.allow-remote-admin",
+            ProtectedEndpoints.LLM_MODELS_PATH, "apiscope.security.allow-remote-admin",
+            ProtectedEndpoints.LLM_USAGE_RESET_PATH, "apiscope.security.allow-remote-admin");
 
     private record Result(boolean allowed, int status, String body) {
     }

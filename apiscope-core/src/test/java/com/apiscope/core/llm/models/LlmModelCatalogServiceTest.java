@@ -217,6 +217,23 @@ class LlmModelCatalogServiceTest {
     }
 
     @Test
+    @DisplayName("entered key (not yet saved) is used for the listing call")
+    void enteredKeyUsedForListing() {
+        var captured = new AtomicReference<ModelCatalogRequest>();
+        LlmModelCatalogService service = new LlmModelCatalogService(
+                properties(llm(null, null)), new MockEnvironment(), DEFINITIONS,
+                List.of(catalog("gemini",
+                        List.of(model("gemini-4-hydrogen", true, false)), captured)));
+
+        var response = service.listModels("gemini", "entered-secret-key");
+
+        assertThat(captured.get().apiKey()).isEqualTo("entered-secret-key");
+        assertThat(captured.get().toString()).doesNotContain("entered-secret-key");
+        assertThat(response.models()).hasSize(1);
+        assertThat(response.toString()).doesNotContain("entered-secret-key");
+    }
+
+    @Test
     @DisplayName("null catalogue result and null model ids do not NPE")
     void nullCatalogueAndModelsGuarded() {
         LlmModelCatalog nullCatalog = new LlmModelCatalog() {

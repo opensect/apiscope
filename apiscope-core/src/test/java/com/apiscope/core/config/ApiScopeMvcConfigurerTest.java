@@ -85,8 +85,6 @@ class ApiScopeMvcConfigurerTest {
         // ./assets/* URLs in index.html resolve), where security headers
         // apply. Redirect view names are context-relative.
         assertThat(views).containsEntry("/", "redirect:/apiscope/")
-                .containsEntry("/agentic-docs", "redirect:/apiscope/")
-                .containsEntry("/agentic-docs/", "redirect:/apiscope/")
                 .containsEntry("/apiscope", "redirect:/apiscope/")
                 .containsEntry("/apiscope/", "forward:/apiscope/index.html");
     }

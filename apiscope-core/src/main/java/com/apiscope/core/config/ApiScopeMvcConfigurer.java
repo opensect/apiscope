@@ -94,12 +94,6 @@ public class ApiScopeMvcConfigurer implements WebMvcConfigurer {
                 "redirect:/apiscope/");
         registry.addViewController("/apiscope/").setViewName(
                 "forward:/apiscope/index.html");
-        // Deprecated pre-rename UI path, kept as a trivial alias. The old
-        // /agentic-docs/api/** REST base is NOT aliased — use /apiscope/api/**.
-        registry.addViewController("/agentic-docs").setViewName(
-                "redirect:/apiscope/");
-        registry.addViewController("/agentic-docs/").setViewName(
-                "redirect:/apiscope/");
     }
 
     @Override

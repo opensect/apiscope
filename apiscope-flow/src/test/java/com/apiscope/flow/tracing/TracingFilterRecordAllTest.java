@@ -61,7 +61,7 @@ class TracingFilterRecordAllTest {
     void encodedAndStaticAndLegacyPathsExcluded() throws Exception {
         TracingFilter filter = new TracingFilter(service, true);
         for (String path : List.of("/%61piscope/api/status",
-                "/agentic-docs/index.html", "/static/app.js",
+                "/static/app.js",
                 "/assets/index-abc.css", "/favicon.ico",
                 "/apiscope;foo/api/status")) {
             filter.doFilter(new MockHttpServletRequest("GET", path),

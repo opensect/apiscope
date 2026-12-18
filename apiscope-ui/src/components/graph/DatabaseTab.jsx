@@ -5,6 +5,7 @@ import { fetchDatabase } from '../../api/graphApi'
 import { useGraphResource } from '../../hooks/graph/useGraphResource'
 import { useNow } from '../../hooks/graph/useNow'
 import GraphCanvas from './GraphCanvas'
+import FullscreenRegion from './FullscreenRegion'
 import { GraphSearch } from './GraphControls'
 import { GraphErrorNotice, GraphErrorPanel, GraphLoading, GraphWarnings } from './GraphStates'
 import TableDetail from './TableDetail'
@@ -157,8 +158,15 @@ export default function DatabaseTab({ active = true, onOpenEndpoint }) {
       )}
 
       {data && data.available !== false && tables.length > 0 && (
-        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px]">
+        <FullscreenRegion label="Database schema">
+          {({ isFullscreen }) => (
+        <div
+              className={`grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_370px] ${
+                isFullscreen ? 'min-h-0 flex-1' : ''
+              }`}
+            >
           <GraphCanvas
+            heightClass={isFullscreen ? 'h-[calc(100dvh-8.5rem)] min-h-[420px]' : 'h-[540px]'}
             active={active}
             nodes={canvasNodes}
             edges={canvasEdges}
@@ -171,7 +179,11 @@ export default function DatabaseTab({ active = true, onOpenEndpoint }) {
             ariaLabel="Database schema graph"
             focusRequest={focusRequest}
           />
-          <div className="min-w-0">
+          <div
+              className={`min-w-0 ${
+                isFullscreen ? 'xl:h-[calc(100dvh-8.5rem)]' : ''
+              }`}
+            >
             {selected ? (
               <TableDetail
                 table={selected}
@@ -191,6 +203,8 @@ export default function DatabaseTab({ active = true, onOpenEndpoint }) {
             )}
           </div>
         </div>
+          )}
+        </FullscreenRegion>
       )}
     </div>
   )

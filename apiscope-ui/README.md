@@ -46,9 +46,7 @@ work offline / on a LAN.
   loads a trace by ID and renders the cross-service waterfall (one lane
   per service, client→server latency labelled, failures red, partial
   traces naming unreachable peers); after a live trace, "View
-  distributed trace" hands its trace ID over. The status strip shows
-  tracing state (enabled, service, peer count) when the backend reports
-  it.
+  distributed trace" hands its trace ID over.
 
 - **Graph** — interactive SVG diagrams (d3-force layout): service
   topology with animated traffic and error/latency heat, live request
@@ -58,6 +56,17 @@ work offline / on a LAN.
   are clickable and fetch live detail; a list fallback serves
   keyboard/screen-reader access. Topology reads are loopback-guarded by
   the backend; beans/database/traffic are open reads like the Explorer.
+  Each sub-tab has a **Full screen** toggle (`src/hooks/useFullscreen.js`
+  + `src/components/graph/FullscreenRegion.jsx`) using the Fullscreen API
+  with an in-page overlay fallback; state (selection, zoom, search) is
+  preserved across enter/exit.
+- **LLM Settings** — gear icon (sidebar / mobile top bar) opens a dialog
+  (`src/components/settings/`) to configure chat and embedding provider,
+  model and API key at runtime, fetch and pick from the provider's
+  available models (using the key typed in the form, before saving), and
+  see LLM usage per provider/model. Keys are masked, never pre-filled,
+  and cleared from the form after saving; protected actions prompt for
+  the admin token on `403`.
 
 Navigation is a sidebar on desktop and a top bar + bottom tab bar on
 narrow screens. Asset and API URLs are relative/context-path aware, so
@@ -65,16 +74,13 @@ the UI works under a servlet context path (e.g. `/ctx/apiscope/`).
 
 ## System status
 
-A status strip is visible in every view, driven by a single poller
-(`src/context/StatusContext.jsx`) hitting `GET /apiscope/api/status`
-every 10 seconds and on window focus, plus a manual Refresh button. It
-shows: Backend (Connected/Unreachable), Endpoints scanned, Knowledge
-index (Ready · N docs / Indexing… / Failed / Empty / Unavailable), Chat
-provider + model (e.g. "Groq · llama-3.3-70b-versatile", or
-"host-configured"), Embeddings provider + model, and Vector store. A
-failed status check shows "Backend: Unreachable" with the reason — never
-a fake "Connected". Older backends without the provider/embedding fields
-are handled defensively (shown as Unknown / host-configured).
+There is no always-on status bar. A single poller
+(`src/context/StatusContext.jsx`) still hits `GET /apiscope/api/status`
+every 10 seconds and on window focus, but the data is shown where it
+matters: index/provider failure banners in AI Chat (with Reindex),
+per-view loading/empty/error states, the models dialog, and graph
+states. Older backends without the provider/embedding fields are handled
+defensively (shown as Unknown / host-configured).
 
 ## Reindex & tokens
 

@@ -13,7 +13,8 @@
 - **Flow Tracer** — watch the live method-call + SQL chain as an endpoint executes, and **distributed tracing** across microservices with OpenTelemetry-compatible trace context (service-to-service latency, failures, trace IDs).
 - **Interactive Graph** — click through live service topology (animated traffic flow, error/latency heat), a function-call graph that lights up as a request executes, endpoint traffic charts, the Spring bean dependency graph, and the database schema linked to endpoints. Every node fetches live data from the backend.
 - **Your choice of LLM** — Ollama (local, free), OpenAI, Groq or Google Gemini, one small provider file each; or keep your own Spring AI beans.
-- **Failures are visible** — a persistent status strip and in-chat banners show backend/index/provider health in plain English. No silent failures.
+- **Failures are visible** — in-chat banners and per-view error states show backend/index/provider health in plain English where it matters. No silent failures.
+- **Configure the LLM from the UI** — the LLM Settings dialog (gear icon) sets the chat and embedding provider, model and API key at runtime, fetches the models your key can use so you can pick one, and shows LLM usage (requests and provider-reported tokens). Keys are held in memory only and never returned.
 - **Works for monoliths and microservices** — all common controller styles, parameter types and DTO shapes; hundreds of endpoints are fine.
 - **Multi-service index** — optionally aggregate peer services' endpoints into one chat/Explorer (embedded locally, service-labelled, stale-safe when a peer is down).
 - **Protected by default** — reindex, mock generation and execute endpoints require loopback, an admin token, or a logged-in user; read-only views keep working (see [Security](#security) for exactly which reads are open).
@@ -139,8 +140,8 @@ apiscope.llm.provider=ollama
 plus the provider's client library (`spring-ai-starter-model-ollama` for
 Ollama, `spring-ai-openai` for OpenAI/Groq/Gemini — they are optional
 dependencies of the starter so you only carry the SDK you use). Start your
-app and open `http://localhost:8080/apiscope/` (`/`, `/apiscope` and the
-legacy `/agentic-docs` all redirect there, context-path aware). Your
+app and open `http://localhost:8080/apiscope/` (`/` and `/apiscope`
+redirect there, context-path aware). Your
 endpoints are scanned and indexed automatically; provider/key/peer
 misconfiguration (missing API key, embedding model down, peer unreachable)
 never stops your app starting — the UI and status endpoint explain what to
@@ -311,7 +312,6 @@ up. CI fails if the committed bundle is stale relative to the UI source.
 | `http://localhost:8080/` | Redirects to `/apiscope/` |
 | `http://localhost:8080/apiscope` | Redirects to `/apiscope/` (trailing slash, so relative assets resolve) |
 | `http://localhost:8080/apiscope/` | APIScope UI — AI Chat + API Explorer + API Testing + Flow Tracer + Graph |
-| `http://localhost:8080/agentic-docs` | Legacy pre-rename path; redirects to `/apiscope/` |
 
 All of these are context-path aware: under `server.servlet.context-path=/ctx`
 the UI lives at `/ctx/apiscope/` and its API calls stay under `/ctx`.
@@ -332,6 +332,14 @@ the UI lives at `/ctx/apiscope/` and its API calls stay under `/ctx`.
 | `POST` | `/apiscope/api/testing/execute` | API Testing: run one real request against your own app (protected; see [Security](#security)) |
 | `POST` | `/apiscope/api/testing/mock-data` | API Testing: generate mock input values for an endpoint (protected; LLM only, no fallback; never sends anything; optional `serviceName` selects a peer endpoint) |
 | `GET` | `/apiscope/api/llm/models?provider=gemini` | List models your API key can use, with capability/token-limit details (see LLM Providers). Readable remotely and rate-limited, because each call spends a request against your key |
+| `POST` | `/apiscope/api/llm/models` | Same list, but with an API key entered in LLM Settings (body `{provider, apiKey}`; the key is used for that one call, never stored/logged/echoed; protected like reindex) |
+| `GET` | `/apiscope/api/llm/config` | Current effective chat/embedding provider, model, source (runtime/properties/host) and key-set flags for LLM Settings — never the keys |
+| `POST` | `/apiscope/api/llm/config/chat` | Set runtime chat provider/model/key from the UI (protected; in memory only; overrides properties until cleared or restart) |
+| `POST` | `/apiscope/api/llm/config/embedding` | Set runtime embedding provider/model/key (protected; triggers a background reindex because the embedding identity changed) |
+| `POST` | `/apiscope/api/llm/config/chat/clear` | Drop the runtime chat override, back to properties/host beans (protected) |
+| `POST` | `/apiscope/api/llm/config/embedding/clear` | Drop the runtime embedding override and reindex with the property/host model (protected) |
+| `GET` | `/apiscope/api/llm/usage` | LLM usage counters per provider/model/capability: requests, successes, errors, provider-reported tokens (unavailable when unreported), last used, since timestamp. Counters only — no prompts, responses or keys |
+| `POST` | `/apiscope/api/llm/usage/reset` | Reset the usage counters (protected) |
 | `GET` | `/apiscope/api/endpoint-metrics` | Per-endpoint request counts, success rate, response times (when Actuator metrics exist) |
 | `POST` | `/apiscope/api/flow/execute` | Flow Tracer: execute an endpoint and start a live trace (protected; needs `apiscope.flow.enabled=true`; a body on a GET/HEAD/OPTIONS execution is rejected with `400`) |
 | `GET` | `/apiscope/api/flow/trace/{traceId}` | Flow Tracer: SSE stream of live method/SQL events for a trace (loopback-only read; `allow-remote-access` does not open it) |
@@ -444,9 +452,9 @@ Recent work (see git history for details):
 - **Better RAG retrieval** — hybrid vector + BM25 keyword search, metadata
   filtering, reranking, context-aware follow-ups, deduplication, source
   references on every answer, verified facts vs labelled assumptions.
-- **New UI** — AI Chat / API Explorer / API Testing / Flow Tracer with a
-  persistent status strip; ingestion/provider/index failures surface in the
-  chat with a Reindex action instead of failing silently.
+- **New UI** — AI Chat / API Explorer / API Testing / Flow Tracer;
+  ingestion/provider/index failures surface in the chat with a Reindex
+  action instead of failing silently.
 - **Security hardening** — default protection for mutating endpoints, CSP/security headers, same-origin CORS default,
   SSRF/metadata guards, header allowlists, input limits, rate limiting,
   XSS-safe rendering, no tokens in browser storage.
@@ -536,12 +544,13 @@ apiscope.llm.embedding-provider=gemini
 ### Which models can my API key use?
 
 Model names change as providers evolve, so APIScope can ask the provider
-directly. In the UI, **View available models** (in the status strip, shown
-when a provider is selected) lists every model your configured key can
-use — display name, exact model id with a copy button, chat/embedding
-capability, token limits where the provider reports them, and a marker on
-the model you are currently configured with. Copy an id into
-`apiscope.llm.chat-model` or `apiscope.llm.embedding-model`.
+directly. In the UI, **View available models** (AI Chat header) lists every
+model your configured key can use — display name, exact model id with a
+copy button, chat/embedding capability, token limits where the provider
+reports them, and a marker on the model you are currently configured with.
+Copy an id into `apiscope.llm.chat-model` or
+`apiscope.llm.embedding-model` — or skip properties entirely and use LLM
+Settings below.
 
 The same data is available as an API:
 
@@ -565,6 +574,42 @@ your key); the key itself is never returned. Failures answer
 `{error, kind}` in plain English: `503 llm-not-configured` (no
 provider/key — the message names the env var to set), `502
 llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
+
+### Configure from the frontend (LLM Settings)
+
+The gear icon in the sidebar (or the top bar on small screens) opens
+**LLM Settings**: separate **Chat** and **Embeddings** sections, each with
+a provider dropdown, a model field, a masked API-key field, **Fetch
+models**, **Save** and **Clear**. This is the quickest way to try Gemini:
+pick Gemini, paste your key, fetch the models your key can use, click one
+to fill the model field, and Save — no restart, no properties edit.
+
+- **Runtime only, in memory**: settings apply immediately and override
+  `apiscope.llm.*` properties. They are never written to disk, never
+  logged, and never returned to the frontend (only "key set / not set").
+  Restarting the app clears them; **Clear** reverts that side to the
+  properties/host configuration at once.
+- **Chat and embeddings are independent**: changing chat never touches
+  embeddings. Changing embeddings rebuilds the embedding client and
+  triggers a background reindex (the vector identity changed); the chat
+  view shows the index state while it runs. This needs APIScope's own
+  vector store — with a host-provided `VectorStore` bean the embedding
+  side stays host-owned and the dialog says so.
+- **Fetch models** uses the key currently typed in the form (even before
+  saving) or the already-configured key. The entered key is sent once to
+  the protected backend endpoint — never in a URL, never stored.
+- **Usage**: the dialog shows in-memory usage per provider + model +
+  capability (chat/embedding) — requests, errors, last used, and prompt/
+  completion/total tokens **only where the provider reports them**
+  (otherwise "unavailable"; numbers are never estimated). Covers chat
+  (including streaming), mock-data generation and embedding calls. Reset
+  is protected; counters clear on restart.
+- **Protection**: saving/clearing config, fetching models with an entered
+  key, and resetting usage require loopback, the admin token, or a
+  logged-in user — the same policy as reindex. The dialog prompts for the
+  admin token on `403`. Use HTTPS before entering a key from anywhere
+  beyond your own machine. Disable the whole feature with
+  `apiscope.llm.runtime-config-enabled=false`.
 
 ---
 
@@ -598,6 +643,8 @@ llm-key-rejected`, `502 llm-unreachable`, `502 llm-error`.
 | `apiscope.llm.timeout-seconds` | `180` | Read timeout for chat/embedding calls APIScope makes itself (clamped to 1–600) |
 | `apiscope.llm.models-timeout-seconds` | `10` | Timeout for the list-models call (`GET /apiscope/api/llm/models`) |
 | `apiscope.llm.models-page-size` | `100` | Page size for providers that page their model list (Gemini; max 1000) |
+| `apiscope.llm.runtime-config-enabled` | `true` | Allow configuring chat/embedding provider, model and API key at runtime from the LLM Settings dialog (in memory only; protected endpoints) |
+| `apiscope.llm.usage-max-entries` | `100` | Cap on tracked provider/model/capability usage combinations (overflow folds into an `other` row) |
 | `apiscope.flow.enabled` | `false` | Enable the Flow Tracer |
 | `apiscope.tracing.enabled` | `false` | Enable distributed tracing (W3C trace context, spans, peer collection) |
 | `apiscope.tracing.service-name` | `spring.application.name` | Service name shown on spans |
@@ -705,7 +752,11 @@ live diagrams (custom SVG; `d3-force` is used only to lay out nodes).
 Drag nodes, zoom/pan, search, and click anything — every node and edge
 fetches its detail from the backend. Selecting a node highlights its
 upstream + downstream path and dims the rest; a list view is available
-for keyboard/screen-reader access.
+for keyboard/screen-reader access. Every sub-tab (Topology, Request
+Flow, Traffic, Beans, Database) has a **Full screen** button that expands
+the graph area to the whole screen — detail panels stay available beside
+it, and selection/zoom/search state is kept when you exit (button or
+`Esc`).
 
 - **Topology** — services (local + configured peers) and databases as
   nodes, calls as edges (thickness = request volume, label = average
@@ -879,8 +930,10 @@ like an admin surface:
   flow/trace reads — except the exempt polls: `status`, `endpoints`,
   `endpoint-metrics` and `graph/*`. `X-Forwarded-For` is trusted only
   from `apiscope.rate-limit.trusted-proxies`.
-- **API keys** come from config/environment only and are never logged or
-  returned — status reports only `apiKeyConfigured` booleans.
+- **API keys** come from config/environment, or from LLM Settings at
+  runtime (in memory only, protected endpoints, cleared on restart), and
+  are never logged or returned — status and config responses report only
+  key-configured booleans. Enter keys over HTTPS beyond your own machine.
 - **Status reports protection state** (`protection` in
   `GET /apiscope/api/status`: whether mutating endpoints are protected,
   whether an admin token is configured, and the two opt-out flags) —
@@ -889,11 +942,6 @@ like an admin surface:
 - Input size limits and clean `400` errors on every APIScope endpoint;
   error responses never contain stack traces or internal paths.
 
-> **Deprecated alias:** `agentic.docs.*` properties (the pre-rename prefix,
-> e.g. `agentic.docs.enabled`) are still honoured as aliases for the
-> matching `apiscope.*` properties, with a startup deprecation warning.
-> `apiscope.*` wins when both are set. Please migrate — the alias may be
-> removed in a future major version.
 
 ---
 
@@ -911,7 +959,7 @@ Historical fixes from early development (kept for reference):
 | 2 | `NoSuchMethodError` on `setObservationConvention` | Removed hardcoded `spring-ai-core:1.0.0-M6` — all versions now governed by `spring-ai-bom:1.0.0` |
 | 3 | `spring-ai-core:1.0.0` not found on Maven Central | Replaced with `spring-ai-model` + `spring-ai-vector-store` + `spring-ai-client-chat` (GA split artifacts) |
 | 4 | HTTP 405 on `/apiscope/api/chat` | Added `WebMvcConfigurer` with CORS + `@Qualifier` on `RequestMappingHandlerMapping` (chat is POST-only; there is no `GET /chat`) |
-| 5 | HTTP 404 on `/apiscope` (no trailing slash) | `/`, `/apiscope` and `/agentic-docs` redirect to `/apiscope/`, which forwards to the bundled `index.html` (relative assets, context-path aware) |
+| 5 | HTTP 404 on `/apiscope` (no trailing slash) | `/` and `/apiscope` redirect to `/apiscope/`, which forwards to the bundled `index.html` (relative assets, context-path aware) |
 | 6 | Endpoints not appearing in API Explorer | Fixed overly broad package filter (old package → specific internal packages only) |
 | 7 | Ingestor ran before scanner (empty endpoint list) | Fixed `@Order`: scanner `@Order(1)`, ingestor `@Order(2)` |
 | 8 | App crash on startup due to SSL/TLS error | Wrapped `vectorStore.add()` in try-catch — API Explorer always works even if AI chat cannot connect |
