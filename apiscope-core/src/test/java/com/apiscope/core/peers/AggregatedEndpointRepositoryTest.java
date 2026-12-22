@@ -61,7 +61,7 @@ class AggregatedEndpointRepositoryTest {
         assertThat(repository.getScannedEndpoints()).isSameAs(local);
         assertThat(repository.peerStatus().configured()).isFalse();
         verify(documentSync, never()).syncAsync(anyList());
-        assertThat(transport.calls).isZero();
+        assertThat(transport.calls.get()).isZero();
     }
 
     @Test
@@ -78,7 +78,7 @@ class AggregatedEndpointRepositoryTest {
         repository.refreshPeers();
         assertThat(repository.peerStatus().peers())
                 .hasSize(AggregatedEndpointRepository.MAX_PEERS);
-        assertThat(transport.calls)
+        assertThat(transport.calls.get())
                 .isEqualTo(AggregatedEndpointRepository.MAX_PEERS);
     }
 

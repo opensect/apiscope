@@ -139,7 +139,7 @@ class PeerEndpointClientTest {
         assertThatThrownBy(() -> client.fetchEndpoints(
                 userinfo, null, Duration.ofSeconds(5), 2048))
                 .isInstanceOf(PeerFetchException.class);
-        assertThat(transport.calls).isZero();
+        assertThat(transport.calls.get()).isZero();
     }
 
     @Test

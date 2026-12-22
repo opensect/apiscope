@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Shared fixtures for peer aggregation tests (fake HTTP, no network). */
 final class PeerTestSupport {
@@ -47,12 +48,15 @@ final class PeerTestSupport {
             Response handle(URI uri) throws PeerFetchException;
         }
 
-        Handler handler = uri -> respond(200, "[]");
-        URI lastUri;
-        Map<String, String> lastHeaders = Map.of();
-        Duration lastTimeout;
-        int lastMaxResponseBytes;
-        int calls;
+        // Peer fetches run in parallel (virtual threads), so the
+        // capture fields must be thread-safe: a plain int counter
+        // loses increments and made the cap test flaky in CI.
+        volatile Handler handler = uri -> respond(200, "[]");
+        volatile URI lastUri;
+        volatile Map<String, String> lastHeaders = Map.of();
+        volatile Duration lastTimeout;
+        volatile int lastMaxResponseBytes;
+        final AtomicInteger calls = new AtomicInteger();
 
         static Response respond(int status, String body) {
             return new Response(status, body.getBytes(StandardCharsets.UTF_8));
@@ -76,7 +80,7 @@ final class PeerTestSupport {
             lastHeaders = headers;
             lastTimeout = timeout;
             lastMaxResponseBytes = maxResponseBytes;
-            calls++;
+            calls.incrementAndGet();
             return handler.handle(uri);
         }
     }
