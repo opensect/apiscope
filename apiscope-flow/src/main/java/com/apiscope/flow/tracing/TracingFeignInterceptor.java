@@ -15,6 +15,16 @@ public class TracingFeignInterceptor implements RequestInterceptor {
 
     @Override
     public void apply(RequestTemplate template) {
+        try {
+            applyTraced(template);
+        } catch (Throwable t) {
+            // Tracing must never break the host Feign call.
+            org.slf4j.LoggerFactory.getLogger(TracingFeignInterceptor.class)
+                    .debug("Feign tracing failed: {}", t.toString());
+        }
+    }
+
+    private void applyTraced(RequestTemplate template) {
         TraceContext parent = TraceContextHolder.current();
         if (parent == null) return;
         TraceContext client = parent.child(TraceParent.newSpanId());

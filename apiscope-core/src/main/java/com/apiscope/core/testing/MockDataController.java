@@ -67,11 +67,13 @@ public class MockDataController {
                 || (request.serviceName() != null
                         && request.serviceName().length() > 100))) {
             return ResponseEntity.badRequest()
-                    .body(Map.of("error", "httpMethod, path or serviceName is too long."));
+                    .body(Map.of("error", "httpMethod, path or serviceName is too long.",
+                            "kind", "validation"));
         }
         if (request == null || isBlank(request.httpMethod()) || isBlank(request.path())) {
             return ResponseEntity.badRequest()
-                    .body(Map.of("error", "httpMethod and path are required."));
+                    .body(Map.of("error", "httpMethod and path are required.",
+                            "kind", "validation"));
         }
         Optional<ApiEndpointMetadata> endpoint = find(
                 request.httpMethod().trim(), request.path().trim(),
@@ -79,7 +81,8 @@ public class MockDataController {
         if (endpoint.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error",
                     "No scanned endpoint matches that method and path. "
-                            + "Refresh the endpoint list and pick an endpoint from it."));
+                            + "Refresh the endpoint list and pick an endpoint from it.",
+                    "kind", "not-found"));
         }
         try {
             return ResponseEntity.ok(aiService.mockData(endpoint.get()));

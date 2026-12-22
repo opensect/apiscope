@@ -59,13 +59,19 @@ public final class SqlSanitizer {
                     || c == 'b' || c == 'B' || c == 'n' || c == 'N')
                     && i + 1 < n && sql.charAt(i + 1) == '\''
                     && (i == 0 || !isWordChar(sql.charAt(i - 1)))) {
-                i = skipQuoted(sql, i + 1, '\'');
+                // Only E'…' defines backslash escapes; other prefixes
+                // follow the plain-literal ambiguity rule below.
+                int end = skipQuoted(sql, i + 1, '\'', c == 'e' || c == 'E');
                 out.append('?');
+                if (end < 0) break; // ambiguous escape: fail closed
+                i = end;
                 continue;
             }
             if (c == '\'') {
-                i = skipQuoted(sql, i, '\'');
+                int end = skipQuoted(sql, i, '\'', false);
                 out.append('?');
+                if (end < 0) break;
+                i = end;
                 continue;
             }
             // Dollar-quoted string $tag$…$tag$ (not a $1 placeholder).
@@ -77,18 +83,36 @@ public final class SqlSanitizer {
                     continue;
                 }
             }
-            // Quoted identifiers are kept, but consumed as one token so
-            // comment markers inside them are never treated as comments.
+            // Quoted identifiers are consumed as one token so comment
+            // markers inside them are never treated as comments, but
+            // their contents are kept only when plainly identifier-like:
+            // in several dialects "…" is a string literal, and a quoted
+            // name can itself carry personal data (M11).
             if (c == '"' || c == '`') {
-                int end = skipQuoted(sql, i, c);
-                out.append(sql, i, end);
+                int end = skipQuoted(sql, i, c, false);
+                if (end < 0) {
+                    out.append(c).append('?').append(c);
+                    break;
+                }
+                String content = sql.substring(i + 1,
+                        Math.max(i + 1, end - 1));
+                if (isSafeIdentifier(content)) {
+                    out.append(sql, i, end);
+                } else {
+                    out.append(c).append('?').append(c);
+                }
                 i = end;
                 continue;
             }
             if (c == '[') {
-                int close = sql.indexOf(']', i + 1);
-                int end = close < 0 ? n : close + 1;
-                out.append(sql, i, end);
+                int end = skipBracketIdentifier(sql, i);
+                String content = sql.substring(i + 1,
+                        Math.max(i + 1, Math.min(end - 1, n)));
+                if (end <= n && isSafeIdentifier(content)) {
+                    out.append(sql, i, end);
+                } else {
+                    out.append("[?]");
+                }
                 i = end;
                 continue;
             }
@@ -158,15 +182,36 @@ public final class SqlSanitizer {
 
     /**
      * Skip a quoted token starting at {@code start} (the quote char).
-     * Doubled quotes and backslash escapes stay inside; an unterminated
-     * token consumes the rest (fail closed, nothing leaks).
+     * Doubled quotes stay inside; an unterminated token consumes the
+     * rest (fail closed, nothing leaks).
+     *
+     * <p>Backslash-quote is dialect-ambiguous outside {@code E'…'}:
+     * MySQL treats {@code \'} as an escaped quote, standard SQL ends
+     * the literal there. Either reading flips the quote parity of
+     * everything after it, so guessing can leak a later literal. When
+     * {@code backslashEscapes} is false an odd run of backslashes
+     * before a quote therefore returns -1 and the caller truncates
+     * the sanitized output at that point (M11).</p>
      */
-    private static int skipQuoted(String sql, int start, char quote) {
+    private static int skipQuoted(String sql, int start, char quote,
+                                  boolean backslashEscapes) {
         int i = start + 1;
         while (i < sql.length()) {
             char c = sql.charAt(i);
-            if (c == '\\' && quote == '\'') {
-                i += 2; // escaped char (incl. \') stays in the literal
+            if (c == '\\') {
+                int run = 0;
+                while (i + run < sql.length() && sql.charAt(i + run) == '\\') {
+                    run++;
+                }
+                boolean quoteAfter = i + run < sql.length()
+                        && sql.charAt(i + run) == quote;
+                if (quoteAfter && run % 2 == 1 && !backslashEscapes) {
+                    return -1; // ambiguous: fail closed
+                }
+                // Odd run + quote in an E'…' literal: the quote is
+                // escaped and stays inside. Even run: the quote closes.
+                i += backslashEscapes && quoteAfter && run % 2 == 1
+                        ? run + 1 : run;
                 continue;
             }
             if (c == quote) {
@@ -179,6 +224,34 @@ public final class SqlSanitizer {
             i++;
         }
         return sql.length();
+    }
+
+    /** Bracket-quoted identifier, honouring the {@code ]]} escape. */
+    private static int skipBracketIdentifier(String sql, int start) {
+        int i = start + 1;
+        while (i < sql.length()) {
+            if (sql.charAt(i) == ']') {
+                if (i + 1 < sql.length() && sql.charAt(i + 1) == ']') {
+                    i += 2;
+                    continue;
+                }
+                return i + 1;
+            }
+            i++;
+        }
+        return sql.length();
+    }
+
+    /** Identifier-like content that is safe to keep verbatim. */
+    private static boolean isSafeIdentifier(String content) {
+        if (content == null || content.isEmpty() || content.length() > 128) {
+            return false;
+        }
+        for (int i = 0; i < content.length(); i++) {
+            char c = content.charAt(i);
+            if (!isWordChar(c) && c != '.') return false;
+        }
+        return true;
     }
 
     /**
@@ -208,7 +281,22 @@ public final class SqlSanitizer {
         if (sql.charAt(i) == '0' && i + 1 < n
                 && (sql.charAt(i + 1) == 'x' || sql.charAt(i + 1) == 'X')) {
             i += 2;
-            while (i < n && isHexDigit(sql.charAt(i))) i++;
+            while (i < n && (isHexDigit(sql.charAt(i)) || sql.charAt(i) == '_')) i++;
+            return i;
+        }
+        // Binary / octal literals: 0b1010, 0o777 (M11).
+        if (sql.charAt(i) == '0' && i + 1 < n
+                && (sql.charAt(i + 1) == 'b' || sql.charAt(i + 1) == 'B')) {
+            i += 2;
+            while (i < n && (sql.charAt(i) == '0' || sql.charAt(i) == '1'
+                    || sql.charAt(i) == '_')) i++;
+            return i;
+        }
+        if (sql.charAt(i) == '0' && i + 1 < n
+                && (sql.charAt(i + 1) == 'o' || sql.charAt(i + 1) == 'O')) {
+            i += 2;
+            while (i < n && ((sql.charAt(i) >= '0' && sql.charAt(i) <= '7')
+                    || sql.charAt(i) == '_')) i++;
             return i;
         }
         while (i < n && (isDigit(sql.charAt(i)) || sql.charAt(i) == '_')) i++;

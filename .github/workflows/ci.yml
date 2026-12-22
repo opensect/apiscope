@@ -6,6 +6,17 @@ on:
   pull_request:
     branches: [main, develop]
 
+# CI only reads the repo; never grant it write access to anything.
+permissions:
+  contents: read
+
+# A newer push/PR update supersedes runs still in flight for the same
+# ref (main is exempt: every main run finishes, so a green/red result
+# always exists for the exact commit that landed).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
 
   build-and-test:
@@ -107,12 +118,33 @@ jobs:
           java_version = re.search(
               r"<artifactId>apiscope-parent</artifactId>\s*<version>([^<]+)</version>",
               pom).group(1)
-          python_version = tomllib.loads(
-              Path("apiscope-ai-service/pyproject.toml").read_text()
-          )["project"]["version"]
-          ui_version = json.loads(
-              Path("apiscope-ui/package.json").read_text())["version"]
-          versions = {java_version, python_version, ui_version}
-          print("versions:", java_version, python_version, ui_version)
-          assert len(versions) == 1, f"version mismatch: {versions}"
+          found = {
+              "pom.xml (parent)": java_version,
+              "apiscope-ai-service/pyproject.toml": tomllib.loads(
+                  Path("apiscope-ai-service/pyproject.toml").read_text()
+              )["project"]["version"],
+              "apiscope-ui/package.json": json.loads(
+                  Path("apiscope-ui/package.json").read_text())["version"],
+              "apiscope-ui/package-lock.json (top)": json.loads(
+                  Path("apiscope-ui/package-lock.json").read_text())["version"],
+              "apiscope-ui/package-lock.json (packages[''])": json.loads(
+                  Path("apiscope-ui/package-lock.json").read_text()
+              )["packages"][""]["version"],
+              "docker-compose.yml (sample jar)": re.search(
+                  r"apiscope-sample-app-([0-9][^/]*)\.jar",
+                  Path("docker-compose.yml").read_text()).group(1),
+              "README.md (dependency snippet)": re.search(
+                  r"apiscope-spring-boot-starter</artifactId>\s*"
+                  r"<version>([^<]+)</version>",
+                  Path("README.md").read_text()).group(1),
+          }
+          scm_tag = re.search(
+              r"<scm>.*?<tag>([^<]+)</tag>", pom, re.DOTALL).group(1)
+          found["pom.xml (SCM tag)"] = scm_tag.removeprefix("v")
+          for where, version in found.items():
+              print(f"{where}: {version}")
+          mismatched = {k: v for k, v in found.items() if v != java_version}
+          assert not mismatched, (
+              f"version mismatch vs {java_version}: {mismatched}. "
+              "See the version-bump checklist in CONTRIBUTING.md (Releasing).")
           PYEOF

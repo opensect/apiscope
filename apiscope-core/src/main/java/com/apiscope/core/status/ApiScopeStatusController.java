@@ -233,7 +233,8 @@ public class ApiScopeStatusController {
                 .map(peer -> new ApiScopeStatusResponse.PeerStatus(
                         peer.label(), peer.state(), peer.endpointCount(),
                         peer.lastFetchedAt() == null
-                                ? null : peer.lastFetchedAt().toString()))
+                                ? null : peer.lastFetchedAt().toString(),
+                        peer.truncated()))
                 .toList();
         return new ApiScopeStatusResponse.PeersStatus(
                 snapshot.configured(), snapshot.totalEndpoints(), peers);
@@ -280,13 +281,39 @@ public class ApiScopeStatusController {
                 allowRemoteAccess = false;
             }
         }
+        boolean anyGroupProtected = !allowRemoteAdmin || !allowRemoteAccess;
         return new ApiScopeStatusResponse.ProtectionStatus(
-                !allowRemoteAdmin && !allowRemoteAccess,
-                adminTokenRequired(), allowRemoteAdmin, allowRemoteAccess);
+                anyGroupProtected,
+                adminTokenConfigured(), allowRemoteAdmin, allowRemoteAccess);
     }
 
+    private boolean adminTokenConfigured() {
+        return properties.adminToken() != null
+                && !properties.adminToken().isBlank();
+    }
+
+    /**
+     * Whether a remote, unauthenticated caller can be required to
+     * present the admin token: one is configured and at least one
+     * protected group has not been opted out of. (Loopback and
+     * logged-in callers never need it; the field name is kept for
+     * the existing UI contract.)
+     */
     private boolean adminTokenRequired() {
-        return properties.adminToken() != null && !properties.adminToken().isBlank();
+        boolean allowRemoteAdmin = properties.security().allowRemoteAdmin();
+        boolean allowRemoteAccess = false;
+        if (environment != null) {
+            try {
+                allowRemoteAccess = Binder.get(environment)
+                        .bind("apiscope.flow.allow-remote-access",
+                                Bindable.of(Boolean.class))
+                        .orElse(false);
+            } catch (RuntimeException ex) {
+                allowRemoteAccess = false;
+            }
+        }
+        return adminTokenConfigured()
+                && (!allowRemoteAdmin || !allowRemoteAccess);
     }
 
 }

@@ -19,6 +19,14 @@ final class AiCircuitBreaker {
 
     enum State { CLOSED, OPEN, HALF_OPEN }
 
+    /**
+     * What a caller was admitted as. A {@code PROBE} caller owns the
+     * single half-open slot and must always settle it — reachable,
+     * transport failure, or abandoned (bulkhead rejection, client
+     * cancel) — or the breaker wedges half-open forever.
+     */
+    enum Permit { NORMAL, PROBE }
+
     private final ApiScopeProperties.AiService.Resilience settings;
     private final Clock clock;
     private final AtomicInteger consecutiveFailures = new AtomicInteger();
@@ -38,15 +46,31 @@ final class AiCircuitBreaker {
     }
 
     boolean tryAcquire() {
-        if (!settings.circuitBreakerEnabled()) return true;
+        return tryAcquirePermit() != null;
+    }
+
+    /** Admission permit, or null when the breaker rejects the call. */
+    Permit tryAcquirePermit() {
+        if (!settings.circuitBreakerEnabled()) return Permit.NORMAL;
         Instant until = openUntil.get();
-        if (until.isAfter(clock.instant())) return false;
+        if (until.isAfter(clock.instant())) return null;
         if (consecutiveFailures.get()
                 >= settings.circuitBreakerFailureThreshold()) {
             // Half-open: exactly one probe at a time.
-            return probeInFlight.compareAndSet(false, true);
+            return probeInFlight.compareAndSet(false, true)
+                    ? Permit.PROBE : null;
         }
-        return true;
+        return Permit.NORMAL;
+    }
+
+    /**
+     * The admitted call never reached the service (bulkhead full,
+     * client cancelled): release the probe slot without counting a
+     * failure, so the next call can probe. A normal permit never
+     * clears another call's probe.
+     */
+    void onAbandoned(Permit permit) {
+        if (permit == Permit.PROBE) probeInFlight.set(false);
     }
 
     void onReachable() {

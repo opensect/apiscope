@@ -26,8 +26,6 @@ from ..settings import Settings
 class LlmSides:
     chat: Side
     embedding: Side
-    chat_selected: bool
-    embedding_selected: bool
 
 
 def _first(*values: Optional[str]) -> Optional[str]:
@@ -55,8 +53,6 @@ def resolve_sides(settings: Settings) -> LlmSides:
     return LlmSides(
         chat=_resolve_chat(settings, provider),
         embedding=_resolve_embedding(settings, provider, embedding_prop),
-        chat_selected=provider is not None,
-        embedding_selected=embedding_prop is not None or provider is not None,
     )
 
 

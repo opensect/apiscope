@@ -25,7 +25,10 @@ public class GraphTrafficConfiguration {
     public TrafficRecorder apiscopeTrafficRecorder(ApiScopeProperties properties) {
         ApiScopeProperties.Graph graph = properties.graph();
         return new TrafficRecorder(graph.trafficBucketSeconds(),
-                graph.trafficRetentionBuckets(), graph.trafficMaxEndpoints());
+                graph.trafficRetentionBuckets(), graph.trafficMaxEndpoints(),
+                graph.trafficMaxSamplesPerBucket(),
+                graph.trafficMaxTotalBuckets(),
+                graph.trafficMaxTotalSamples());
     }
 
     @Bean("apiscopeTrafficRecordingFilter")

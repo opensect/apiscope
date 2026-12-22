@@ -92,14 +92,22 @@ public record ApiScopeStatusResponse(String backend,
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record PeerStatus(String label, String state, int endpointCount,
-                             String lastFetchedAt) {}
+                             String lastFetchedAt, boolean truncated) {
+
+        /** Compatibility constructor predating the truncation flag. */
+        public PeerStatus(String label, String state, int endpointCount,
+                          String lastFetchedAt) {
+            this(label, state, endpointCount, lastFetchedAt, false);
+        }
+    }
 
     /**
      * Default-protection state for mutating/costly endpoints. The token
      * itself is never included — only whether one is configured and
      * whether the scoped remote opt-outs are on.
-     * {@code mutatingEndpointsProtected} is true only when neither
-     * opt-out is enabled.
+     * {@code mutatingEndpointsProtected} is true while at least one
+     * protected group still requires loopback, the admin token or a
+     * login (false only when both opt-outs are on).
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record ProtectionStatus(boolean mutatingEndpointsProtected,

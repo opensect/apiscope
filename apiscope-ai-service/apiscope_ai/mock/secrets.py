@@ -12,10 +12,12 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from .field_types import is_decimal, is_integral
+from .field_types import is_boolean, is_decimal, is_integral
 
 _SECRET_TOKENS = {"password", "passwd", "pwd", "token", "secret",
-                  "authorization", "credential", "credentials", "apikey"}
+                  "authorization", "credential", "credentials",
+                  "apikey", "session", "jwt", "otp", "cookie",
+                  "cookies", "csrf", "xsrf", "bearer"}
 _KEY_PREFIXES = {"api", "access", "private", "auth", "secret"}
 _MEASURE_TOKENS = {"count", "length", "size", "total", "number",
                    "amount", "type", "kind", "format", "expiry",
@@ -38,7 +40,8 @@ def is_secret(name: Optional[str],
               declared_type: Optional[str] = None) -> bool:
     if declared_type:
         lower = declared_type.lower()
-        if is_integral(lower) or is_decimal(lower) or "bool" in lower:
+        if is_integral(lower) or is_decimal(lower) \
+                or is_boolean(declared_type):
             return False
     name_tokens = tokens(name)
     for index, token in enumerate(name_tokens):
@@ -60,8 +63,14 @@ def placeholder(name: Optional[str]) -> str:
         return "Bearer test-token-123"
     if "password" in lower or "passwd" in lower or "pwd" in lower:
         return "test-password-123"
-    if "token" in lower:
+    if "token" in lower or "jwt" in lower or "bearer" in lower:
         return "test-token-123"
+    if "session" in lower:
+        return "test-session-123"
+    if "cookie" in lower:
+        return "test-cookie-123"
+    if "otp" in lower:
+        return "123456"
     if "key" in lower:
         return "test-api-key-123"
     return "test-secret-123"

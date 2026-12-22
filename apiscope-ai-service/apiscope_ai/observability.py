@@ -35,6 +35,16 @@ def sanitise_correlation_id(value: Optional[str]) -> Optional[str]:
     return None
 
 
+def clean_log_value(value: object, limit: int = 200) -> str:
+    """A value safe for a structured log line: control characters
+    (CR/LF above all) become ``?`` so a hostile path/method can
+    never inject extra log lines."""
+    text = "" if value is None else str(value)
+    cleaned = "".join(
+        ch if 0x20 <= ord(ch) != 0x7F else "?" for ch in text)
+    return cleaned[:limit]
+
+
 def new_correlation_id() -> str:
     return uuid.uuid4().hex
 

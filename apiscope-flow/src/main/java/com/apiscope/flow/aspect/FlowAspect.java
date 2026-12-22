@@ -123,7 +123,11 @@ public class FlowAspect {
         TraceContext parentContext = TraceContextHolder.current();
         TracingService tracing = parentContext == null
                 ? null : tracingServiceProvider.getIfAvailable();
-        if (!sseActive && tracing == null) {
+        // H3: an unsampled trace with no live SSE stream records
+        // nothing — skip aspect/SQL capture work entirely. (With SSE
+        // live, steps are still captured for the UI; span recording
+        // itself drops unsampled spans.)
+        if (!sseActive && (tracing == null || !parentContext.sampled())) {
             return pjp.proceed();
         }
         if (!sseActive) {
@@ -139,12 +143,17 @@ public class FlowAspect {
         int    stepIndex  = sseActive ? nextStep(traceId) : -1;
         String inputJson  = sseActive ? safeSerializeArgs(pjp) : null;
 
+        // M4: SQL is drained/sanitised here only for SSE step payloads.
+        // Tracing-only db spans come from the filter's outer capture
+        // session, so no per-method session is needed then.
         boolean captureStarted = false;
-        try {
-            SqlCapture.begin();
-            captureStarted = true;
-        } catch (Throwable t) {
-            logTracingFailure("SQL capture begin", t);
+        if (sseActive) {
+            try {
+                SqlCapture.begin();
+                captureStarted = true;
+            } catch (Throwable t) {
+                logTracingFailure("SQL capture begin", t);
+            }
         }
 
         long start = System.currentTimeMillis();

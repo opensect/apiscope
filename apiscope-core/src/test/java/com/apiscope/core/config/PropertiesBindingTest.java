@@ -97,4 +97,49 @@ class PropertiesBindingTest {
         assertThatThrownBy(() -> cors.allowedOrigins().add("*"))
                 .isInstanceOf(UnsupportedOperationException.class);
     }
+
+    @Test
+    @DisplayName("hardening caps bind from properties with safe defaults")
+    void hardeningCaps_bind() {
+        ApiScopeProperties properties = bind(new MockEnvironment()
+                .withProperty("apiscope.ui.root-redirect-enabled", "false")
+                .withProperty("apiscope.security.max-request-body-kb", "64")
+                .withProperty("apiscope.ai-service.max-response-kb", "128")
+                .withProperty("apiscope.ai-service.max-stream-response-kb", "256")
+                .withProperty("apiscope.ai-service.sync-max-documents", "10")
+                .withProperty("apiscope.ai-service.sync-max-document-text-chars", "1000")
+                .withProperty("apiscope.ai-service.embedded.restart-stable-reset-seconds", "5")
+                .withProperty("apiscope.ai-service.embedded.file-lock-timeout-seconds", "9")
+                .withProperty("apiscope.ai-service.embedded.max-log-lines-per-second", "7")
+                .withProperty("apiscope.index.peer-fetch-deadline-seconds", "3")
+                .withProperty("apiscope.rate-limit.max-buckets", "42")
+                .withProperty("apiscope.graph.traffic-max-total-buckets", "1000"));
+
+        assertThat(properties.ui().rootRedirectEnabled()).isFalse();
+        assertThat(properties.security().maxRequestBodyKb()).isEqualTo(64);
+        assertThat(properties.aiService().maxResponseKb()).isEqualTo(128);
+        assertThat(properties.aiService().maxStreamResponseKb())
+                .isEqualTo(256);
+        assertThat(properties.aiService().syncMaxDocuments()).isEqualTo(10);
+        assertThat(properties.aiService().syncMaxDocumentTextChars())
+                .isEqualTo(1000);
+        assertThat(properties.aiService().embedded()
+                .restartStableResetSeconds()).isEqualTo(5);
+        assertThat(properties.aiService().embedded()
+                .fileLockTimeoutSeconds()).isEqualTo(9);
+        assertThat(properties.aiService().embedded()
+                .maxLogLinesPerSecond()).isEqualTo(7);
+        assertThat(properties.index().effectivePeerFetchDeadlineSeconds())
+                .isEqualTo(3);
+        assertThat(properties.rateLimit().maxBuckets()).isEqualTo(42);
+        assertThat(properties.graph().trafficMaxTotalBuckets())
+                .isEqualTo(1000);
+
+        ApiScopeProperties defaults = bind(new MockEnvironment()
+                .withProperty("apiscope.enabled", "true"));
+        assertThat(defaults.ui().rootRedirectEnabled()).isTrue();
+        assertThat(defaults.security().maxRequestBodyKb()).isEqualTo(4096);
+        assertThat(defaults.index().effectivePeerFetchDeadlineSeconds())
+                .isEqualTo(defaults.index().peerTimeoutSeconds());
+    }
 }

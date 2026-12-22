@@ -23,8 +23,11 @@ def test_usage_recorder_tokens_honesty_and_cap():
     assert ollama["errors"] == 1
     assert ollama["tokenReports"] == 1
     assert ollama["promptTokens"] == 10
-    assert by_provider["openai"]["promptTokens"] is None
-    assert by_provider["other"]["requests"] == 1
+    # Total entries never exceed max_entries: openai folds into
+    # "other" together with groq.
+    assert len(snapshot["entries"]) == 2
+    assert by_provider["other"]["requests"] == 2
+    assert by_provider["other"]["promptTokens"] is None
     recorder.reset()
     assert recorder.snapshot()["entries"] == []
 

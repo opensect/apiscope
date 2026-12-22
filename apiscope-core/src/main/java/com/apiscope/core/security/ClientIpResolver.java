@@ -84,20 +84,36 @@ public class ClientIpResolver {
      * The resolved client address, or empty when the request carries no
      * usable remote address.
      */
+    /** Longest X-Forwarded-For header considered; longer fails closed. */
+    static final int MAX_FORWARDED_LENGTH = 4096;
+    /** Most chain hops considered (rightmost ones decide the client). */
+    static final int MAX_FORWARDED_HOPS = 32;
+
     public Optional<String> resolve(HttpServletRequest request) {
         if (request == null) return Optional.empty();
         String remoteAddr = request.getRemoteAddr();
         if (remoteAddr == null || remoteAddr.isBlank()) return Optional.empty();
         remoteAddr = normaliseAddress(remoteAddr);
+        // Only IP literals are identities: a hostname or junk value
+        // must not become a rate-limit key, a trusted-proxy match or
+        // a loopback claim. Fail closed (unknown caller).
+        if (!isIpLiteral(remoteAddr)) return Optional.empty();
         if (!trustedProxies.contains(remoteAddr)) return Optional.of(remoteAddr);
 
         String forwarded = request.getHeader("X-Forwarded-For");
         if (forwarded == null || forwarded.isBlank()) return Optional.of(remoteAddr);
+        if (forwarded.length() > MAX_FORWARDED_LENGTH) {
+            return Optional.empty();
+        }
 
         List<String> chain = new ArrayList<>();
         for (String hop : forwarded.split(",")) {
             String trimmed = hop.strip();
             if (!trimmed.isEmpty()) chain.add(normaliseAddress(trimmed));
+        }
+        if (chain.size() > MAX_FORWARDED_HOPS) {
+            chain = new ArrayList<>(chain.subList(
+                    chain.size() - MAX_FORWARDED_HOPS, chain.size()));
         }
         chain.add(remoteAddr);
 
@@ -111,7 +127,9 @@ public class ClientIpResolver {
             // of mistaking the leftmost proxy for the client.
             return Optional.empty();
         }
-        return Optional.of(chain.get(index));
+        String client = chain.get(index);
+        return isIpLiteral(client) ? Optional.of(client)
+                : Optional.empty();
     }
 
     /** True only when the resolved client address is a loopback IP literal. */

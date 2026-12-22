@@ -44,6 +44,14 @@ public class PeerCollector {
     /** Max peer response body; longer bodies mark the peer missing. */
     static final int MAX_PEER_RESPONSE_BYTES = 4 * 1024 * 1024;
 
+    /** Caps on merged/parsed peer data (H5): a peer cannot flood the view. */
+    static final int MAX_SPANS_PER_PEER = 2_000;
+    static final int MAX_MERGED_SPANS = 10_000;
+    static final int MAX_ATTRIBUTES_PER_SPAN = 32;
+    static final int MAX_ATTRIBUTE_KEY_CHARS = 128;
+    static final int MAX_ATTRIBUTE_VALUE_CHARS = 512;
+    static final int MAX_SPAN_FIELD_CHARS = 512;
+
     /** One configured peer: display label + base URL. */
     public record Peer(String label, String baseUrl) {}
 
@@ -89,13 +97,14 @@ public class PeerCollector {
     public MergedTrace collect(String traceId, List<Span> localSpans) {
         Map<String, Span> byServiceAndSpanId = new LinkedHashMap<>();
         if (localSpans != null) {
-            localSpans.forEach(span -> {
+            for (Span span : localSpans) {
+                if (byServiceAndSpanId.size() >= MAX_MERGED_SPANS) break;
                 if (span != null && span.spanId() != null
                         && !span.spanId().isBlank()) {
                     byServiceAndSpanId.putIfAbsent(
-                            dedupKey(span), span);
+                            dedupKey(span), sanitiseSpan(span));
                 }
-            });
+            }
         }
         List<String> missing = new ArrayList<>();
         if (!peers.isEmpty()) {
@@ -125,7 +134,12 @@ public class PeerCollector {
                                   List<String> missing) {
         long deadlineNanos = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        // Not try-with-resources: ExecutorService.close() waits for
+        // tasks that ignore interruption, which would break the total
+        // deadline (H5). Shutdown-now and walk away instead; virtual
+        // threads are cheap and the HTTP fetcher has its own timeouts.
+        var executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
             List<Future<List<Span>>> futures = new ArrayList<>();
             for (Peer peer : peers) {
                 futures.add(executor.submit(() -> fetcher.fetch(peer, traceId)));
@@ -138,12 +152,23 @@ public class PeerCollector {
                     if (remainingMs <= 0) {
                         throw new java.util.concurrent.TimeoutException();
                     }
-                    for (Span span : futures.get(i)
-                            .get(remainingMs, TimeUnit.MILLISECONDS)) {
-                        if (span != null && traceId.equals(span.traceId())
-                                && span.spanId() != null
-                                && !span.spanId().isBlank()) {
-                            byServiceAndSpanId.putIfAbsent(dedupKey(span), span);
+                    List<Span> fetched = futures.get(i)
+                            .get(remainingMs, TimeUnit.MILLISECONDS);
+                    int accepted = 0;
+                    if (fetched != null) {
+                        for (Span span : fetched) {
+                            if (accepted >= MAX_SPANS_PER_PEER
+                                    || byServiceAndSpanId.size()
+                                            >= MAX_MERGED_SPANS) {
+                                break;
+                            }
+                            if (span != null && traceId.equals(span.traceId())
+                                    && span.spanId() != null
+                                    && !span.spanId().isBlank()) {
+                                byServiceAndSpanId.putIfAbsent(
+                                        dedupKey(span), sanitiseSpan(span));
+                                accepted++;
+                            }
                         }
                     }
                 } catch (Exception ex) {
@@ -156,7 +181,38 @@ public class PeerCollector {
                     missing.add(peer.label());
                 }
             }
+        } finally {
+            executor.shutdownNow();
         }
+    }
+
+    /**
+     * Cap a span's string fields and attributes and drop null
+     * attributes, whether it came from a peer or the local store.
+     */
+    private static Span sanitiseSpan(Span span) {
+        Map<String, Object> attributes = new LinkedHashMap<>();
+        if (span.attributes() != null) {
+            for (Map.Entry<String, Object> entry : span.attributes().entrySet()) {
+                if (attributes.size() >= MAX_ATTRIBUTES_PER_SPAN) break;
+                if (entry.getKey() == null || entry.getValue() == null) continue;
+                Object value = entry.getValue() instanceof String text
+                        ? cap(text, MAX_ATTRIBUTE_VALUE_CHARS) : entry.getValue();
+                attributes.put(cap(entry.getKey(), MAX_ATTRIBUTE_KEY_CHARS), value);
+            }
+        }
+        return new Span(span.traceId(), cap(span.spanId(), MAX_SPAN_FIELD_CHARS),
+                cap(span.parentSpanId(), MAX_SPAN_FIELD_CHARS),
+                cap(span.serviceName(), MAX_SPAN_FIELD_CHARS),
+                cap(span.operationName(), MAX_SPAN_FIELD_CHARS),
+                cap(span.kind(), 32),
+                span.startEpochMs(), span.endEpochMs(), span.durationMs(),
+                cap(span.status(), 32), attributes);
+    }
+
+    private static String cap(String text, int maxChars) {
+        if (text == null) return null;
+        return text.length() <= maxChars ? text : text.substring(0, maxChars);
     }
 
     /**
@@ -267,21 +323,31 @@ public class PeerCollector {
             throw new IllegalStateException("peer answer has no spans list");
         }
         for (JsonNode node : spansNode) {
+            if (spans.size() >= MAX_SPANS_PER_PEER) break;
             Map<String, Object> attributes = new LinkedHashMap<>();
-            node.path("attributes").fields().forEachRemaining(entry ->
-                    attributes.put(entry.getKey(), jsonValue(entry.getValue())));
+            node.path("attributes").fields().forEachRemaining(entry -> {
+                if (attributes.size() >= MAX_ATTRIBUTES_PER_SPAN) return;
+                Object value = jsonValue(entry.getValue());
+                if (value == null) return; // null attributes are dropped
+                if (value instanceof String text) {
+                    value = cap(text, MAX_ATTRIBUTE_VALUE_CHARS);
+                }
+                attributes.put(cap(entry.getKey(), MAX_ATTRIBUTE_KEY_CHARS),
+                        value);
+            });
             spans.add(new Span(
-                    node.path("traceId").asText(),
-                    node.path("spanId").asText(),
+                    cap(node.path("traceId").asText(), MAX_SPAN_FIELD_CHARS),
+                    cap(node.path("spanId").asText(), MAX_SPAN_FIELD_CHARS),
                     node.path("parentSpanId").isNull() ? null
-                            : node.path("parentSpanId").asText(null),
-                    node.path("serviceName").asText(),
-                    node.path("operationName").asText(),
-                    node.path("kind").asText(),
+                            : cap(node.path("parentSpanId").asText(null),
+                                    MAX_SPAN_FIELD_CHARS),
+                    cap(node.path("serviceName").asText(), MAX_SPAN_FIELD_CHARS),
+                    cap(node.path("operationName").asText(), MAX_SPAN_FIELD_CHARS),
+                    cap(node.path("kind").asText(), 32),
                     node.path("startEpochMs").asLong(),
                     node.path("endEpochMs").asLong(),
                     node.path("durationMs").asLong(),
-                    node.path("status").asText(),
+                    cap(node.path("status").asText(), 32),
                     attributes));
         }
         return spans;

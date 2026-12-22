@@ -59,11 +59,12 @@ def test_openai_stream_tokens_and_usage(fake):
     client = openai_client(side(), 30, fake.transport)
 
     async def collect():
-        return [token async for token in client.stream("S {context}",
+        return [chunk async for chunk in client.stream("S {context}",
                                                        "C", "Q")]
 
-    assert asyncio.run(collect()) == fake.stream_tokens
-    assert client.last_stream_tokens.total == 16
+    chunks = asyncio.run(collect())
+    assert [c.text for c in chunks if c.text] == fake.stream_tokens
+    assert [c.tokens.total for c in chunks if c.tokens] == [16]
     payload = json.loads(fake.requests[-1].content)
     assert payload["stream_options"] == {"include_usage": True}
 
@@ -98,10 +99,11 @@ def test_ollama_chat_embed_stream(fake):
     assert result.tokens.total == 16
 
     async def collect():
-        return [token async for token in client.stream("S", "C", "Q")]
+        return [chunk async for chunk in client.stream("S", "C", "Q")]
 
-    assert asyncio.run(collect()) == fake.stream_tokens
-    assert client.last_stream_tokens.completion == 5
+    chunks = asyncio.run(collect())
+    assert [c.text for c in chunks if c.text] == fake.stream_tokens
+    assert [c.tokens.completion for c in chunks if c.tokens] == [5]
     embedded = asyncio.run(client.embed("payment"))
     assert len(embedded.vector) == 8
     assert embedded.tokens is None  # Ollama reports no embed tokens

@@ -18,7 +18,6 @@ DEFINITION = ProviderDefinition(
     default_base_url="https://api.groq.com/openai/v1",
     api_key_env_var="GROQ_API_KEY",
     base_url_env_var="GROQ_BASE_URL",
-    label="Groq",
 )
 
 

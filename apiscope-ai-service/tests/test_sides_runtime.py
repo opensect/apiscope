@@ -101,7 +101,9 @@ def test_runtime_blank_key_keeps_env_key():
                       "OPENAI_API_KEY": "sk-env"})
     view = config.apply_chat("openai", "gpt-4o", "")
     assert view["apiKeyConfigured"] is True
-    assert config.api_key_for_model_listing("openai") == "sk-env"
+    side = config.model_listing_side("openai")
+    assert side is not None and side.provider == "openai"
+    assert config.model_listing_side("gemini") is None
 
 
 def test_runtime_invalid_input_changes_nothing():

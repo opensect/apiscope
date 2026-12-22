@@ -11,12 +11,14 @@ capability. Everything resets on restart or via the reset endpoint.
 
 from __future__ import annotations
 
+import asyncio
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import AsyncIterator, Optional
+from typing import Optional
 
-from ..providers.base import ChatResult, EmbedResult, Tokens
+from ..providers.base import (MAX_REPORTED_TOKENS, ChatResult,
+                              EmbedResult, Tokens)
 
 
 def _now_iso() -> str:
@@ -29,6 +31,9 @@ class _Counters:
     successes: int = 0
     errors: int = 0
     token_reports: int = 0
+    prompt_reports: int = 0
+    completion_reports: int = 0
+    total_reports: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
@@ -51,9 +56,23 @@ class UsageRecorder:
             entry.successes += 1
             if tokens is not None and tokens.any_reported:
                 entry.token_reports += 1
-                entry.prompt_tokens += tokens.prompt or 0
-                entry.completion_tokens += tokens.completion or 0
-                entry.total_tokens += tokens.total or 0
+                # Per-field honesty: a field is only totalled (and
+                # only shown) when the provider reported that field;
+                # values are clamped so a bogus negative/huge count
+                # cannot corrupt the totals.
+                for field_name, report_name, value in (
+                        ("prompt_tokens", "prompt_reports",
+                         tokens.prompt),
+                        ("completion_tokens", "completion_reports",
+                         tokens.completion),
+                        ("total_tokens", "total_reports", tokens.total)):
+                    if value is not None:
+                        setattr(entry, report_name,
+                                getattr(entry, report_name) + 1)
+                        setattr(entry, field_name,
+                                getattr(entry, field_name)
+                                + max(0, min(MAX_REPORTED_TOKENS,
+                                             int(value))))
             entry.last_used_at = _now_iso()
 
     def record_error(self, provider: Optional[str], model: Optional[str],
@@ -84,13 +103,19 @@ class UsageRecorder:
         existing = self._counters.get(key)
         if existing is not None:
             return existing
-        if len(self._counters) >= self._max_entries:
+        # Reserve slots for the per-capability "other" overflow
+        # entries so the total never exceeds max_entries (for
+        # max_entries >= 3; tiny caps stay bounded by the two
+        # capability buckets).
+        distinct_limit = self._max_entries - 2 \
+            if self._max_entries >= 3 else self._max_entries - 1
+        distinct = sum(1 for k in self._counters if k[0] != "other")
+        if distinct >= max(0, distinct_limit):
             key = ("other", "other", key[2])
         return self._counters.setdefault(key, _Counters())
 
     @staticmethod
     def _to_entry(key: tuple[str, str, str], counters: _Counters) -> dict:
-        reported = counters.token_reports > 0
         return {
             "provider": key[0],
             "model": key[1],
@@ -99,10 +124,13 @@ class UsageRecorder:
             "successes": counters.successes,
             "errors": counters.errors,
             "tokenReports": counters.token_reports,
-            "promptTokens": counters.prompt_tokens if reported else None,
+            "promptTokens": (counters.prompt_tokens
+                             if counters.prompt_reports else None),
             "completionTokens": (counters.completion_tokens
-                                 if reported else None),
-            "totalTokens": counters.total_tokens if reported else None,
+                                 if counters.completion_reports
+                                 else None),
+            "totalTokens": (counters.total_tokens
+                            if counters.total_reports else None),
             "lastUsedAt": counters.last_used_at,
         }
 
@@ -126,15 +154,13 @@ class UsageRecordingChatClient:
         self.provider = delegate.provider
         self.model = delegate.model
 
-    @property
-    def last_stream_tokens(self) -> Optional[Tokens]:
-        return self._delegate.last_stream_tokens
-
     async def complete(self, system_template: str, context: str,
                        question: str) -> ChatResult:
         try:
             result = await self._delegate.complete(
                 system_template, context, question)
+        except asyncio.CancelledError:
+            raise  # cancellation is not a provider error
         except Exception:
             self._recorder.record_error(self.provider, self.model, "chat")
             raise
@@ -143,20 +169,30 @@ class UsageRecordingChatClient:
         return result
 
     async def stream(self, system_template: str, context: str,
-                     question: str) -> AsyncIterator[str]:
+                     question: str):
+        """Yield stream chunks; usage comes from the chunks
+        themselves (last reported wins), never shared state."""
+        tokens: Optional[Tokens] = None
+        delegate_stream = self._delegate.stream(
+            system_template, context, question)
         try:
-            async for token in self._delegate.stream(
-                    system_template, context, question):
-                yield token
+            async for chunk in delegate_stream:
+                if getattr(chunk, "tokens", None) is not None:
+                    tokens = chunk.tokens
+                yield chunk
         except GeneratorExit:
             raise  # client went away: record nothing
+        except asyncio.CancelledError:
+            raise  # cancellation is not a provider error
         except Exception:
             self._recorder.record_error(self.provider, self.model, "chat")
             raise
+        finally:
+            aclose = getattr(delegate_stream, "aclose", None)
+            if aclose is not None:
+                await aclose()
         self._recorder.record_success(
-            self.provider, self.model, "chat",
-            self._delegate.last_stream_tokens)
-
+            self.provider, self.model, "chat", tokens)
 
 class UsageRecordingEmbeddingClient:
     """Wraps an embedding client, counting usage per embed call.
@@ -177,6 +213,8 @@ class UsageRecordingEmbeddingClient:
                     record_tokens: bool = True) -> EmbedResult:
         try:
             result = await self._delegate.embed(text)
+        except asyncio.CancelledError:
+            raise  # cancellation is not a provider error
         except Exception:
             self._recorder.record_error(
                 self.provider, self.model, "embedding")
@@ -185,3 +223,10 @@ class UsageRecordingEmbeddingClient:
             self.provider, self.model, "embedding",
             result.tokens if record_tokens else None)
         return result
+
+
+    def record_coalesced(self, tokens: Optional[Tokens]) -> None:
+        """Count a coalesced follower as a request; tokens are only
+        passed when the leader did not already record them."""
+        self._recorder.record_success(
+            self.provider, self.model, "embedding", tokens)

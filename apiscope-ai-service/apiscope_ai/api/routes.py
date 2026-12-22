@@ -92,10 +92,17 @@ def build_router(services: Services) -> Router:
                    for turn in body.history]
 
         async def events():
-            async for event_type, data in services.chat.stream_events(
-                    body.question, history):
-                yield _sse(event_type, data).encode("utf-8")
-            yield _sse("done", "[DONE]").encode("utf-8")
+            stream = services.chat.stream_events(
+                body.question, history)
+            completed = False
+            try:
+                async for event_type, data in stream:
+                    yield _sse(event_type, data).encode("utf-8")
+                completed = True
+            finally:
+                await stream.aclose()
+            if completed:
+                yield _sse("done", "[DONE]").encode("utf-8")
 
         return Response(
             stream=events(),

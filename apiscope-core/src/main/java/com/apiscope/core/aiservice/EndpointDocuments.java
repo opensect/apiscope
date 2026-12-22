@@ -75,9 +75,14 @@ public final class EndpointDocuments {
      * method+path in two services gets two documents.
      */
     public static String documentId(ApiEndpointMetadata endpoint) {
+        // Include the input signature: overloaded handlers with the
+        // same service/method/path/controller#method but different
+        // parameters or body are different documents and must not
+        // overwrite each other in the index.
         String identity = ServiceNames.normalized(endpoint.serviceName())
                 + " " + endpoint.httpMethod() + " " + endpoint.path()
-                + " " + endpoint.controllerName() + "#" + endpoint.methodName();
+                + " " + endpoint.controllerName() + "#" + endpoint.methodName()
+                + " " + signature(endpoint);
         return UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString();
     }
 

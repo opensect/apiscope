@@ -10,8 +10,17 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  */
 public interface TraceEmitterProvider {
 
-    /** Reserve a slot for the given traceId before async execution starts. */
+    /**
+     * Reserve a slot for the given traceId before async execution starts.
+     *
+     * @throws IllegalStateException when the registry hard cap is reached
+     */
     void register(String traceId);
+
+    /** Drop a reserved slot (e.g. execution could not start). */
+    default void remove(String traceId) {
+        // Custom providers without a registry have nothing to drop.
+    }
 
     /**
      * Attach an SSE emitter to the trace slot and replay any buffered events.

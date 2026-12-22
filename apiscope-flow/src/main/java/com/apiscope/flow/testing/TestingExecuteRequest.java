@@ -15,4 +15,15 @@ public record TestingExecuteRequest(
         Map<String, String> queryParams,
         Map<String, String> headers,
         String body
-) {}
+) {
+    /** Header values and the body may carry secrets; never render them. */
+    @Override
+    public String toString() {
+        return "TestingExecuteRequest[httpMethod=" + httpMethod
+                + ", path=" + path
+                + ", pathParams=" + (pathParams == null ? null : pathParams.keySet())
+                + ", queryParams=" + (queryParams == null ? null : queryParams.keySet())
+                + ", headers=" + (headers == null ? null : headers.keySet())
+                + ", body=" + (body == null ? null : "***") + "]";
+    }
+}

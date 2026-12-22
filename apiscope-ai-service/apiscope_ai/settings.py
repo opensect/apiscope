@@ -8,6 +8,8 @@ in code beyond the documented defaults, which mirror the Java
 
 from __future__ import annotations
 
+import ipaddress
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
@@ -37,7 +39,12 @@ def _int_env(env: Mapping[str, str], name: str, default: int,
             f"{name} must be a whole number (got a non-numeric value). "
             "Fix the environment variable and restart the AI service."
         ) from None
-    return max(minimum, min(maximum, value))
+    if not minimum <= value <= maximum:
+        raise ValueError(
+            f"{name} must be between {minimum} and {maximum} "
+            f"(got {value}). Fix the environment variable and "
+            "restart the AI service.")
+    return value
 
 
 def _float_env(env: Mapping[str, str], name: str, default: float) -> float:
@@ -45,12 +52,17 @@ def _float_env(env: Mapping[str, str], name: str, default: float) -> float:
     if raw is None:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         raise ValueError(
             f"{name} must be a number (got a non-numeric value). "
             "Fix the environment variable and restart the AI service."
         ) from None
+    if not math.isfinite(value):
+        raise ValueError(
+            f"{name} must be a finite number. Fix the environment "
+            "variable and restart the AI service.")
+    return value
 
 
 def _bool_env(env: Mapping[str, str], name: str, default: bool) -> bool:
@@ -87,6 +99,44 @@ def _parent_pid_env(env: Mapping[str, str]) -> Optional[int]:
             "external mode). Fix the environment variable and restart "
             "the AI service.")
     return pid
+
+
+def _parent_poll_seconds(env: Mapping[str, str]) -> float:
+    value = _float_env(env, "APISCOPE_PARENT_POLL_SECONDS", 2.0)
+    if not 0.1 <= value <= 60.0:
+        raise ValueError(
+            "APISCOPE_PARENT_POLL_SECONDS must be between 0.1 and 60. "
+            "Fix the environment variable and restart the AI service.")
+    return value
+
+
+def is_loopback_host(host: Optional[str]) -> bool:
+    """True only for loopback binds (127.0.0.0/8, ::1, localhost)."""
+    value = (host or "").strip().strip("[]").lower()
+    if value in ("localhost",):
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def non_loopback_warning(settings: "Settings") -> Optional[str]:
+    """Loud startup warning for an unauthenticated non-loopback bind.
+
+    Not a refusal: the Docker image binds 0.0.0.0 inside the container
+    and is published on loopback by compose, so refusing would break
+    that supported deployment. The warning makes the exposure explicit
+    whenever no token protects the internal API.
+    """
+    if settings.token or is_loopback_host(settings.host):
+        return None
+    return (
+        "WARNING: APISCOPE_AI_HOST is not a loopback address and "
+        "APISCOPE_AI_TOKEN is not set, so anyone who can reach this "
+        "port can use the internal AI API (including runtime LLM "
+        "settings). Set APISCOPE_AI_TOKEN (and the same token in the "
+        "Java app), or bind to 127.0.0.1.")
 
 
 def resolve_vector_db_path(env: Mapping[str, str]) -> str:
@@ -141,6 +191,10 @@ class Settings:
     llm_max_connections: int = 20
     llm_models_cache_ttl_seconds: int = 60
     embedding_cache_max_entries: int = 256
+    llm_max_response_bytes: int = 8 * 1024 * 1024
+    llm_max_stream_line_bytes: int = 1024 * 1024
+    llm_max_stream_total_bytes: int = 16 * 1024 * 1024
+    vector_db_quarantine_retention: int = 5
     parent_pid: Optional[int] = None
     parent_poll_seconds: float = 2.0
     top_k: int = 5
@@ -203,9 +257,20 @@ class Settings:
             embedding_cache_max_entries=_int_env(
                 source, "APISCOPE_EMBEDDING_CACHE_MAX_ENTRIES",
                 256, 0, 100000),
+            llm_max_response_bytes=_int_env(
+                source, "APISCOPE_LLM_MAX_RESPONSE_BYTES",
+                8 * 1024 * 1024, 1024, 256 * 1024 * 1024),
+            llm_max_stream_line_bytes=_int_env(
+                source, "APISCOPE_LLM_MAX_STREAM_LINE_BYTES",
+                1024 * 1024, 1024, 64 * 1024 * 1024),
+            llm_max_stream_total_bytes=_int_env(
+                source, "APISCOPE_LLM_MAX_STREAM_TOTAL_BYTES",
+                16 * 1024 * 1024, 1024, 512 * 1024 * 1024),
+            vector_db_quarantine_retention=_int_env(
+                source, "APISCOPE_VECTOR_DB_QUARANTINE_RETENTION",
+                5, 1, 100),
             parent_pid=_parent_pid_env(source),
-            parent_poll_seconds=max(0.1, min(60.0, _float_env(
-                source, "APISCOPE_PARENT_POLL_SECONDS", 2.0))),
+            parent_poll_seconds=_parent_poll_seconds(source),
             top_k=_int_env(source, "APISCOPE_TOP_K", 5, 1, 50),
             retrieval_candidate_pool_size=_int_env(
                 source, "APISCOPE_RETRIEVAL_CANDIDATE_POOL_SIZE", 20, 1, 200),

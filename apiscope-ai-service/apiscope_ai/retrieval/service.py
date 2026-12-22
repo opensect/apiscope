@@ -72,18 +72,23 @@ def fuse_rankings(rankings: list[list[str]]) -> dict[str, float]:
 
 
 def _clamp(value: float) -> float:
+    if not math.isfinite(value):
+        return 0.0
     return max(0.0, min(1.0, value))
 
 
 def _cosine(first: tuple[float, ...], second: tuple[float, ...]) -> float:
     if len(first) != len(second) or not first:
         return 0.0
+    if not all(math.isfinite(v) for v in first + second):
+        return 0.0
     dot = sum(a * b for a, b in zip(first, second))
     norm_first = math.sqrt(sum(a * a for a in first))
     norm_second = math.sqrt(sum(b * b for b in second))
     if norm_first == 0 or norm_second == 0:
         return 0.0
-    return dot / (norm_first * norm_second)
+    result = dot / (norm_first * norm_second)
+    return result if math.isfinite(result) else 0.0
 
 
 class RetrievalService:
@@ -100,14 +105,22 @@ class RetrievalService:
         self._vector_index = vector_index
 
     async def retrieve(self, query: str,
-                       indexed: list[IndexedDocument]
+                       indexed: list[IndexedDocument],
+                       expected_identity: str | None = None,
+                       snapshot_version: int | None = None
                        ) -> list[RetrievedEndpoint]:
+        """``expected_identity`` is the embedding identity that built
+        ``indexed``; vector search is skipped (keyword-only) when
+        the currently configured embedding identity differs, so a
+        query is never embedded into the wrong vector space."""
         pool = self._settings.retrieval_candidate_pool_size
         documents = [item.document for item in indexed]
         candidates: dict[str, _Candidate] = {}
 
         keyword_ranking: list[str] = []
-        for document, score in self._keyword.score(query, documents)[:pool]:
+        for document, score in self._keyword.score(
+                query, documents,
+                snapshot_version=snapshot_version)[:pool]:
             key = document.identity_key()
             if key not in keyword_ranking:
                 keyword_ranking.append(key)
@@ -118,7 +131,7 @@ class RetrievalService:
                 candidate.keyword_relevance, score / (score + 3.0))
 
         vector_ranking = await self._vector_candidates(
-            query, pool, indexed, candidates)
+            query, pool, indexed, candidates, expected_identity)
 
         fused = fuse_rankings([keyword_ranking, vector_ranking])
         signals = extract_signals(query, documents)
@@ -142,11 +155,19 @@ class RetrievalService:
 
     async def _vector_candidates(self, query: str, pool: int,
                                  indexed: list[IndexedDocument],
-                                 candidates: dict[str, _Candidate]
+                                 candidates: dict[str, _Candidate],
+                                 expected_identity: str | None = None
                                  ) -> list[str]:
         ranking: list[str] = []
-        embedding_client = self._runtime.embedding_client()
+        # Snapshot side+client atomically: the identity checked here
+        # is the identity of the client that embeds the query.
+        side, embedding_client = self._runtime.embedding_snapshot()
         if embedding_client is None or not indexed:
+            return ranking
+        if expected_identity is not None \
+                and side.identity() != expected_identity:
+            log.debug("Vector search skipped: embedding identity "
+                      "changed since indexing")
             return ranking
         try:
             result = await embedding_client.embed(query,
@@ -158,7 +179,8 @@ class RetrievalService:
         scored = None
         if self._vector_index is not None:
             knn = await self._vector_index.query_similar(
-                list(result.vector), pool)
+                list(result.vector), pool,
+                expected_identity=expected_identity)
             if knn is not None:
                 scored = [(similarity, item) for item, similarity in knn]
         if scored is None:

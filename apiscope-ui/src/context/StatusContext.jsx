@@ -4,8 +4,9 @@ import { StatusContext } from './status-context'
 import { LIMITS } from '../constants/config'
 
 /**
- * Single source of truth for backend health, shared by the app shell
- * (status strip) and every view (chat banner, reindex flow, ...).
+ * Single source of truth for backend health, shared by every view
+ * (chat health banner, reindex flow, settings dialog, ...). There is
+ * no app-wide status strip; failures surface as in-view banners.
  *
  * One poller for the whole app: GET /apiscope/api/status on the
  * LIMITS.statusPollMs cadence and whenever the window regains focus.

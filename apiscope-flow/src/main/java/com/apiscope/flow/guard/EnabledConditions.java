@@ -1,6 +1,7 @@
 package com.apiscope.flow.guard;
 
 import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
+import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.ConfigurationCondition.ConfigurationPhase;
 
@@ -44,6 +45,35 @@ public final class EnabledConditions {
         @ConditionalOnProperty(prefix = "apiscope.tracing", name = "enabled",
                 havingValue = "true", matchIfMissing = false)
         static class TracingOptedIn {}
+    }
+
+    /**
+     * {@code apiscope.enabled} (default on) AND (flow OR tracing on):
+     * shared infrastructure such as the Hibernate statement inspector,
+     * which both features need for SQL capture (M12).
+     */
+    public static class FlowOrTracingEnabled extends AllNestedConditions {
+        public FlowOrTracingEnabled() {
+            super(ConfigurationPhase.PARSE_CONFIGURATION);
+        }
+
+        @ConditionalOnProperty(prefix = "apiscope", name = "enabled",
+                havingValue = "true", matchIfMissing = true)
+        static class ApiScopeEnabled {}
+
+        static class FlowOrTracing extends AnyNestedCondition {
+            FlowOrTracing() {
+                super(ConfigurationPhase.PARSE_CONFIGURATION);
+            }
+
+            @ConditionalOnProperty(prefix = "apiscope.flow", name = "enabled",
+                    havingValue = "true", matchIfMissing = false)
+            static class FlowOptedIn {}
+
+            @ConditionalOnProperty(prefix = "apiscope.tracing", name = "enabled",
+                    havingValue = "true", matchIfMissing = false)
+            static class TracingOptedIn {}
+        }
     }
 
     /**

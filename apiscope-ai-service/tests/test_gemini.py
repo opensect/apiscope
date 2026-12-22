@@ -54,12 +54,13 @@ def test_gemini_streaming_without_stream_options(fake):
     client = gemini.create_client(gemini_side(), 30, fake.transport)
 
     async def collect():
-        return [token async for token in client.stream("S {context}",
+        return [chunk async for chunk in client.stream("S {context}",
                                                        "C", "Q")]
 
-    assert asyncio.run(collect()) == fake.stream_tokens
-    # Usage in the final chunk is still recorded when reported.
-    assert client.last_stream_tokens.total == 16
+    chunks = asyncio.run(collect())
+    assert [c.text for c in chunks if c.text] == fake.stream_tokens
+    # Usage travels with the final chunk when reported.
+    assert [c.tokens.total for c in chunks if c.tokens] == [16]
     payload = json.loads(fake.requests[-1].content)
     assert payload["stream"] is True
     # Gemini's OpenAI-compatible streaming does not document

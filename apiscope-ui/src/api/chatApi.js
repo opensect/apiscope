@@ -96,7 +96,7 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
           fail(
             'The knowledge index is not ready yet',
             (serverMessage ? `${serverMessage} ` : '') +
-              'Check the index status above, then retry.',
+              'Check the banner at the top of AI Chat for the index state, then retry.',
           )
         } else if (kind === 'llm-not-configured') {
           fail(
@@ -116,7 +116,7 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
             (serverMessage
               ? `${serverMessage} `
               : 'The chat provider failed while answering. ') +
-              `Check the status above — the provider (${PROVIDER_NAMES_TEXT}) ` +
+              `Check the banner at the top of AI Chat — the provider (${PROVIDER_NAMES_TEXT}) ` +
               'may be stopped, unreachable, or its API key invalid — then retry.',
           )
         } else {
@@ -124,7 +124,7 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
             'The AI could not answer',
             `The backend failed while answering (HTTP ${response.status}). ` +
               (serverMessage ? `Server said: ${serverMessage} ` : '') +
-              'Check the status above and the application logs, then retry.',
+              'Check the banner at the top of AI Chat and the application logs, then retry.',
           )
         }
         return
@@ -192,7 +192,7 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
             (serverMessage
               ? `${serverMessage} `
               : 'The backend reported an error while generating the answer. ') +
-              'Check the status above (index and providers), fix the cause, then retry.',
+              'Check the banner at the top of AI Chat (index and providers), fix the cause, then retry.',
           )
         }
       })
@@ -225,7 +225,7 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
           fail(
             'No answer received',
             'The backend closed the connection without sending an answer. ' +
-              'Check the status above (index and providers) and the application logs, then retry.',
+              'Check the banner at the top of AI Chat (index and providers) and the application logs, then retry.',
           )
         }
       }
@@ -236,7 +236,7 @@ export function sendChatMessageStream(question, history, { onToken, onSources, o
           'The AI stopped responding',
           `No answer text arrived for ${Math.round(LIMITS.chatInactivityTimeoutMs / 1000)} ` +
             'seconds, so the question was given up on. The provider may be ' +
-            'hanging — check the status above and the application logs, then retry.',
+            'hanging — check the banner at the top of AI Chat and the application logs, then retry.',
         )
       } else if (err?.name === 'AbortError') {
         settle(onAbort)

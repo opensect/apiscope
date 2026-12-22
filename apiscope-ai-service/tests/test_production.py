@@ -246,7 +246,7 @@ def test_store_upsert_query_delete_dimension(tmp_path):
             _indexed("b", "user list", [0.0, 1.0]),
             _indexed("c", "payment refund", [0.9, 0.1])]
     store.sync(docs, {"a", "b", "c"}, "fp1", "ollama|model")
-    assert store.count() == 3
+    assert len(store.load("ollama|model").trusted) == 3
     rows = store.query([1.0, 0.0], 2)
     assert [doc_id for doc_id, _ in rows] == ["a", "c"]
     assert rows[0][1] == pytest.approx(1.0)
@@ -254,7 +254,7 @@ def test_store_upsert_query_delete_dimension(tmp_path):
     # Delete b, change a's text/vector, keep c untouched.
     updated = [_indexed("a", "payment create v2", [0.0, 1.0]), docs[2]]
     store.sync(updated, {"a"}, "fp2", "ollama|model")
-    assert store.count() == 2
+    assert len(store.load("ollama|model").trusted) == 2
     loaded = store.load("ollama|model")
     assert {item.document.id for item in loaded.trusted} == {"a", "c"}
     assert loaded.fingerprint == "fp2"
@@ -284,7 +284,7 @@ def test_store_corruption_quarantine(tmp_path):
     assert list(tmp_path.glob("vec.db.quarantined-*"))
     store.sync([_indexed("a", "payment", [1.0, 0.0])], {"a"},
                "fp", "ollama|model")
-    assert store.count() == 1
+    assert len(store.load("ollama|model").trusted) == 1
     store.close()
 
 
@@ -306,7 +306,8 @@ def test_retrieval_knn_parity_with_in_memory(tmp_path, fake):
                "fp", "ollama|nomic-embed-text")
 
     class KnnIndex:
-        async def query_similar(self, vector, limit):
+        async def query_similar(self, vector, limit,
+                                expected_identity=None):
             rows = store.query(vector, limit)
             by_id = {item.document.id: item for item in indexed}
             return [(by_id[doc_id], sim) for doc_id, sim in rows]

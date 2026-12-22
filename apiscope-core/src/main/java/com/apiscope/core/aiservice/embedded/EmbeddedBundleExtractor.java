@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.time.Duration;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -46,6 +47,17 @@ final class EmbeddedBundleExtractor {
     }
 
     Extracted extract(Path cacheRoot) throws IOException {
+        try {
+            return extract(cacheRoot, Duration.ofMinutes(5));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while extracting the "
+                    + "bundled AI service.", ex);
+        }
+    }
+
+    Extracted extract(Path cacheRoot, Duration lockTimeout)
+            throws IOException, InterruptedException {
         byte[] bundle = source.load();
         validateBundle(bundle);
         String hash = sha256(bundle);
@@ -56,7 +68,8 @@ final class EmbeddedBundleExtractor {
         Path lockFile = cacheRoot.resolve(".extract.lock");
         try (FileChannel channel = FileChannel.open(lockFile,
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock ignored = channel.lock()) {
+             FileLock ignored = FileLocks.acquire(channel, lockTimeout,
+                     "extract the bundled AI service")) {
             if (Files.isRegularFile(target)
                     && sha256(Files.readAllBytes(target)).equals(hash)) {
                 return new Extracted(target, versionDir, hash, true);

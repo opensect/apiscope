@@ -14,6 +14,7 @@ from typing import Optional
 
 from ..errors import ApiError
 from ..llm.runtime_config import RuntimeLlmConfig
+from ..observability import clean_log_value
 from ..providers import registry
 from . import completeness, parser, prompt
 from .endpoint import Endpoint
@@ -36,7 +37,8 @@ class MockDataService:
                 prompt.question(endpoint))
         except Exception as ex:
             log.warning("Mock-data LLM call failed for %s %s: %s",
-                        endpoint.http_method, endpoint.path,
+                        clean_log_value(endpoint.http_method),
+                        clean_log_value(endpoint.path),
                         type(ex).__name__)
             raise ApiError(
                 502,
@@ -48,7 +50,8 @@ class MockDataService:
         parsed = parser.parse(result.text, endpoint)
         if parsed is None or not completeness.is_complete(parsed, endpoint):
             log.warning("Mock-data LLM reply was not usable for %s %s",
-                        endpoint.http_method, endpoint.path)
+                        clean_log_value(endpoint.http_method),
+                        clean_log_value(endpoint.path))
             raise ApiError(
                 502,
                 f"The LLM{self._provider_suffix()} replied, but its "

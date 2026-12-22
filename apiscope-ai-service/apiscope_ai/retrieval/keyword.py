@@ -77,15 +77,25 @@ class KeywordScorer:
 
     def __init__(self) -> None:
         self._snapshot_key: tuple | None = None
+        self._snapshot_version: int | None = None
+        self._snapshot_documents: list[Document] = []
         self._frequencies: list[Counter] = []
         self._doc_lengths: list[float] = []
         self._idf: dict[str, float] = {}
         self._average_length = 0.0
 
     def score(self, query: str,
-              documents: list[Document]) -> list[tuple[Document, float]]:
-        """Positive BM25 scores per document, best first."""
-        self._ensure_index(documents)
+              documents: list[Document],
+              snapshot_version: int | None = None
+              ) -> list[tuple[Document, float]]:
+        """Positive BM25 scores per document, best first.
+
+        ``snapshot_version`` (the index version) lets repeat queries
+        skip even building the snapshot key; without it the key is
+        (id, cached text hash, canonical metadata) per document —
+        metadata changes rebuild, and no corpus text is rehashed.
+        """
+        self._ensure_index(documents, snapshot_version)
         terms = tokenize(query)
         if not terms or not documents:
             return []
@@ -111,9 +121,17 @@ class KeywordScorer:
             score += idf * tf * (_K1 + 1) / denominator
         return score
 
-    def _ensure_index(self, documents: list[Document]) -> None:
-        key = tuple((doc.id, doc.hash) for doc in documents)
+    def _ensure_index(self, documents: list[Document],
+                      snapshot_version: int | None = None) -> None:
+        if snapshot_version is not None \
+                and snapshot_version == self._snapshot_version \
+                and len(documents) == len(self._snapshot_documents):
+            return
+        key = tuple((doc.id, doc.hash, doc.metadata_key())
+                    for doc in documents)
         if key == self._snapshot_key:
+            self._snapshot_version = snapshot_version
+            self._snapshot_documents = list(documents)
             return
         frequencies: list[Counter] = []
         doc_lengths: list[float] = []
@@ -136,3 +154,5 @@ class KeywordScorer:
         self._doc_lengths = doc_lengths
         self._average_length = total_length / count if count else 0.0
         self._snapshot_key = key
+        self._snapshot_version = snapshot_version
+        self._snapshot_documents = list(documents)

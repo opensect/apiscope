@@ -44,16 +44,18 @@ ollama pull nomic-embed-text
 ## Configuration (environment only)
 
 See [`.env.example`](.env.example) for the full list with defaults.
+Numeric values outside their documented range are a startup error
+(plain-English message naming the variable), never silently clamped.
 The important ones:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `APISCOPE_AI_HOST` / `APISCOPE_AI_PORT` | `127.0.0.1` / `8765` | Bind address |
-| `APISCOPE_AI_TOKEN` | unset | Shared secret; when set, `/internal/v1/*` needs header `X-APIScope-AI-Token` |
+| `APISCOPE_AI_TOKEN` | unset | Shared secret; when set, `/internal/v1/*` needs header `X-APIScope-AI-Token`. A non-loopback `APISCOPE_AI_HOST` without a token logs a loud startup warning (the Docker image binds `0.0.0.0` in-container and relies on loopback publishing or a token) |
 | `APISCOPE_LLM_PROVIDER` | unset | `ollama` \| `openai` \| `groq` \| `gemini`; unset = AI not configured |
 | `APISCOPE_LLM_EMBEDDING_PROVIDER` | chat provider (groq → ollama) | Embedding provider |
 | `APISCOPE_LLM_CHAT_MODEL` / `APISCOPE_LLM_EMBEDDING_MODEL` | provider default | Model overrides |
-| `APISCOPE_LLM_API_KEY` / `APISCOPE_LLM_EMBEDDING_API_KEY` | unset | Generic keys for the selected provider |
+| `APISCOPE_LLM_API_KEY` / `APISCOPE_LLM_EMBEDDING_API_KEY` | unset | Generic keys for the selected provider only — never sent to another provider's host (model listing pairs each key with its own provider's base URL) |
 | `APISCOPE_LLM_BASE_URL` / `APISCOPE_LLM_EMBEDDING_BASE_URL` | provider default | Generic base URLs |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama endpoint (no key) |
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — / `https://api.openai.com/v1` | OpenAI |
@@ -65,6 +67,8 @@ The important ones:
 | `APISCOPE_LLM_MAX_CONCURRENCY` / `APISCOPE_LLM_MAX_CONNECTIONS` | `8` / `20` | Provider call semaphore / shared connection pool size |
 | `APISCOPE_LLM_MODELS_CACHE_TTL_SECONDS` | `60` | Model catalogue cache TTL (0 = off; entered keys are never cached) |
 | `APISCOPE_EMBEDDING_CACHE_MAX_ENTRIES` | `256` | Embedding cache size (0 = off) |
+| `APISCOPE_LLM_MAX_RESPONSE_BYTES` / `APISCOPE_LLM_MAX_STREAM_LINE_BYTES` / `APISCOPE_LLM_MAX_STREAM_TOTAL_BYTES` | `8388608` / `1048576` / `16777216` | Provider response caps (POST body / streaming line / whole stream); oversize is rejected, not buffered |
+| `APISCOPE_VECTOR_DB_QUARANTINE_RETENTION` | `5` | Corrupt-DB quarantine sets kept beside the DB file |
 | `APISCOPE_PARENT_PID` / `APISCOPE_PARENT_POLL_SECONDS` | unset / `2` | Embedded mode: exit gracefully if the parent (Java) process dies; unset = external mode |
 | `APISCOPE_TOP_K` | `5` | Endpoints passed to the LLM |
 | `APISCOPE_RETRIEVAL_CANDIDATE_POOL_SIZE` | `20` | Keyword/vector candidate pool |
@@ -123,8 +127,10 @@ Validation: `validation` (400).
   IDs come from Java. Sync reuses vectors for unchanged id+text,
   deletes missing documents, and persists to SQLite (WAL) in one
   transaction: documents + metadata in a table, vectors in a
-  sqlite-vec `vec0` cosine table, embedding identity/dimension +
-  fingerprint in a meta table. `documentCount` counts indexed
+  sqlite-vec `vec0` cosine table, embedding identity (provider+model+base URL)/dimension +
+  fingerprint (IDs + text + metadata, always computed by this
+  service — a caller-supplied fingerprint is never trusted) in a
+  meta table. `documentCount` counts indexed
   (searchable) documents; `retainedDocumentCount` counts the last
   synced set kept for reindex/recovery. If this service restarts
   empty, the Java app's reconciliation re-syncs automatically.
@@ -138,7 +144,8 @@ Validation: `validation` (400).
   dedupe, follow-up query expansion from history. Vector failure
   degrades to keyword-only.
 - **Production**: one shared httpx connection pool with a provider
-  concurrency semaphore; catalogue TTL cache (entered keys never
+  concurrency semaphore and capped response bodies; indexing embeds
+  in bounded parallel and one failed job never kills the worker; catalogue TTL cache (entered keys never
   cached); embedding cache + request coalescing for repeated text
   (force reindex bypasses it); correlation IDs
   (`X-Correlation-ID`/`X-Request-ID` accepted, echoed, in the

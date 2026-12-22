@@ -136,8 +136,26 @@ public class FlowController {
         // W3C trace ID (32 hex) so the live SSE trace and the distributed
         // trace view share one identifier.
         String traceId = com.apiscope.flow.tracing.TraceParent.newTraceId();
-        emitterProvider.register(traceId);
-        executor.executeAsync(traceId, request, targetUri);
+        try {
+            emitterProvider.register(traceId);
+        } catch (IllegalStateException e) {
+            // Registry hard cap: plain-English refusal, no execution.
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(Map.of("error", e.getMessage() != null
+                            ? e.getMessage()
+                            : "Too many flow traces are already running. "
+                                    + "Try again shortly."));
+        }
+        try {
+            executor.executeAsync(traceId, request, targetUri);
+        } catch (Throwable t) {
+            // Never leave an orphan registry entry behind.
+            emitterProvider.remove(traceId);
+            log.warn("Flow execute could not start: {}", t.toString());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("error", "Flow execution could not be "
+                            + "started. Try again shortly."));
+        }
         return ResponseEntity.accepted().body(Map.of("traceId", traceId));
     }
 

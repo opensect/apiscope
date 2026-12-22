@@ -161,7 +161,8 @@ public class AiServiceProxyController {
         if (invalid != null) return invalid;
         if (request.model() != null && request.model().length() > 200) {
             return ResponseEntity.badRequest()
-                    .body(Map.of("error", "model is too long."));
+                    .body(Map.of("error", "model is too long.",
+                            "kind", "validation"));
         }
         return validateApiKey(request.apiKey());
     }
@@ -169,7 +170,8 @@ public class AiServiceProxyController {
     private ResponseEntity<?> validateProvider(String provider) {
         if (provider != null && provider.length() > 50) {
             return ResponseEntity.badRequest()
-                    .body(Map.of("error", "provider is too long."));
+                    .body(Map.of("error", "provider is too long.",
+                            "kind", "validation"));
         }
         return null;
     }
@@ -177,7 +179,8 @@ public class AiServiceProxyController {
     private ResponseEntity<?> validateApiKey(String apiKey) {
         if (apiKey != null && apiKey.length() > 4096) {
             return ResponseEntity.badRequest().body(Map.of("error",
-                    "The API key is too long. Check you pasted only the key."));
+                    "The API key is too long. Check you pasted only the key.",
+                    "kind", "validation"));
         }
         return null;
     }

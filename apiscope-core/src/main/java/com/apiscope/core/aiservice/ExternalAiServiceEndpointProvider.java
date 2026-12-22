@@ -2,6 +2,8 @@ package com.apiscope.core.aiservice;
 
 import com.apiscope.core.config.ApiScopeProperties;
 
+import org.slf4j.LoggerFactory;
+
 import java.net.URI;
 
 /** Static endpoint for external/disabled modes and manual test wiring. */
@@ -21,7 +23,10 @@ final class ExternalAiServiceEndpointProvider
             snapshot = new Snapshot(true, mode, State.UNAVAILABLE, null, null,
                     AiServiceException.UNAVAILABLE_MESSAGE);
         } else {
-            URI uri = parse(settings.baseUrl());
+            URI uri = AiServiceBaseUrl.parse(settings.baseUrl());
+            AiServiceBaseUrl.warnIfCleartextRemote(
+                    LoggerFactory.getLogger(
+                            ExternalAiServiceEndpointProvider.class), uri);
             snapshot = new Snapshot(true, mode,
                     uri == null ? State.UNAVAILABLE : State.EXTERNAL,
                     uri, settings.token(),
@@ -34,15 +39,4 @@ final class ExternalAiServiceEndpointProvider
         return snapshot;
     }
 
-    static URI parse(String baseUrl) {
-        try {
-            URI uri = URI.create(baseUrl);
-            String scheme = uri.getScheme();
-            return uri.getHost() != null
-                    && ("http".equals(scheme) || "https".equals(scheme))
-                    ? uri : null;
-        } catch (RuntimeException ex) {
-            return null;
-        }
-    }
 }

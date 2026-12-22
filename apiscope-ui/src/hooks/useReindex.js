@@ -37,16 +37,17 @@ export function useReindex() {
           case 'done':
             setPhase('done')
             setMessage(
-              'Reindex started in the AI service. Watch the Knowledge index ' +
-                'status above — AI Chat answers from the refreshed index ' +
-                'once it is ready.',
+              'Reindex started in the AI service. The banner at the top ' +
+                'of AI Chat shows the indexing state — answers come from ' +
+                'the refreshed index once it is ready.',
             )
             break
           case 'already-running':
             setPhase('already-running')
             setMessage(
-              'A reindex is already running on the server. Wait for it to finish, ' +
-                'then check the Knowledge index status above.',
+              'A reindex is already running on the server. Wait for it to ' +
+                'finish — the banner at the top of AI Chat shows the ' +
+                'indexing state.',
             )
             break
           case 'forbidden':
@@ -68,8 +69,8 @@ export function useReindex() {
             setPhase('unreachable')
             setMessage(
               'The reindex did not answer in time, so this page gave up ' +
-                'waiting — it may still be running on the server. Watch ' +
-                'the Knowledge index status above before trying again.',
+                'waiting — it may still be running on the server. Check ' +
+                'the banner at the top of AI Chat before trying again.',
             )
             break
           case 'unreachable':

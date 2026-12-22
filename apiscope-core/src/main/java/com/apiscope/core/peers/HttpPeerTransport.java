@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -28,7 +29,10 @@ public final class HttpPeerTransport implements PeerHttpTransport {
         int timeoutMs = (int) Math.max(100, timeout.toMillis());
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) uri.toURL().openConnection();
+            // Never through a JVM-wide proxy: the peer token must
+            // not transit a proxy configured for other traffic.
+            connection = (HttpURLConnection) uri.toURL()
+                    .openConnection(Proxy.NO_PROXY);
             connection.setRequestMethod("GET");
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(timeoutMs);

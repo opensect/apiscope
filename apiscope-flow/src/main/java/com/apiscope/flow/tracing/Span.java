@@ -25,7 +25,17 @@ public record Span(String traceId,
                    Map<String, Object> attributes) {
 
     public Span {
-        attributes = attributes == null ? Map.of() : Map.copyOf(attributes);
+        // Null keys/values are dropped (Map.copyOf would throw, and a
+        // peer sending {"x":null} must not break span handling).
+        if (attributes == null || attributes.isEmpty()) {
+            attributes = Map.of();
+        } else {
+            java.util.Map<String, Object> cleaned = new java.util.LinkedHashMap<>();
+            attributes.forEach((key, value) -> {
+                if (key != null && value != null) cleaned.put(key, value);
+            });
+            attributes = Map.copyOf(cleaned);
+        }
         durationMs = Math.max(0, endEpochMs - startEpochMs);
     }
 }

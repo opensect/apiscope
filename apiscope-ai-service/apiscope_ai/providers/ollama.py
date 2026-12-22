@@ -15,9 +15,9 @@ from typing import AsyncIterator, Optional
 
 from ..transport import TransportError, as_http_client
 from .base import (ChatResult, EmbedResult, ProviderDefinition,
-                   ProviderError, Side, Tokens, as_int,
-                   render_system_prompt)
-from .openai_compatible import _vector
+                   ProviderError, Side, StreamChunk, Tokens, as_int,
+                   render_system_prompt, validate_vector)
+from .openai_compatible import join_url
 
 DEFINITION = ProviderDefinition(
     provider="ollama",
@@ -26,7 +26,6 @@ DEFINITION = ProviderDefinition(
     default_base_url="http://localhost:11434",
     api_key_env_var=None,
     base_url_env_var="OLLAMA_BASE_URL",
-    label="Ollama",
 )
 
 
@@ -42,14 +41,9 @@ class OllamaClient:
         self.model = side.model
         self._timeout = timeout_seconds
         self._http = as_http_client(transport)
-        self._last_stream_tokens: Optional[Tokens] = None
-
-    @property
-    def last_stream_tokens(self) -> Optional[Tokens]:
-        return self._last_stream_tokens
 
     def _url(self, path: str) -> str:
-        return f"{(self._side.base_url or '').rstrip('/')}{path}"
+        return join_url(self._side.base_url or "", path)
 
     def _messages(self, system_template: str, context: str,
                   question: str) -> list[dict[str, str]]:
@@ -71,8 +65,7 @@ class OllamaClient:
                           tokens=_ollama_tokens(data))
 
     async def stream(self, system_template: str, context: str,
-                     question: str) -> AsyncIterator[str]:
-        self._last_stream_tokens = None
+                     question: str) -> AsyncIterator[StreamChunk]:
         payload = {
             "model": self.model,
             "messages": self._messages(system_template, context, question),
@@ -89,19 +82,19 @@ class OllamaClient:
                     await resp.aread()
                     raise ProviderError(self.provider, resp.status_code)
                 async for line in resp.aiter_lines():
-                    token = self._stream_line(line)
-                    if token:
-                        yield token
+                    chunk = self._stream_line(line)
+                    if chunk is not None:
+                        yield chunk
         except TransportError:
             raise ProviderError(self.provider) from None
 
-    def _stream_line(self, line: str) -> Optional[str]:
+    def _stream_line(self, line: str) -> Optional[StreamChunk]:
         line = line.strip()
         if not line:
             return None
         try:
             chunk = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise ProviderError(self.provider,
                                 detail="unreadable stream chunk") from None
         if not isinstance(chunk, dict):
@@ -110,10 +103,10 @@ class OllamaClient:
             raise ProviderError(self.provider,
                                 detail="provider returned an error object")
         tokens = _ollama_tokens(chunk)
-        if tokens is not None:
-            self._last_stream_tokens = tokens
         text = _message_text(chunk)
-        return text or None
+        if text or tokens is not None:
+            return StreamChunk(text=text, tokens=tokens)
+        return None
 
     async def embed(self, text: str,
                     record_tokens: bool = True) -> EmbedResult:
@@ -124,7 +117,8 @@ class OllamaClient:
             raise ProviderError(self.provider,
                                 detail="embedding response had no data")
         # Ollama reports no token usage for embeddings.
-        return EmbedResult(vector=_vector(embeddings[0], self.provider),
+        return EmbedResult(
+            vector=validate_vector(embeddings[0], self.provider),
                            tokens=None)
 
     async def _post_json(self, path: str, payload: dict) -> dict:
@@ -140,7 +134,7 @@ class OllamaClient:
             raise ProviderError(self.provider, response.status_code)
         try:
             data = response.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             raise ProviderError(self.provider,
                                 detail="unreadable response") from None
         if not isinstance(data, dict) or data.get("error"):

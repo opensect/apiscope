@@ -88,4 +88,39 @@ class ApiScopeMvcConfigurerTest {
                 .containsEntry("/apiscope", "redirect:/apiscope/")
                 .containsEntry("/apiscope/", "forward:/apiscope/index.html");
     }
+
+    @Test
+    void rootRedirectCanBeDisabled() throws Exception {
+        ApiScopeProperties properties = new ApiScopeProperties(
+                true,
+                new ApiScopeProperties.RateLimit(true, 20, List.of()),
+                new ApiScopeProperties.Cors(List.of()), null,
+                ApiScopeProperties.AiService.defaults(),
+                ApiScopeProperties.Tracing.defaults(), List.of(), null,
+                ApiScopeProperties.Index.defaults(),
+                ApiScopeProperties.Security.defaults(),
+                ApiScopeProperties.Graph.defaults(),
+                new ApiScopeProperties.Ui(false));
+        ApiScopeMvcConfigurer configurer =
+                new ApiScopeMvcConfigurer(properties,
+                        mock(RateLimiterService.class));
+        ViewControllerRegistry registry = new ViewControllerRegistry(
+                new org.springframework.context.support
+                        .GenericApplicationContext());
+        configurer.addViewControllers(registry);
+
+        var field = ViewControllerRegistry.class
+                .getDeclaredField("registrations");
+        field.setAccessible(true);
+        java.util.Set<String> paths = new java.util.HashSet<>();
+        for (Object registration : (List<?>) field.get(registry)) {
+            var urlPath = registration.getClass()
+                    .getDeclaredMethod("getUrlPath");
+            urlPath.setAccessible(true);
+            paths.add((String) urlPath.invoke(registration));
+        }
+        // Host app owns /; the UI alias still works.
+        assertThat(paths).doesNotContain("/")
+                .contains("/apiscope", "/apiscope/");
+    }
 }

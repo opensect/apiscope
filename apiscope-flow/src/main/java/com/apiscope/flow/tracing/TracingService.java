@@ -18,11 +18,12 @@ import java.util.Optional;
  *
  * <p>Sampling is deterministic per trace ID (same trace, same decision in
  * every service that shares the ratio). An inbound sampled flag is
- * respected only when this service samples at all: with
- * {@code sampling-ratio=0} a remote caller cannot force span recording
- * by sending {@code traceparent} flags {@code 01}. Unsampled traces
- * still propagate {@code traceparent} with flags {@code 00} but record
- * no spans.</p>
+ * honoured only when the local sampling decision for that trace id
+ * also samples (H3): a remote caller sending {@code traceparent} flags
+ * {@code 01} on every request cannot force 100% recording when the
+ * local ratio is lower. Unsampled traces still propagate
+ * {@code traceparent} with flags {@code 00} but record no spans, and
+ * aspect/SQL capture is skipped for them.</p>
  *
  * <p>Continuation guard: an inbound {@code traceparent} joins an
  * existing local trace only when its parent span is known locally or
@@ -45,6 +46,18 @@ public class TracingService {
     private final String dbSystem;
     /** host:port authority -> configured peer label, for client spans. */
     private final Map<String, String> peerLabelsByAuthority;
+
+    /**
+     * Trace ids with a server span currently in flight (M10), mapped to
+     * an expiry epoch-ms backstop. Registered at request start so two
+     * concurrent inbound calls claiming the same unknown-parent trace
+     * cannot both pass the continuation guard before either records a
+     * span. Bounded; released when the server span is recorded.
+     */
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> inFlightTraces =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int MAX_IN_FLIGHT_TRACES = 10_000;
+    private static final long IN_FLIGHT_TTL_MS = 300_000L;
 
     public TracingService(TracingProperties properties, SpanStore spanStore,
                           Environment environment) {
@@ -89,21 +102,54 @@ public class TracingService {
             TraceParent.Parsed parent = parsed.get();
             boolean knownParent = spanStore.hasSpan(
                     parent.traceId(), parent.parentSpanId());
-            if (knownParent || !spanStore.hasTrace(parent.traceId())) {
-                boolean sampled = properties.samplingRatio() > 0.0
-                        && parent.sampled();
+            if (knownParent) {
+                claimInFlight(parent.traceId());
+                // H3: local sampling decision applies on top of the
+                // inbound flag; remote callers cannot force recording.
+                boolean sampled = parent.sampled() && isSampled(parent.traceId());
                 return new TraceContext(parent.traceId(), TraceParent.newSpanId(),
                         parent.parentSpanId(), sampled, tracestate);
             }
-            // Unknown parent into an existing local trace: do not join it.
+            if (!spanStore.hasTrace(parent.traceId())
+                    && claimInFlight(parent.traceId())) {
+                boolean sampled = parent.sampled() && isSampled(parent.traceId());
+                return new TraceContext(parent.traceId(), TraceParent.newSpanId(),
+                        parent.parentSpanId(), sampled, tracestate);
+            }
+            // Unknown parent into an existing/in-flight local trace:
+            // do not join it (continuation guard, M10 race included).
             String fresh = TraceParent.newTraceId();
+            claimInFlight(fresh);
             return new TraceContext(fresh, TraceParent.newSpanId(), null,
                     isSampled(fresh), tracestate);
         }
         String traceId = flowTraceActive && TraceParent.isValidTraceId(flowTraceId)
                 ? flowTraceId : TraceParent.newTraceId();
+        claimInFlight(traceId);
         return new TraceContext(traceId, TraceParent.newSpanId(), null,
                 isSampled(traceId), tracestate);
+    }
+
+    /**
+     * Atomically register a trace id as in flight. Returns false when
+     * the trace is already in flight (or the registry is full), which
+     * the continuation guard treats as "do not join".
+     */
+    private boolean claimInFlight(String traceId) {
+        if (traceId == null) return false;
+        long now = System.currentTimeMillis();
+        Long existing = inFlightTraces.get(traceId);
+        if (existing != null && existing > now) return false;
+        if (existing != null) inFlightTraces.remove(traceId, existing);
+        if (inFlightTraces.size() >= MAX_IN_FLIGHT_TRACES) {
+            inFlightTraces.entrySet().removeIf(e -> e.getValue() <= now);
+            if (inFlightTraces.size() >= MAX_IN_FLIGHT_TRACES) return false;
+        }
+        return inFlightTraces.putIfAbsent(traceId, now + IN_FLIGHT_TTL_MS) == null;
+    }
+
+    private void releaseInFlight(String traceId) {
+        if (traceId != null) inFlightTraces.remove(traceId);
     }
 
     /** Deterministic sampling decision for a locally started trace. */
@@ -120,6 +166,9 @@ public class TracingService {
     public void recordServerSpan(TraceContext context, String method, String route,
                                  int statusCode, String errorType,
                                  long startMs, long endMs) {
+        // Server span ends the in-flight registration either way.
+        if (context != null) releaseInFlight(context.traceId());
+        if (context == null || !context.sampled()) return;
         Map<String, Object> attributes = new LinkedHashMap<>();
         if (method != null) attributes.put("http.request.method", method);
         if (route != null) attributes.put("http.route", route);
@@ -145,6 +194,7 @@ public class TracingService {
     public void recordClientSpan(TraceContext context, String method, String target,
                                  int statusCode, String errorType,
                                  long startMs, long endMs) {
+        if (context == null || !context.sampled()) return;
         Map<String, Object> attributes = new LinkedHashMap<>();
         if (method != null) attributes.put("http.request.method", method);
         String peerLabel = null;
@@ -176,6 +226,7 @@ public class TracingService {
 
     public void recordInternalSpan(TraceContext context, String operationName,
                                    String errorType, long startMs, long endMs) {
+        if (context == null || !context.sampled()) return;
         Map<String, Object> attributes = new LinkedHashMap<>();
         if (errorType != null) attributes.put("error.type", errorType);
         record(context, operationName, "internal",
@@ -185,8 +236,13 @@ public class TracingService {
     /** One db span per captured SQL statement, literals sanitized away. */
     public void recordDbSpans(TraceContext context, List<String> sqlStatements,
                               long startMs, long endMs) {
-        if (sqlStatements == null) return;
+        // M1: unsampled traces pay no sanitize/record cost at all.
+        if (context == null || !context.sampled() || sqlStatements == null) {
+            return;
+        }
+        int recorded = 0;
         for (String sql : sqlStatements) {
+            if (++recorded > 100) break;
             if (sql == null || sql.startsWith("[further SQL")) continue;
             Map<String, Object> attributes = new LinkedHashMap<>();
             attributes.put("db.system", dbSystem);

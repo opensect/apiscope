@@ -349,7 +349,9 @@ export default function ApiExplorer({ active = true, onAskAI, focusEndpoint, onF
           >
             <p>{loadError.message}</p>
             <p className="mt-2">
-              The status strip at the top shows whether the backend is reachable at all.
+              Check that your Spring Boot app is running, then retry. The
+              AI Chat view shows a banner with the backend/index/provider
+              state if the problem continues.
             </p>
           </StatePanel>
         ) : endpoints.length === 0 ? (

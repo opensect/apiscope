@@ -6,7 +6,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Bounded in-memory endpoint traffic recorder: per method + path
@@ -14,32 +16,67 @@ import java.util.concurrent.ThreadLocalRandom;
  * duration, and a capped duration sample for p95).
  *
  * <p>Bounds come from {@code apiscope.graph.*}: bucket size, buckets
- * retained per endpoint and the maximum number of endpoints tracked.
- * New endpoints beyond the cap are ignored and set the
- * {@code truncated} flag instead of growing memory. Recording is
- * synchronized and cheap, and {@link #record} never throws — traffic
- * recording must never break a host request.</p>
+ * retained per endpoint, endpoints tracked, samples per bucket and
+ * total bucket/sample budgets across all endpoints — the per-endpoint
+ * caps alone would multiply out to tens of millions of samples. New
+ * data beyond a cap is ignored and sets the {@code truncated} flag
+ * instead of growing memory. Only standard HTTP methods are recorded
+ * (an arbitrary method string must not mint series). Recording locks
+ * only the one series it touches; a snapshot copies series one at a
+ * time, so it never blocks recording of other endpoints.
+ * {@link #record} never throws — traffic recording must never break
+ * a host request.</p>
  */
 public class TrafficRecorder {
 
-    /** Duration samples kept per bucket for the p95 estimate. */
-    static final int MAX_SAMPLES_PER_BUCKET = 256;
+    /** Default duration samples kept per bucket for the p95 estimate. */
+    static final int MAX_SAMPLES_PER_BUCKET = 128;
+    static final int MAX_TOTAL_BUCKETS = 25_000;
+    static final int MAX_TOTAL_SAMPLES = 250_000;
+    static final int MAX_PATH_LENGTH = 512;
+    private static final Set<String> METHODS = Set.of(
+            "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+            "TRACE");
 
     private final int bucketSeconds;
     private final int retentionBuckets;
     private final int maxEndpoints;
+    private final int maxSamplesPerBucket;
+    private final int maxTotalBuckets;
+    private final int maxTotalSamples;
     private final long bucketMs;
 
+    /** Guards only the series map; series data has its own lock. */
     private final Object lock = new Object();
     private final Map<String, Series> seriesByKey = new LinkedHashMap<>();
-    private boolean truncated;
+    private final AtomicInteger totalBuckets = new AtomicInteger();
+    private final AtomicInteger totalSamples = new AtomicInteger();
+    private volatile boolean truncated;
 
-    public TrafficRecorder(int bucketSeconds, int retentionBuckets, int maxEndpoints) {
+    public TrafficRecorder(int bucketSeconds, int retentionBuckets,
+                           int maxEndpoints) {
+        this(bucketSeconds, retentionBuckets, maxEndpoints,
+                MAX_SAMPLES_PER_BUCKET, MAX_TOTAL_BUCKETS,
+                MAX_TOTAL_SAMPLES);
+    }
+
+    public TrafficRecorder(int bucketSeconds, int retentionBuckets,
+                           int maxEndpoints, int maxSamplesPerBucket,
+                           int maxTotalBuckets, int maxTotalSamples) {
         this.bucketSeconds = bucketSeconds > 0 ? bucketSeconds : 10;
         this.retentionBuckets = retentionBuckets > 0 ? retentionBuckets : 180;
         this.maxEndpoints = maxEndpoints > 0 ? maxEndpoints : 500;
+        this.maxSamplesPerBucket = maxSamplesPerBucket > 0
+                ? maxSamplesPerBucket : MAX_SAMPLES_PER_BUCKET;
+        this.maxTotalBuckets = maxTotalBuckets > 0
+                ? maxTotalBuckets : MAX_TOTAL_BUCKETS;
+        this.maxTotalSamples = maxTotalSamples > 0
+                ? maxTotalSamples : MAX_TOTAL_SAMPLES;
         this.bucketMs = this.bucketSeconds * 1000L;
     }
+
+    int totalBuckets() { return totalBuckets.get(); }
+    int totalSamples() { return totalSamples.get(); }
 
     public int bucketSeconds() { return bucketSeconds; }
     public int retentionBuckets() { return retentionBuckets; }
@@ -64,6 +101,8 @@ public class TrafficRecorder {
         final String method;
         final String path;
         final LinkedList<Bucket> buckets = new LinkedList<>();
+        /** Newest bucket start; read lock-free by idle expiry. */
+        volatile long lastBucketStart = Long.MIN_VALUE;
 
         Series(String method, String path) {
             this.method = method;
@@ -79,15 +118,20 @@ public class TrafficRecorder {
     public void record(String method, String pathPattern, int status,
                        long durationMs, long nowMs) {
         try {
-            if (method == null || pathPattern == null || pathPattern.isBlank()) return;
+            if (method == null || pathPattern == null
+                    || pathPattern.isBlank()
+                    || pathPattern.length() > MAX_PATH_LENGTH) return;
             String normalisedMethod = method.toUpperCase(Locale.ROOT);
+            if (!METHODS.contains(normalisedMethod)) return;
             String key = normalisedMethod + " " + pathPattern;
             long bucketStart = Math.floorDiv(nowMs, bucketMs) * bucketMs;
+            Series series;
             synchronized (lock) {
-                Series series = seriesByKey.get(key);
+                series = seriesByKey.get(key);
                 if (series == null) {
-                    // Idle series expire after the retention window, so the
-                    // cap is not held forever by the first endpoints seen.
+                    // Idle series expire after the retention window, so
+                    // the cap is not held forever by the first
+                    // endpoints seen.
                     expireIdleSeries(bucketStart);
                     if (seriesByKey.size() >= maxEndpoints) {
                         truncated = true;
@@ -96,8 +140,10 @@ public class TrafficRecorder {
                     series = new Series(normalisedMethod, pathPattern);
                     seriesByKey.put(key, series);
                 }
+            }
+            synchronized (series) {
                 Bucket bucket = bucketFor(series, bucketStart);
-                if (bucket == null) return; // too old / clock skew beyond retention
+                if (bucket == null) return; // too old / over budget
                 bucket.requests++;
                 if (status >= 500) bucket.errors++;
                 long duration = Math.max(0, durationMs);
@@ -109,25 +155,37 @@ public class TrafficRecorder {
         }
     }
 
-    /** Finds or appends the bucket for a start time, applying retention. */
+    /**
+     * Finds or appends the bucket for a start time, applying
+     * retention and the total-bucket budget. Caller holds the series
+     * lock. Returns null when the sample is too old or over budget.
+     */
     private Bucket bucketFor(Series series, long bucketStart) {
         Bucket last = series.buckets.peekLast();
         if (last == null || bucketStart > last.startEpochMs) {
+            if (!claimBucket()) {
+                truncated = true;
+                return null;
+            }
             Bucket bucket = new Bucket(bucketStart);
             series.buckets.addLast(bucket);
+            series.lastBucketStart = bucketStart;
             // Drop buckets older than the retention window, and cap count.
-            long oldestKept = bucketStart - (long) (retentionBuckets - 1) * bucketMs;
+            long oldestKept = bucketStart
+                    - (long) (retentionBuckets - 1) * bucketMs;
             while (!series.buckets.isEmpty()
+                    && series.buckets.peekFirst() != bucket
                     && (series.buckets.peekFirst().startEpochMs < oldestKept
                             || series.buckets.size() > retentionBuckets)) {
-                series.buckets.pollFirst();
+                dropBucket(series.buckets.pollFirst());
             }
             return bucket;
         }
-        // Same bucket, or an out-of-order/clock-skewed timestamp: find the
-        // existing bucket, insert a missing one in time order when it is
-        // still inside the retention window, else ignore the sample.
-        long oldestKept = last.startEpochMs - (long) (retentionBuckets - 1) * bucketMs;
+        // Same bucket, or an out-of-order/clock-skewed timestamp: find
+        // the existing bucket, insert a missing one in time order when
+        // it is still inside the retention window, else ignore.
+        long oldestKept = last.startEpochMs
+                - (long) (retentionBuckets - 1) * bucketMs;
         if (bucketStart < oldestKept) return null;
         int index = series.buckets.size();
         while (index > 0) {
@@ -136,37 +194,92 @@ public class TrafficRecorder {
             if (bucket.startEpochMs < bucketStart) break;
             index--;
         }
+        if (!claimBucket()) {
+            truncated = true;
+            return null;
+        }
         Bucket inserted = new Bucket(bucketStart);
         series.buckets.add(index, inserted);
         while (series.buckets.size() > retentionBuckets) {
-            series.buckets.pollFirst();
+            Bucket dropped = series.buckets.pollFirst();
+            dropBucket(dropped);
+            if (dropped == inserted) return null;
         }
-        return series.buckets.contains(inserted) ? inserted : null;
+        return inserted;
+    }
+
+    /** Reserves one bucket from the total budget. */
+    private boolean claimBucket() {
+        while (true) {
+            int current = totalBuckets.get();
+            if (current >= maxTotalBuckets) return false;
+            if (totalBuckets.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    /** Releases a dropped bucket and its samples from the budgets. */
+    private void dropBucket(Bucket bucket) {
+        if (bucket == null) return;
+        totalBuckets.decrementAndGet();
+        totalSamples.addAndGet(-bucket.samples.size());
     }
 
     /**
      * Drops series whose newest bucket is older than the retention
-     * window relative to {@code referenceBucketStart}. Caller holds lock.
+     * window relative to {@code referenceBucketStart}. Caller holds
+     * the map lock; series locks are taken one at a time to release
+     * budget accounting.
      */
     private void expireIdleSeries(long referenceBucketStart) {
         long oldestKept = referenceBucketStart
                 - (long) (retentionBuckets - 1) * bucketMs;
-        seriesByKey.values().removeIf(series -> {
-            Bucket last = series.buckets.peekLast();
-            return last == null || last.startEpochMs < oldestKept;
-        });
-        if (seriesByKey.size() < maxEndpoints) truncated = false;
+        var iterator = seriesByKey.values().iterator();
+        while (iterator.hasNext()) {
+            Series series = iterator.next();
+            if (series.lastBucketStart < oldestKept) {
+                synchronized (series) {
+                    // Re-check under the series lock: a record may
+                    // have landed since the volatile read.
+                    if (series.lastBucketStart < oldestKept) {
+                        series.buckets.forEach(this::dropBucket);
+                        series.buckets.clear();
+                        iterator.remove();
+                    }
+                }
+            }
+        }
+        if (seriesByKey.size() < maxEndpoints
+                && totalBuckets.get() < maxTotalBuckets) {
+            truncated = false;
+        }
     }
 
-    /** Reservoir sampling so p95 stays representative past the cap. */
-    private static void addSample(Bucket bucket, long durationMs) {
-        if (bucket.samples.size() < MAX_SAMPLES_PER_BUCKET) {
-            bucket.samples.add(durationMs);
-            return;
+    /**
+     * Reservoir sampling so p95 stays representative past the
+     * per-bucket cap; the total-sample budget caps growth across all
+     * buckets (past it, samples only replace existing ones).
+     * Caller holds the series lock.
+     */
+    private void addSample(Bucket bucket, long durationMs) {
+        if (bucket.samples.size() < maxSamplesPerBucket) {
+            while (true) {
+                int current = totalSamples.get();
+                if (current >= maxTotalSamples) break;
+                if (totalSamples.compareAndSet(current, current + 1)) {
+                    bucket.samples.add(durationMs);
+                    return;
+                }
+            }
+            if (bucket.samples.isEmpty()) {
+                truncated = true;
+                return;
+            }
         }
-        long seen = bucket.requests; // already incremented for this request
+        long seen = bucket.requests; // already incremented
         long slot = ThreadLocalRandom.current().nextLong(seen);
-        if (slot < MAX_SAMPLES_PER_BUCKET) {
+        if (slot < bucket.samples.size()) {
             bucket.samples.set((int) slot, durationMs);
         }
     }
@@ -183,19 +296,26 @@ public class TrafficRecorder {
         List<TrafficResponse.Endpoint> endpoints = new ArrayList<>();
         boolean wasTruncated;
         List<SeriesCopy> copies = new ArrayList<>();
+        List<Series> allSeries;
         synchronized (lock) {
             expireIdleSeries(Math.floorDiv(nowMs, bucketMs) * bucketMs);
             wasTruncated = truncated;
-            // Copy under the lock; summarise (including the p95 sort)
-            // outside it so recording is never blocked by a snapshot.
-            for (Series series : seriesByKey.values()) {
-                List<BucketCopy> buckets = new ArrayList<>(series.buckets.size());
+            allSeries = new ArrayList<>(seriesByKey.values());
+        }
+        // Copy one series at a time under only that series' lock;
+        // summarise (including the p95 sort) outside any lock, so a
+        // snapshot never blocks recording of other endpoints.
+        for (Series series : allSeries) {
+            synchronized (series) {
+                List<BucketCopy> buckets =
+                        new ArrayList<>(series.buckets.size());
                 for (Bucket bucket : series.buckets) {
                     buckets.add(new BucketCopy(bucket.startEpochMs,
                             bucket.requests, bucket.errors, bucket.sumMs,
                             List.copyOf(bucket.samples)));
                 }
-                copies.add(new SeriesCopy(series.method, series.path, buckets));
+                copies.add(new SeriesCopy(series.method, series.path,
+                        buckets));
             }
         }
         for (SeriesCopy series : copies) {

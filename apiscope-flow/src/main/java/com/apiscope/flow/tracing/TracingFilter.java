@@ -100,8 +100,13 @@ public class TracingFilter extends OncePerRequestFilter {
                     trimmedFlowId, flowActive);
             TraceContextHolder.push(context);
             pushed = true;
-            SqlCapture.begin();
-            captureStarted = true;
+            // H3/M1: unsampled traces skip SQL capture entirely (the
+            // flow aspect starts its own session when an SSE trace is
+            // live, so UI steps still see their SQL).
+            if (context.sampled()) {
+                SqlCapture.begin();
+                captureStarted = true;
+            }
         } catch (Throwable t) {
             log.debug("Tracing filter setup failed: {}", t.toString());
         }
@@ -172,6 +177,10 @@ public class TracingFilter extends OncePerRequestFilter {
                                         long startMs) {
         try {
             AsyncContext async = request.getAsyncContext();
+            // H4: onTimeout/onError are typically followed by
+            // onComplete; the server span must be recorded exactly once.
+            java.util.concurrent.atomic.AtomicBoolean recorded =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
             async.addListener(new AsyncListener() {
                 @Override
                 public void onComplete(AsyncEvent event) {
@@ -200,6 +209,7 @@ public class TracingFilter extends OncePerRequestFilter {
                 }
 
                 private void recordQuietly(AsyncEvent event, Throwable failure) {
+                    if (!recorded.compareAndSet(false, true)) return;
                     try {
                         HttpServletRequest req = (HttpServletRequest) event
                                 .getSuppliedRequest();
@@ -262,14 +272,17 @@ public class TracingFilter extends OncePerRequestFilter {
                 // Keep the raw path; exclusion checks still apply to it.
             }
         }
-        StringBuilder out = new StringBuilder(path.length());
+        java.util.Deque<String> segments = new java.util.ArrayDeque<>();
         for (String segment : path.split("/", -1)) {
             int semicolon = segment.indexOf(';');
             String clean = semicolon >= 0 ? segment.substring(0, semicolon) : segment;
-            if (!clean.isEmpty()) {
-                out.append('/').append(clean);
+            if (clean.isEmpty() || clean.equals(".")) continue;
+            if (clean.equals("..")) {
+                segments.pollLast();
+                continue;
             }
+            segments.addLast(clean);
         }
-        return out.isEmpty() ? "/" : out.toString();
+        return segments.isEmpty() ? "/" : "/" + String.join("/", segments);
     }
 }

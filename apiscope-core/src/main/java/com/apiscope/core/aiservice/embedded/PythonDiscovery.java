@@ -1,7 +1,6 @@
 package com.apiscope.core.aiservice.embedded;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -102,19 +101,32 @@ final class PythonDiscovery {
         return major > 3 || (major == 3 && minor >= 11);
     }
 
-    private static Result runProcess(List<String> command, Duration timeout)
+    static Result runProcess(List<String> command, Duration timeout)
             throws IOException, InterruptedException {
-        Process process = new ProcessBuilder(command)
-                .redirectErrorStream(true)
-                .start();
-        boolean finished = process.waitFor(timeout.toMillis(),
-                TimeUnit.MILLISECONDS);
+        ProcessBuilder builder = new ProcessBuilder(command)
+                .redirectErrorStream(true);
+        // Minimal environment: discovery needs PATH/OS basics only.
+        builder.environment().clear();
+        builder.environment().putAll(
+                ChildEnvironment.forPip(System.getenv()));
+        Process process = builder.start();
+        // Drain concurrently with a cap: reading only after waitFor
+        // deadlocks when the child fills the pipe buffer.
+        var output = EmbeddedVenvPreparer.captureCapped(
+                process.getInputStream(), 8192);
+        boolean finished;
+        try {
+            finished = process.waitFor(timeout.toMillis(),
+                    TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            ProcessTrees.destroyTreeForcibly(process);
+            throw ex;
+        }
         if (!finished) {
-            process.destroyForcibly();
+            ProcessTrees.destroyTreeForcibly(process);
             return new Result(-1, "");
         }
-        String output = new String(process.getInputStream().readAllBytes(),
-                StandardCharsets.UTF_8);
-        return new Result(process.exitValue(), output);
+        return new Result(process.exitValue(), output.join());
     }
 }
+

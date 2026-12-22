@@ -24,7 +24,8 @@ from typing import AsyncIterator, Awaitable, Callable, Optional
 from urllib.parse import parse_qs
 
 from ..errors import ApiError, unauthorized_error
-from ..observability import (Metrics, new_correlation_id,
+from ..observability import (Metrics, clean_log_value,
+                             new_correlation_id,
                              reset_correlation_id,
                              sanitise_correlation_id,
                              set_correlation_id)
@@ -163,7 +164,8 @@ class AsgiApp:
         except Exception:
             log.exception("Unexpected error handling request "
                           "method=%s path=%s correlation_id=%s",
-                          method, path, correlation_id)
+                          clean_log_value(method),
+                          clean_log_value(path), correlation_id)
             status = 500
             try:
                 await self._send(send, Response.json(
@@ -180,7 +182,8 @@ class AsgiApp:
             # keys in bodies/headers can never reach the log.
             log.info("request method=%s path=%s status=%d "
                      "duration_ms=%.1f correlation_id=%s",
-                     method, path, status, duration_ms, correlation_id)
+                     clean_log_value(method), clean_log_value(path),
+                     status, duration_ms, correlation_id)
             reset_correlation_id(token)
 
     async def _dispatch(self, scope, receive, method: str, path: str,
@@ -276,9 +279,16 @@ class AsgiApp:
         await send({"type": "http.response.start",
                     "status": response.status, "headers": headers})
         if response.stream is not None:
-            async for chunk in response.stream:
-                await send({"type": "http.response.body",
-                            "body": chunk, "more_body": True})
+            try:
+                async for chunk in response.stream:
+                    await send({"type": "http.response.body",
+                                "body": chunk, "more_body": True})
+            finally:
+                # SSE teardown: always close the event generator so
+                # the provider stream is released on disconnect.
+                aclose = getattr(response.stream, "aclose", None)
+                if aclose is not None:
+                    await aclose()
             await send({"type": "http.response.body", "body": b""})
         else:
             await send({"type": "http.response.body",

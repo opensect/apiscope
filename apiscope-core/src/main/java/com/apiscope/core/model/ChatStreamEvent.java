@@ -8,17 +8,4 @@ package com.apiscope.core.model;
  * JSON {@code {error, kind}}).
  */
 public record ChatStreamEvent(String type, String data) {
-
-    public static ChatStreamEvent sources(String jsonArray) {
-        return new ChatStreamEvent("sources", jsonArray);
-    }
-
-    public static ChatStreamEvent token(String text) {
-        return new ChatStreamEvent("token", text);
-    }
-
-    /** Error event; data is JSON {@code {"error": "...", "kind": "..."}}. */
-    public static ChatStreamEvent error(String json) {
-        return new ChatStreamEvent("error", json);
-    }
 }

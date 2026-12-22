@@ -35,6 +35,76 @@ jobs:
             exit 1
           fi
 
+      # Same stale-bundle and version checks as CI, before anything is
+      # signed or uploaded: a release must never ship a stale UI bundle,
+      # a stale embedded AI zipapp, or mismatched version strings just
+      # because the tag was cut from a tree CI had not checked.
+      - name: Set up Node.js 24 (stale UI check)
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: apiscope-ui/package-lock.json
+
+      - name: Build UI and fail if bundled UI is stale
+        run: |
+          npm ci --prefix apiscope-ui
+          npm run build --prefix apiscope-ui
+          BUNDLED=apiscope-spring-boot-starter/src/main/resources/static/apiscope
+          if [ -n "$(git status --porcelain -- "$BUNDLED")" ]; then
+            echo "::error::Bundled UI in $BUNDLED is stale. Run 'npm run build' in apiscope-ui, commit the rebuilt bundle, and re-tag."
+            git status --porcelain -- "$BUNDLED"
+            exit 1
+          fi
+
+      - name: Set up Python 3.12 (stale zipapp + version checks)
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Fail if embedded AI bundle is stale
+        run: python apiscope-ai-service/tools/build_embedded_zipapp.py --check
+
+      - name: Check version consistency
+        run: |
+          python - <<'PYEOF'
+          import json, re, tomllib
+          from pathlib import Path
+          pom = Path("pom.xml").read_text()
+          java_version = re.search(
+              r"<artifactId>apiscope-parent</artifactId>\s*<version>([^<]+)</version>",
+              pom).group(1)
+          found = {
+              "pom.xml (parent)": java_version,
+              "apiscope-ai-service/pyproject.toml": tomllib.loads(
+                  Path("apiscope-ai-service/pyproject.toml").read_text()
+              )["project"]["version"],
+              "apiscope-ui/package.json": json.loads(
+                  Path("apiscope-ui/package.json").read_text())["version"],
+              "apiscope-ui/package-lock.json (top)": json.loads(
+                  Path("apiscope-ui/package-lock.json").read_text())["version"],
+              "apiscope-ui/package-lock.json (packages[''])": json.loads(
+                  Path("apiscope-ui/package-lock.json").read_text()
+              )["packages"][""]["version"],
+              "docker-compose.yml (sample jar)": re.search(
+                  r"apiscope-sample-app-([0-9][^/]*)\.jar",
+                  Path("docker-compose.yml").read_text()).group(1),
+              "README.md (dependency snippet)": re.search(
+                  r"apiscope-spring-boot-starter</artifactId>\s*"
+                  r"<version>([^<]+)</version>",
+                  Path("README.md").read_text()).group(1),
+          }
+          scm_tag = re.search(
+              r"<scm>.*?<tag>([^<]+)</tag>", pom, re.DOTALL).group(1)
+          found["pom.xml (SCM tag)"] = scm_tag.removeprefix("v")
+          for where, version in found.items():
+              print(f"{where}: {version}")
+          mismatched = {k: v for k, v in found.items() if v != java_version}
+          assert not mismatched, (
+              f"version mismatch vs {java_version}: {mismatched}. "
+              "See the version-bump checklist in CONTRIBUTING.md (Releasing).")
+          PYEOF
+
       - name: Configure Maven settings
         uses: s4u/maven-settings-action@v3.0.0
         with:

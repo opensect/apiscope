@@ -101,7 +101,8 @@ export function useChat() {
                     message:
                       'No text came back. This often means no indexed endpoints ' +
                       'matched the question, or the model is not responding. Check ' +
-                      'the Knowledge index and provider status above, then retry.',
+                      'the banner at the top of AI Chat for the index/provider ' +
+                      'state, then retry.',
                     question,
                   },
                 },
@@ -111,8 +112,8 @@ export function useChat() {
           if (!isCurrent()) return
           finish()
           updateAssistant(() => ({ error: { title, message, question } }))
-          // The failure may be an index/provider/backend problem — refresh the
-          // status strip and chat banner so they explain it immediately.
+          // The failure may be an index/provider/backend problem — refresh
+          // the status so the chat health banner explains it immediately.
           refreshStatus()
         },
         onAbort: () => {

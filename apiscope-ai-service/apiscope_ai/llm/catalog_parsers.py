@@ -9,6 +9,7 @@ by the catalogue service, not here.
 from __future__ import annotations
 
 import json
+import math
 from typing import Optional
 
 from .catalog_http import ModelCatalogError
@@ -33,24 +34,70 @@ def _model(model_id: str, display_name: Optional[str],
 
 
 def _parse_json(body: str, provider_label: str) -> dict:
+    """Parse a catalogue body; a malformed root is an upstream
+    error, never silently an empty model list."""
     try:
         root = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ModelCatalogError(
             ModelCatalogError.UPSTREAM_ERROR,
             f"{provider_label} returned an unreadable model list — "
             "try again shortly.") from None
-    return root if isinstance(root, dict) else {}
+    if not isinstance(root, dict):
+        raise ModelCatalogError(
+            ModelCatalogError.UPSTREAM_ERROR,
+            f"{provider_label} returned an unreadable model list — "
+            "try again shortly.")
+    return root
+
+
+def _entries(root: dict, field_name: str,
+             provider_label: str) -> list:
+    entries = root.get(field_name)
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise ModelCatalogError(
+            ModelCatalogError.UPSTREAM_ERROR,
+            f"{provider_label} returned an unreadable model list — "
+            "try again shortly.")
+    return entries
 
 
 def _text(value: object) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
+_MAX_TOKEN_LIMIT = 10 ** 12
+
+
 def _int(value: object) -> Optional[int]:
-    if isinstance(value, bool):
+    """Token limit: finite, non-negative and sane, else None
+    (a huge/NaN/Inf upstream number must not leak into the API)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return int(value) if isinstance(value, (int, float)) else None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    number = int(value)
+    return number if 0 <= number <= _MAX_TOKEN_LIMIT else None
+
+
+# Id fragments for models that are plainly not chat models.
+_NON_CHAT_MARKERS = ("embed", "whisper", "transcri", "tts", "speech",
+                     "dall-e", "moderation", "rerank", "image-gen",
+                     "text-to-image")
+
+
+def _guess_capability(model_id: str) -> tuple[bool, bool]:
+    """(chat, embedding) guessed from the id where the provider
+    reports no capability metadata. Conservative: known non-chat
+    families are neither, embedding models are embedding-only."""
+    lowered = model_id.lower()
+    if "embed" in lowered:
+        return False, True
+    if any(marker in lowered for marker in _NON_CHAT_MARKERS):
+        return False, False
+    return True, False
 
 
 def parse_gemini_page(body: str) -> tuple[list[dict], Optional[str]]:
@@ -62,33 +109,35 @@ def parse_gemini_page(body: str) -> tuple[list[dict], Optional[str]]:
     """
     root = _parse_json(body, "Gemini")
     models: list[dict] = []
-    entries = root.get("models")
-    if isinstance(entries, list):
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            name = _text(entry.get("name"))
-            if not name or not name.strip():
-                continue
-            model_id = name[len("models/"):] \
-                if name.startswith("models/") else name
-            if not model_id.strip():
-                continue
-            methods = [m for m in entry.get("supportedGenerationMethods")
-                       or [] if isinstance(m, str) and m.strip()] \
-                if isinstance(entry.get("supportedGenerationMethods"),
-                              list) else []
-            display = _text(entry.get("displayName"))
-            models.append(_model(
-                model_id,
-                display if display and display.strip() else model_id,
-                _text(entry.get("description")),
-                _int(entry.get("inputTokenLimit")),
-                _int(entry.get("outputTokenLimit")),
-                methods,
-                "generateContent" in methods
-                or "generateMessage" in methods,
-                "embedContent" in methods))
+    entries = _entries(root, "models", "Gemini")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = _text(entry.get("name"))
+        if not name or not name.strip():
+            continue
+        model_id = name[len("models/"):] \
+            if name.startswith("models/") else name
+        if not model_id.strip():
+            continue
+        methods = [m for m in entry.get("supportedGenerationMethods")
+                   or [] if isinstance(m, str) and m.strip()] \
+            if isinstance(entry.get("supportedGenerationMethods"),
+                          list) else []
+        display = _text(entry.get("displayName"))
+        if methods:
+            chat = ("generateContent" in methods
+                    or "generateMessage" in methods)
+            embedding = "embedContent" in methods
+        else:
+            chat, embedding = _guess_capability(model_id)
+        models.append(_model(
+            model_id,
+            display if display and display.strip() else model_id,
+            _text(entry.get("description")),
+            _int(entry.get("inputTokenLimit")),
+            _int(entry.get("outputTokenLimit")),
+            methods, chat, embedding))
     token = _text(root.get("nextPageToken"))
     return models, token if token and token.strip() else None
 
@@ -97,19 +146,18 @@ def parse_ollama(body: str) -> list[dict]:
     """Ollama ``GET /api/tags``; capability inferred from the name."""
     root = _parse_json(body, "Ollama")
     models: list[dict] = []
-    entries = root.get("models")
-    if isinstance(entries, list):
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            name = _text(entry.get("name"))
-            if not name or not name.strip():
-                continue
-            model_id = name.strip()
-            embedding = "embed" in model_id.lower()
-            models.append(_model(
-                model_id, model_id, _describe_ollama(entry.get("details")),
-                None, None, [], not embedding, embedding))
+    entries = _entries(root, "models", "Ollama")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = _text(entry.get("name"))
+        if not name or not name.strip():
+            continue
+        model_id = name.strip()
+        chat, embedding = _guess_capability(model_id)
+        models.append(_model(
+            model_id, model_id, _describe_ollama(entry.get("details")),
+            None, None, [], chat, embedding))
     return models
 
 
@@ -132,16 +180,15 @@ def parse_openai_compatible(body: str, provider_label: str) -> list[dict]:
     """
     root = _parse_json(body, provider_label)
     models: list[dict] = []
-    entries = root.get("data")
-    if isinstance(entries, list):
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            raw_id = _text(entry.get("id"))
-            if not raw_id or not raw_id.strip():
-                continue
-            model_id = raw_id.strip()
-            embedding = "embed" in model_id.lower()
-            models.append(_model(model_id, model_id, None, None, None,
-                                 [], not embedding, embedding))
+    entries = _entries(root, "data", provider_label)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_id = _text(entry.get("id"))
+        if not raw_id or not raw_id.strip():
+            continue
+        model_id = raw_id.strip()
+        chat, embedding = _guess_capability(model_id)
+        models.append(_model(model_id, model_id, None, None, None,
+                             [], chat, embedding))
     return models

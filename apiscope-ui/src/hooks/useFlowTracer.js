@@ -9,6 +9,24 @@ import { useTokens } from './useTokens'
  * Returns { title, message }.
  */
 function describeFlowError(error) {
+  if (error?.kind === 'trace-read-forbidden') {
+    // Execute passed (admin token / login / remote-access opt-out) but
+    // reading the step stream is loopback-only, so the trace started
+    // and may still have run — only watching it was refused.
+    return {
+      title: 'Trace started, but it cannot be watched from here',
+      message:
+        'For safety, reading a live trace is restricted to the machine ' +
+        'that runs the app (loopback). The admin token, logging in and ' +
+        'the remote-access opt-out let you start a trace remotely, but ' +
+        'they do not open trace reading — so no steps can be shown ' +
+        'here. The request itself may already have run; check the ' +
+        'result in your app instead of running it again blindly. To ' +
+        'watch traces live, open this page on the machine that runs ' +
+        'the app (localhost).' +
+        (error.message ? ` Server said: ${error.message}` : ''),
+    }
+  }
   if (error?.kind === 'connection-lost') {
     return {
       title: 'Trace connection lost',

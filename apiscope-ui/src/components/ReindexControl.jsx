@@ -62,7 +62,8 @@ export function ReindexOutcome({ reindex }) {
         <p>
           Every scanned endpoint is being embedded into the knowledge index. This can
           take a while with a local model — AI answers may be incomplete until it
-          finishes. Watch the Knowledge index status above.
+          finishes. The banner at the top of AI Chat shows the indexing
+          state until it is done.
         </p>
       </Notice>
     )

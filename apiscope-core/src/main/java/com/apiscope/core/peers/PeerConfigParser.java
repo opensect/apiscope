@@ -26,19 +26,53 @@ public final class PeerConfigParser {
 
     public static List<PeerConfig> parse(List<String> entries) {
         Map<String, PeerConfig> byBaseUrl = new LinkedHashMap<>();
+        java.util.Set<String> usedLabels = new java.util.HashSet<>();
         if (entries == null) return List.of();
         for (String entry : entries) {
             Parsed parsed = parseEntry(entry);
             if (parsed == null) continue;
-            // Duplicate base URLs fetch once; the first label wins.
-            byBaseUrl.putIfAbsent(parsed.baseUrl(), new PeerConfig(
+            if (byBaseUrl.containsKey(parsed.baseUrl())) {
+                // Duplicate base URLs fetch once; the first label wins.
+                continue;
+            }
+            if (parsed.label() != null) {
+                String identity = ServiceNames.normalized(parsed.label());
+                if (ServiceNames.LOCAL.equals(identity)) {
+                    // "local" is this app's own service identity; a
+                    // peer claiming it would merge into local
+                    // endpoints and collide in document IDs.
+                    log.warn("[APIScope] Ignoring a peer labelled "
+                            + "'local': that name is reserved for this "
+                            + "app's own endpoints. Give the peer a "
+                            + "different label (label=url).");
+                    continue;
+                }
+                if (!usedLabels.add(identity)) {
+                    // Duplicate labels would make two services share
+                    // one identity (merged endpoints, colliding
+                    // document IDs).
+                    log.warn("[APIScope] Ignoring a peer whose label "
+                            + "duplicates an earlier peer label. Give "
+                            + "each peer a unique label (label=url).");
+                    continue;
+                }
+            }
+            byBaseUrl.put(parsed.baseUrl(), new PeerConfig(
                     parsed.label(), null, parsed.baseUrl()));
         }
         List<PeerConfig> peers = new ArrayList<>();
         int position = 0;
         for (PeerConfig peer : byBaseUrl.values()) {
             position++;
-            String display = peer.label() != null ? peer.label() : "peer-" + position;
+            String display = peer.label();
+            if (display == null) {
+                int candidate = position;
+                display = "peer-" + candidate;
+                while (!usedLabels.add(
+                        ServiceNames.normalized(display))) {
+                    display = "peer-" + (++candidate);
+                }
+            }
             peers.add(new PeerConfig(peer.label(), display, peer.baseUrl()));
         }
         return List.copyOf(peers);

@@ -23,6 +23,7 @@ final class PeerStateTracker {
         private String state = "pending";
         private Instant lastFetchedAt;
         private boolean everReachable;
+        private boolean truncated;
 
         private State(PeerConfig config) {
             this.config = config;
@@ -56,7 +57,14 @@ final class PeerStateTracker {
     synchronized void recordSuccess(PeerConfig config,
                                     List<ApiEndpointMetadata> endpoints,
                                     Instant fetchedAt) {
+        recordSuccess(config, endpoints, fetchedAt, false);
+    }
+
+    synchronized void recordSuccess(PeerConfig config,
+                                    List<ApiEndpointMetadata> endpoints,
+                                    Instant fetchedAt, boolean truncated) {
         State state = stateFor(config);
+        state.truncated = truncated;
         state.endpoints = List.copyOf(endpoints);
         state.state = "reachable";
         state.everReachable = true;
@@ -89,7 +97,8 @@ final class PeerStateTracker {
             total += state.endpoints.size();
             peers.add(new PeerAggregationStatus.PeerInfo(
                     state.config.displayLabel(), state.state,
-                    state.endpoints.size(), state.lastFetchedAt));
+                    state.endpoints.size(), state.lastFetchedAt,
+                    state.truncated));
         }
         return new PeerAggregationStatus(!peers.isEmpty(), total, peers);
     }

@@ -149,22 +149,36 @@ class ChatService:
         if not retrieved:
             yield "token", FALLBACK_ANSWER
             return
+        stream = client.stream(
+            self._system_prompt(), _context(retrieved), safe_question)
+        sent_any = False
         try:
-            async for token in client.stream(
-                    self._system_prompt(), _context(retrieved),
-                    safe_question):
-                if token:
-                    yield "token", token
+            async for chunk in stream:
+                text = getattr(chunk, "text", chunk)
+                if text:
+                    sent_any = True
+                    yield "token", text
         except Exception as ex:
             log.warning("Streaming chat failed: %s", type(ex).__name__)
             yield "error", json.dumps(
                 {"error": LLM_ERROR_MESSAGE, "kind": "llm-error"})
+            return
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        if not sent_any:
+            # Empty stream is not an answer: same fallback as the
+            # non-streaming path, never a blank reply.
+            yield "token", FALLBACK_ANSWER
 
     async def _retrieve(self, safe_question: str,
                         history: list[dict]) -> list[RetrievedEndpoint]:
         expanded = expand_query(safe_question, history)
+        documents, identity, version = self._index.indexed_snapshot()
         return await self._retrieval.retrieve(
-            expanded, self._index.indexed_documents())
+            expanded, documents, expected_identity=identity,
+            snapshot_version=version)
 
     def _require_client(self):
         client = self._runtime.chat_client()

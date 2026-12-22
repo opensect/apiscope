@@ -69,7 +69,7 @@ def _unreachable(provider_label: str, what: str) -> ModelCatalogError:
 
 
 async def catalog_get(url: str, headers: dict[str, str],
-                      timeout_seconds: int, provider_label: str,
+                      timeout_seconds: float, provider_label: str,
                       transport=None) -> str:
     """GET ``url`` and return the body on HTTP 200, else raise."""
     if timeout_seconds <= 0:
@@ -114,6 +114,12 @@ async def catalog_get(url: str, headers: dict[str, str],
                         "again shortly.")
             return bytes(body).decode("utf-8", errors="replace")
     except TransportError as error:
+        if error.kind == "too_large":
+            raise ModelCatalogError(
+                ModelCatalogError.UPSTREAM_ERROR,
+                f"{provider_label} returned a model list that is "
+                "too large to read safely — try again shortly."
+            ) from None
         what = "timed out" if error.kind == "timeout" \
             else "could not be reached"
         raise _unreachable(provider_label, what) from None

@@ -45,7 +45,9 @@ public class RateLimitInterceptor implements HandlerInterceptor {
                 response.setHeader("Retry-After", Long.toString(retryAfter));
             }
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            response.getWriter().write("{\"error\":\"Rate limit exceeded. Please slow down.\"," + "\"answer\":\"Rate limit exceeded. Please slow down.\"}");
+            response.getWriter().write("{\"error\":\"Rate limit exceeded. Please slow down.\","
+                    + "\"kind\":\"rate-limited\","
+                    + "\"answer\":\"Rate limit exceeded. Please slow down.\"}");
             return false;
         }
         return true;

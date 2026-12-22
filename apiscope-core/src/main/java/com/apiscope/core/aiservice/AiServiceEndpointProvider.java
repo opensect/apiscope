@@ -30,6 +30,15 @@ public interface AiServiceEndpointProvider {
         public boolean hasEndpoint() {
             return enabled && baseUri != null;
         }
+
+        /** Never renders the token (records would print it verbatim). */
+        @Override
+        public String toString() {
+            return "Snapshot[enabled=" + enabled + ", mode=" + mode
+                    + ", state=" + state + ", baseUri=" + baseUri
+                    + ", token=" + (token == null ? "unset" : "***")
+                    + ", message=" + message + "]";
+        }
     }
 
     Snapshot snapshot();
@@ -38,8 +47,4 @@ public interface AiServiceEndpointProvider {
     default void ensureStarted() {
     }
 
-    /** True when embedded lazy mode has not been triggered yet. */
-    default boolean lazyNotStarted() {
-        return false;
-    }
 }

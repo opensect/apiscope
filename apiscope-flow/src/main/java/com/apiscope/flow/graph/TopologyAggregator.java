@@ -38,6 +38,21 @@ public class TopologyAggregator {
     /** Safety bound on the per-node/per-edge operation breakdown. */
     static final int MAX_OPERATIONS = 20;
 
+    /**
+     * Build-time bounds (M6): distinct nodes/edges/operations and the
+     * durations retained per accumulator are capped while aggregating,
+     * not after, so a span store full of distinct service/operation
+     * names cannot grow the model without limit. Overflow operations
+     * fold into one "other operations" bucket; durations use a bounded
+     * reservoir (counts/averages stay exact via running totals).
+     */
+    static final int MAX_BUILD_NODES = 2_000;
+    static final int MAX_BUILD_EDGES = 4_000;
+    static final int MAX_BUILD_OPERATIONS = 100;
+    static final int MAX_DURATIONS_PER_STATS = 1_000;
+    static final int MAX_RECENT_TRACES = 10_000;
+    static final int MAX_SPANS_PER_RECENT_TRACE = 1_000;
+
     public TopologyResponse topology(List<Span> spans, GraphSettings settings,
                                      List<String> configuredPeerLabels,
                                      String localService, int windowMinutes,
@@ -47,7 +62,7 @@ public class TopologyAggregator {
         List<NodeAcc> kept = capNodes(model, settings.maxNodes());
         Set<String> keptIds = new LinkedHashSet<>();
         kept.forEach(node -> keptIds.add(node.id));
-        boolean truncated = kept.size() < model.nodes.size();
+        boolean truncated = kept.size() < model.nodes.size() || model.overflow;
 
         List<GraphNode> nodes = kept.stream()
                 .sorted(nodeOrder(model.localService))
@@ -128,7 +143,8 @@ public class TopologyAggregator {
         if (configuredPeerLabels != null) {
             for (String label : configuredPeerLabels) {
                 if (label != null && !label.isBlank()) {
-                    model.node(label.trim(), label.trim(), "service").configured = true;
+                    NodeAcc peer = model.node(label.trim(), label.trim(), "service");
+                    if (peer != null) peer.configured = true;
                 }
             }
         }
@@ -145,7 +161,8 @@ public class TopologyAggregator {
             switch (span.kind() == null ? "" : span.kind()) {
                 case "server" -> {
                     String service = serviceOf(span, local);
-                    model.node(service, service, "service").stats.add(span);
+                    NodeAcc node = model.node(service, service, "service");
+                    if (node != null) node.stats.add(span);
                 }
                 case "client", "db" -> addCall(model, span);
                 default -> {
@@ -169,14 +186,15 @@ public class TopologyAggregator {
         // whose stats already come from its server spans — adding the
         // client span too would double-count every request. The edge
         // still records the call.
-        if (!source.equals(targetId)) {
+        if (target != null && !source.equals(targetId)) {
             target.stats.add(span);
         }
         // The source service may have no server spans of its own in the
         // window; it still needs a node or the edge would dangle. Its
         // stats (including last-seen) stay server-span based.
         model.node(source, source, "service");
-        model.edge(source, targetId, db ? "db" : "http").stats.add(span);
+        EdgeAcc edge = model.edge(source, targetId, db ? "db" : "http");
+        if (edge != null) edge.stats.add(span);
     }
 
     private List<NodeAcc> capNodes(Model model, int maxNodes) {
@@ -219,9 +237,15 @@ public class TopologyAggregator {
         if (spans == null || spans.isEmpty()) return List.of();
         Map<String, List<Span>> byTrace = new LinkedHashMap<>();
         for (Span span : spans) {
-            if (span != null && span.traceId() != null) {
-                byTrace.computeIfAbsent(span.traceId(), id -> new ArrayList<>())
-                        .add(span);
+            if (span == null || span.traceId() == null) continue;
+            List<Span> trace = byTrace.get(span.traceId());
+            if (trace == null) {
+                if (byTrace.size() >= MAX_RECENT_TRACES) continue;
+                trace = new ArrayList<>();
+                byTrace.put(span.traceId(), trace);
+            }
+            if (trace.size() < MAX_SPANS_PER_RECENT_TRACE) {
+                trace.add(span);
             }
         }
         List<TraceSummary> summaries = new ArrayList<>();
@@ -314,18 +338,36 @@ public class TopologyAggregator {
         long windowSpanCount;
         long cutoff;
         long nowEpochMs;
+        boolean overflow;
 
         Model(String localService) {
             this.localService = localService;
         }
 
+        /** Existing node, a new one under the build cap, or null on overflow. */
         NodeAcc node(String id, String label, String kind) {
-            return nodes.computeIfAbsent(id, key -> new NodeAcc(key, label, kind));
+            NodeAcc existing = nodes.get(id);
+            if (existing != null) return existing;
+            if (nodes.size() >= MAX_BUILD_NODES) {
+                overflow = true;
+                return null;
+            }
+            NodeAcc created = new NodeAcc(id, label, kind);
+            nodes.put(id, created);
+            return created;
         }
 
         EdgeAcc edge(String source, String target, String kind) {
-            return edges.computeIfAbsent(source + "\n" + target + "\n" + kind,
-                    key -> new EdgeAcc(source, target, kind));
+            String key = source + "\n" + target + "\n" + kind;
+            EdgeAcc existing = edges.get(key);
+            if (existing != null) return existing;
+            if (edges.size() >= MAX_BUILD_EDGES) {
+                overflow = true;
+                return null;
+            }
+            EdgeAcc created = new EdgeAcc(source, target, kind);
+            edges.put(key, created);
+            return created;
         }
     }
 
@@ -379,25 +421,42 @@ public class TopologyAggregator {
     private static final class Stats {
         long requests;
         long errors;
+        long totalDurationMs;
         Long lastSeenEpochMs;
         final List<Long> durationsMs = new ArrayList<>();
         final Map<String, Stats> byOperation = new LinkedHashMap<>();
+        private final java.util.Random reservoirRandom = new java.util.Random(42L);
 
         void add(Span span) {
-            requests++;
-            if (isError(span)) errors++;
-            durationsMs.add(Math.max(0, span.durationMs()));
-            touch(span);
+            record(span);
             String operation = span.operationName() == null
                     || span.operationName().isBlank()
                     ? "unknown operation" : span.operationName();
+            if (!byOperation.containsKey(operation)
+                    && byOperation.size() >= MAX_BUILD_OPERATIONS) {
+                operation = "other operations";
+            }
             byOperation.computeIfAbsent(operation, key -> new Stats()).addLeaf(span);
         }
 
         private void addLeaf(Span span) {
+            record(span);
+        }
+
+        private void record(Span span) {
             requests++;
             if (isError(span)) errors++;
-            durationsMs.add(Math.max(0, span.durationMs()));
+            long duration = Math.max(0, span.durationMs());
+            totalDurationMs += duration;
+            // Bounded reservoir for p95; totals above stay exact.
+            if (durationsMs.size() < MAX_DURATIONS_PER_STATS) {
+                durationsMs.add(duration);
+            } else {
+                long slot = reservoirRandom.nextLong(requests);
+                if (slot < MAX_DURATIONS_PER_STATS) {
+                    durationsMs.set((int) slot, duration);
+                }
+            }
             touch(span);
         }
 
@@ -416,10 +475,7 @@ public class TopologyAggregator {
         }
 
         double avgMs() {
-            if (durationsMs.isEmpty()) return 0.0;
-            long total = 0;
-            for (long duration : durationsMs) total += duration;
-            return (double) total / durationsMs.size();
+            return requests == 0 ? 0.0 : (double) totalDurationMs / requests;
         }
 
         /** Nearest-rank 95th percentile. */

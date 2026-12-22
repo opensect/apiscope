@@ -30,7 +30,7 @@ export function providerLabel(provider) {
 }
 
 /**
- * Short value for a status-strip item, e.g. "Groq · llama-3.3-70b-versatile",
+ * Short provider/model label, e.g. "Groq · llama-3.3-70b-versatile",
  * "Ollama · nomic-embed-text", "Not configured".
  */
 export function describeProvider(config) {

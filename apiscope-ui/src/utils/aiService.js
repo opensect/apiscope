@@ -194,7 +194,7 @@ export function aiServiceErrorCopy(aiService, serverMessage) {
   }
   const detail = sentence(serverMessage)
   const guidance =
-    'Check the AI service status above: in embedded mode it starts ' +
+    'In embedded mode the AI service starts ' +
     'automatically and needs Python 3.11 or newer (the application ' +
     'logs say why it failed); in external mode, start the AI service ' +
     `or check ${CONFIG_PROPERTIES.aiServiceBaseUrl}; if AI features ` +

@@ -8,7 +8,7 @@ import uvicorn
 
 from .main import create_app
 from .observability import CorrelationLogFilter
-from .settings import Settings
+from .settings import Settings, non_loopback_warning
 
 
 def main() -> None:
@@ -20,6 +20,9 @@ def main() -> None:
                "[%(correlation_id)s] %(message)s",
         handlers=[handler])
     settings = Settings.from_env()
+    warning = non_loopback_warning(settings)
+    if warning:
+        logging.getLogger("apiscope_ai").warning("%s", warning)
     # Access logs stay off: our structured request line carries
     # method/path/status/duration/correlation only — never headers,
     # query or bodies (API keys ride in some bodies).

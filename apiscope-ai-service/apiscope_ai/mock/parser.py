@@ -16,10 +16,10 @@ import re
 from typing import Any, Optional
 
 from . import field_types, sanitizer, secrets
-from .endpoint import BodyField, Endpoint
+from .endpoint import MAX_FIELD_DEPTH, BodyField, Endpoint
 
 MAX_HEADERS = 10
-_MAX_DEPTH = 4
+_MAX_DEPTH = MAX_FIELD_DEPTH  # aligned with endpoint parsing
 _BLOCKED_HEADERS = {
     "host", "content-length", "connection", "cookie", "set-cookie",
     "transfer-encoding", "x-forwarded-for", "x-forwarded-host",
@@ -61,13 +61,21 @@ def _read_json_object(output: Optional[str]) -> Optional[dict]:
         return None
     try:
         node = json.loads(output[start:end + 1])
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return node if isinstance(node, dict) else None
 
 
 def _is_scalar(value: Any) -> bool:
     return value is None or isinstance(value, (str, int, float, bool))
+
+
+def _clean_inline(value: Any) -> str:
+    """Scalar text with CR/LF/control characters stripped, for
+    values later placed in headers or request params."""
+    text = _scalar_text(value)
+    return "".join(ch if ord(ch) >= 0x20 and ord(ch) != 0x7F else " "
+                   for ch in text).strip()
 
 
 def _scalar_text(value: Any) -> str:
@@ -87,7 +95,7 @@ def _known_params(node: Any, known_names: list[str]) -> dict:
             continue
         value = node.get(name)
         if value is not None and _is_scalar(value):
-            text = sanitizer.cap(_scalar_text(value))
+            text = sanitizer.cap(_clean_inline(value))
             if text:
                 result[name] = text
     return result
@@ -106,7 +114,10 @@ def _safe_headers(node: Any, endpoint: Endpoint) -> dict:
         return result
     allowed: dict[str, str] = {}
     for param in endpoint.header_params:
-        allowed[param.name.lower()] = param.name
+        # Declared names are validated too: a malformed declared
+        # name must never become a sent header name.
+        if _HEADER_NAME.match(param.name):
+            allowed[param.name.lower()] = param.name
     for lower, canonical in _ALWAYS_ALLOWED_HEADERS.items():
         allowed.setdefault(lower, canonical)
     for name, value in node.items():
@@ -118,10 +129,11 @@ def _safe_headers(node: Any, endpoint: Endpoint) -> dict:
                 or lower in _BLOCKED_HEADERS \
                 or value is None or not _is_scalar(value):
             continue
-        result[canonical] = (
-            secrets.placeholder(canonical)
-            if secrets.is_secret(canonical)
-            else sanitizer.cap(_scalar_text(value)))
+        cleaned = (secrets.placeholder(canonical)
+                   if secrets.is_secret(canonical)
+                   else sanitizer.cap(_clean_inline(value)))
+        if cleaned:
+            result[canonical] = cleaned
     return result
 
 
@@ -137,13 +149,30 @@ def _body(node: Any, endpoint: Endpoint) -> Optional[dict]:
 
 
 def _known_fields(node: dict, fields: tuple[BodyField, ...],
-                  depth: int) -> dict:
+                  depth: int, secret_context: bool = False) -> dict:
     result: dict[str, Any] = {}
     for field in fields:
-        if secrets.is_secret(field.name, field.type):
-            result[field.name] = secrets.placeholder(field.name)
-            continue
         value = node.get(field.name)
+        if secret_context or secrets.is_secret(field.name, field.type):
+            # A secret-named object keeps its shape with every leaf
+            # placeholdered; a secret scalar is placeholdered whole.
+            if field.fields and isinstance(value, dict) \
+                    and depth < _MAX_DEPTH:
+                result[field.name] = _known_fields(
+                    value, field.fields, depth + 1, secret_context=True)
+            elif field.fields and isinstance(value, list) \
+                    and depth < _MAX_DEPTH:
+                result[field.name] = [
+                    _known_fields(item, field.fields, depth + 1,
+                                  secret_context=True)
+                    for item in value[:10] if isinstance(item, dict)
+                ] or [secrets.placeholder(field.name)]
+            elif isinstance(value, (dict, list)):
+                result[field.name] = sanitizer.sanitize(
+                    value, depth, secret_context=True)
+            else:
+                result[field.name] = secrets.placeholder(field.name)
+            continue
         if value is None:
             continue
         coerced = _coerce(value, field, depth)
@@ -174,7 +203,7 @@ def _coerce(value: Any, field: BodyField, depth: int) -> Any:
             if coerced is not None and len(items) < 10:
                 items.append(coerced)
         return items or None
-    if lower.startswith("map") or lower == "object":
+    if field_types.is_map(type_name) or field_types.is_object(type_name):
         return sanitizer.sanitize(value, depth) \
             if isinstance(value, dict) else None
     return _coerce_scalar(value, type_name)
@@ -201,7 +230,7 @@ def _satisfies_constraints(value: Any, field: BodyField) -> bool:
                     return False
                 if size > _constraint_bound(constraint, "max="):
                     return False
-        except (ValueError, IndexError):
+        except (ValueError, IndexError, OverflowError):
             continue  # unparseable constraint text: ignore it
     return True
 
@@ -228,7 +257,7 @@ def _coerce_scalar(value: Any, type_name: Optional[str]) -> Any:
         return None
     lower = (type_name or "").lower()
     try:
-        if "bool" in lower:
+        if field_types.is_boolean(type_name):
             if isinstance(value, bool):
                 return value
             text = _scalar_text(value).strip().lower()
@@ -237,16 +266,24 @@ def _coerce_scalar(value: Any, type_name: Optional[str]) -> Any:
             if isinstance(value, bool):
                 return None
             if isinstance(value, (int, float)):
-                # Strict: 1.9 must not silently truncate to 1.
-                return int(value) if float(value).is_integer() else None
-            return int(str(value).strip())
+                # Strict: 1.9 must not silently truncate to 1, and
+                # absurd magnitudes are rejected, not echoed huge.
+                if isinstance(value, float) \
+                        and not math.isfinite(value):
+                    return None
+                number = int(value) if float(value).is_integer() \
+                    else None
+                return number if number is not None \
+                    and abs(number) <= 2 ** 63 - 1 else None
+            number = int(str(value).strip())
+            return number if abs(number) <= 2 ** 63 - 1 else None
         if field_types.is_decimal(lower):
             if isinstance(value, bool):
                 return None
             parsed = float(value) if isinstance(value, (int, float)) \
                 else float(str(value).strip())
             return parsed if math.isfinite(parsed) else None
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     text = sanitizer.cap(_scalar_text(value))
     return text or None

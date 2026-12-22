@@ -1,5 +1,6 @@
 package com.apiscope.core.aiservice.embedded;
 
+import com.apiscope.core.aiservice.AiServiceBaseUrl;
 import com.apiscope.core.aiservice.AiServiceEndpointProvider;
 import com.apiscope.core.aiservice.AiServiceException;
 import com.apiscope.core.config.ApiScopeProperties;
@@ -9,10 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -30,6 +28,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -80,6 +79,11 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
     private final AtomicReference<Snapshot> snapshot;
     private final AtomicBoolean startRequested = new AtomicBoolean();
     private final AtomicBoolean shuttingDown = new AtomicBoolean();
+    /** Guards startInProgress/unavailableAt/shutdownHook transitions. */
+    private final Object lifecycleLock = new Object();
+    private boolean startInProgress;
+    private Instant unavailableAt;
+    private Thread shutdownHook;
     private volatile Process process;
     private volatile int restartAttempt;
     private volatile Instant readyAt;
@@ -138,7 +142,8 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
     }
 
     private Snapshot externalSnapshot() {
-        URI uri = parseBaseUri(settings.baseUrl());
+        URI uri = AiServiceBaseUrl.parse(settings.baseUrl());
+        AiServiceBaseUrl.warnIfCleartextRemote(log, uri);
         return new Snapshot(true,
                 ApiScopeProperties.AiService.Mode.EXTERNAL,
                 uri == null ? State.UNAVAILABLE : State.EXTERNAL,
@@ -151,6 +156,16 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
         return snapshot.get();
     }
 
+    /**
+     * Starts the child when needed. Also the recovery path: after the
+     * service gave up ({@code UNAVAILABLE} — Python missing or the
+     * restart budget exhausted) the next AI use re-triggers a fresh
+     * start with a fresh budget, so installing Python or fixing the
+     * cause needs no app restart. Re-triggers are cooled down by
+     * {@code restart-initial-delay-seconds} so repeated AI calls
+     * against a still-missing Python do not spawn discovery probes
+     * back to back.
+     */
     @Override
     public void ensureStarted() {
         if (settings.effectiveMode()
@@ -158,27 +173,54 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
                 || shuttingDown.get()) {
             return;
         }
-        if (startRequested.compareAndSet(false, true)) {
-            try {
-                Runtime.getRuntime().addShutdownHook(new Thread(
-                        this::shutdown, "apiscope-embedded-ai-shutdown"));
-            } catch (IllegalStateException ignored) {
-                // JVM already shutting down.
+        synchronized (lifecycleLock) {
+            if (startInProgress
+                    || snapshot.get().state() == State.READY) {
+                return;
             }
+            if (unavailableAt != null) {
+                long cooldownSeconds =
+                        settings.embedded().restartInitialDelaySeconds();
+                if (Instant.now().isBefore(unavailableAt
+                        .plusSeconds(cooldownSeconds))) {
+                    return;
+                }
+            }
+            startRequested.set(true);
+            startInProgress = true;
+            unavailableAt = null;
+            restartAttempt = 0;
+            registerShutdownHookLocked();
             snapshot.set(new Snapshot(true,
                     ApiScopeProperties.AiService.Mode.EMBEDDED,
                     State.STARTING, null, null,
                     "The embedded AI service is starting automatically."));
+        }
+        try {
             executor.execute(() -> startAttempt(0));
+        } catch (RejectedExecutionException ex) {
+            // Executor shut down concurrently (host stopping).
+            synchronized (lifecycleLock) {
+                startInProgress = false;
+            }
+            if (!shuttingDown.get()) {
+                unavailable("The embedded APIScope AI service could not "
+                        + "start. Explorer, API Testing, Flow and graphs "
+                        + "still work.");
+            }
         }
     }
 
-    @Override
-    public boolean lazyNotStarted() {
-        return settings.effectiveMode()
-                == ApiScopeProperties.AiService.Mode.EMBEDDED
-                && settings.embedded().lazy()
-                && !startRequested.get();
+    private void registerShutdownHookLocked() {
+        if (shutdownHook != null) return;
+        Thread hook = new Thread(this::shutdown,
+                "apiscope-embedded-ai-shutdown");
+        try {
+            Runtime.getRuntime().addShutdownHook(hook);
+            shutdownHook = hook;
+        } catch (IllegalStateException ignored) {
+            // JVM already shutting down.
+        }
     }
 
     /** Diagnostics for status/reporting; never includes the token. */
@@ -207,7 +249,9 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
             Path cacheRoot = settings.embedded().cacheDir() == null
                     ? EmbeddedBundleExtractor.defaultCacheRoot()
                     : Path.of(settings.embedded().cacheDir());
-            var extracted = extractor.extract(cacheRoot);
+            var extracted = extractor.extract(cacheRoot,
+                    Duration.ofSeconds(settings.embedded()
+                            .fileLockTimeoutSeconds()));
             List<String> pythonCommand = venvPreparer.prepare(
                     interpreter.get(), extracted, cacheRoot);
             int port = settings.embedded().port() == 0
@@ -246,14 +290,17 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             if (!shuttingDown.get()) {
-                scheduleRestart(attempt, "startup interrupted");
+                // A failed start consumes restart budget exactly like
+                // a crashed child; rescheduling the same attempt
+                // would loop forever.
+                scheduleRestart(attempt + 1, "startup interrupted");
             }
         } catch (Exception ex) {
             if (!shuttingDown.get()) {
                 log.warn("[APIScope] Embedded AI service start failed ({}): {}",
                         ex.getClass().getSimpleName(),
                         safeMessage(ex));
-                scheduleRestart(attempt, safeMessage(ex));
+                scheduleRestart(attempt + 1, safeMessage(ex));
             }
         }
     }
@@ -266,7 +313,13 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
         while (System.nanoTime() < deadline && !shuttingDown.get()) {
             if (!child.isAlive()) return false;
             if (healthProbe.healthy(baseUri, token,
-                    Duration.ofSeconds(2))) {
+                    Duration.ofSeconds(settings.embedded()
+                            .healthProbeTimeoutSeconds()))
+                    && child.isAlive()) {
+                // The probe is authenticated with the per-launch
+                // token, and the child must still be alive: a stale
+                // or impostor process squatting on the port can
+                // answer /ready but cannot prove the token.
                 return true;
             }
             Thread.sleep(pollMillis);
@@ -284,7 +337,15 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
                     process = null;
                     log.warn("[APIScope] Embedded AI service exited "
                             + "(code {}).", exit);
-                    scheduleRestart(attempt + 1, "process exited");
+                    // A child that stayed up for the stable period
+                    // earns a fresh restart budget; one that crashes
+                    // immediately keeps consuming it.
+                    Instant ready = readyAt;
+                    boolean stable = ready != null && !Instant.now()
+                            .isBefore(ready.plusSeconds(settings.embedded()
+                                    .restartStableResetSeconds()));
+                    scheduleRestart(stable ? 0 : attempt + 1,
+                            "process exited");
                 }
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
@@ -312,8 +373,16 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
         log.info("[APIScope] Restarting embedded AI service in {} ms "
                 + "(attempt {} of {}, reason: {}).", delay,
                 nextAttempt + 1, max + 1, reason);
-        executor.schedule(() -> startAttempt(nextAttempt), delay,
-                TimeUnit.MILLISECONDS);
+        try {
+            executor.schedule(() -> startAttempt(nextAttempt), delay,
+                    TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ex) {
+            if (!shuttingDown.get()) {
+                unavailable("The embedded APIScope AI service could not "
+                        + "restart. Explorer, API Testing, Flow and "
+                        + "graphs still work.");
+            }
+        }
     }
 
     static long restartDelayMillis(int attempt,
@@ -332,6 +401,10 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
     }
 
     private void unavailable(String message) {
+        synchronized (lifecycleLock) {
+            startInProgress = false;
+            unavailableAt = Instant.now();
+        }
         snapshot.set(new Snapshot(true,
                 ApiScopeProperties.AiService.Mode.EMBEDDED,
                 State.UNAVAILABLE, null, null, message));
@@ -339,21 +412,21 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
 
     private Map<String, String> childEnvironment(int port, String token,
                                                  Path dataDir) {
-        Map<String, String> environment = new java.util.HashMap<>(
-                System.getenv());
-        environment.remove("PYTHONPATH");
-        environment.remove("PYTHONHOME");
-        environment.put("APISCOPE_AI_HOST", "127.0.0.1");
-        environment.put("APISCOPE_AI_PORT", Integer.toString(port));
-        environment.put("APISCOPE_AI_TOKEN", token);
-        environment.put("APISCOPE_SQLITE_VEC_PATH",
+        // Allowlisted host environment only (see ChildEnvironment):
+        // unrelated host secrets never reach the child. Launch values
+        // below always win over anything inherited.
+        Map<String, String> overrides = new java.util.HashMap<>();
+        overrides.put("APISCOPE_AI_HOST", "127.0.0.1");
+        overrides.put("APISCOPE_AI_PORT", Integer.toString(port));
+        overrides.put("APISCOPE_AI_TOKEN", token);
+        overrides.put("APISCOPE_SQLITE_VEC_PATH",
                 dataDir.resolve("apiscope-index.db").toString());
-        environment.put("APISCOPE_PARENT_PID",
+        overrides.put("APISCOPE_PARENT_PID",
                 Long.toString(ProcessHandle.current().pid()));
-        environment.put("APISCOPE_PARENT_POLL_SECONDS", "2");
-        environment.put("PYTHONUNBUFFERED", "1");
-        environment.put("PYTHONDONTWRITEBYTECODE", "1");
-        return Map.copyOf(environment);
+        overrides.put("APISCOPE_PARENT_POLL_SECONDS", "2");
+        overrides.put("PYTHONUNBUFFERED", "1");
+        overrides.put("PYTHONDONTWRITEBYTECODE", "1");
+        return ChildEnvironment.forService(System.getenv(), overrides);
     }
 
     private Path instanceDataDir(Path cacheRoot) {
@@ -365,33 +438,32 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
     }
 
     private void pumpLogs(Process child, String token) {
-        pump(child.getInputStream(), token, false);
-        pump(child.getErrorStream(), token, true);
-    }
-
-    private void pump(InputStream stream, String token, boolean error) {
-        Thread.ofVirtual().name("apiscope-embedded-ai-log").start(() -> {
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    String safe = SecretRedactor.redact(line, token,
-                            settings.embedded().maxLogLineLength());
-                    if (error) {
-                        log.warn("[APIScope AI] {}", safe);
-                    } else {
-                        log.info("[APIScope AI] {}", safe);
-                    }
-                }
-            } catch (IOException ignored) {
-                // Child exited; monitor thread reports the exit.
-            }
-        });
+        var embedded = settings.embedded();
+        ChildLogPump.pump(child.getInputStream(), token, false,
+                embedded.maxLogLineLength(),
+                embedded.maxLogLinesPerSecond());
+        ChildLogPump.pump(child.getErrorStream(), token, true,
+                embedded.maxLogLineLength(),
+                embedded.maxLogLinesPerSecond());
     }
 
     @PreDestroy
     public void shutdown() {
         if (!shuttingDown.compareAndSet(false, true)) return;
+        Thread hook;
+        synchronized (lifecycleLock) {
+            hook = shutdownHook;
+            shutdownHook = null;
+            startInProgress = false;
+        }
+        if (hook != null && Thread.currentThread() != hook) {
+            try {
+                Runtime.getRuntime().removeShutdownHook(hook);
+            } catch (IllegalStateException ignored) {
+                // JVM shutdown already in progress; the hook running
+                // shutdown() again is a no-op via shuttingDown.
+            }
+        }
         executor.shutdownNow();
         Process child = process;
         process = null;
@@ -402,17 +474,7 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
     }
 
     private void stopProcess(Process child, Duration timeout) {
-        if (!child.isAlive()) return;
-        child.destroy();
-        try {
-            if (!child.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
-                child.destroyForcibly();
-                child.waitFor(5, TimeUnit.SECONDS);
-            }
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            child.destroyForcibly();
-        }
+        ProcessTrees.destroyTree(child, timeout);
     }
 
     private static Process launchProcess(List<String> command,
@@ -420,30 +482,62 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
                                          Path workingDirectory)
             throws IOException {
         ProcessBuilder builder = new ProcessBuilder(command);
-        if (!environment.isEmpty()) {
-            builder.environment().clear();
-            builder.environment().putAll(environment);
-        }
+        // Exact environment, never the host's wholesale: callers pass
+        // an allowlisted map (ChildEnvironment).
+        builder.environment().clear();
+        builder.environment().putAll(environment);
         if (workingDirectory != null) {
             builder.directory(workingDirectory.toFile());
         }
         return builder.start();
     }
 
-    private static boolean probeHealth(URI baseUri, String token,
+    /** Shared probe client; never through a JVM-wide proxy. */
+    private static final HttpClient PROBE_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .proxy(HttpClient.Builder.NO_PROXY)
+            .build();
+
+    /**
+     * Readiness plus token proof: {@code /ready} alone is
+     * unauthenticated, so anything squatting on the port could pass
+     * it and be adopted (receiving documents and forwarded keys).
+     * The authenticated index endpoint only answers 200 to a process
+     * holding this launch's random token.
+     */
+    static boolean probeHealth(URI baseUri, String token,
                                        Duration timeout) {
+        return probeHealth(baseUri, token, timeout,
+                EmbeddedAiServiceManager::probe);
+    }
+
+    /** Probe composition seam for tests (no socket needed). */
+    interface ProbeFn {
+        boolean probe(URI uri, String token, Duration timeout);
+    }
+
+    static boolean probeHealth(URI baseUri, String token,
+                               Duration timeout, ProbeFn probeFn) {
+        return probeFn.probe(baseUri.resolve("/ready"), null, timeout)
+                && probeFn.probe(baseUri.resolve("/internal/v1/index"),
+                        token, timeout);
+    }
+
+    private static boolean probe(URI uri, String token, Duration timeout) {
         try {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(timeout)
-                    .proxy(HttpClient.Builder.NO_PROXY)
-                    .build();
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(baseUri.resolve("/ready"))
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(uri)
                     .timeout(timeout)
                     .header("Accept", "application/json")
-                    .GET().build();
-            return client.send(request,
-                    HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+                    .GET();
+            if (token != null) {
+                // Same header AiServiceClient sends; literal here to
+                // avoid a package cycle.
+                builder.header("X-APIScope-AI-Token", token);
+            }
+            return PROBE_CLIENT.send(builder.build(),
+                    HttpResponse.BodyHandlers.discarding())
+                    .statusCode() == 200;
         } catch (IOException ex) {
             return false;
         } catch (InterruptedException ex) {
@@ -463,18 +557,6 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
-
-    private static URI parseBaseUri(String baseUrl) {
-        try {
-            URI uri = URI.create(baseUrl);
-            String scheme = uri.getScheme();
-            return uri.getHost() != null
-                    && ("http".equals(scheme) || "https".equals(scheme))
-                    ? uri : null;
-        } catch (RuntimeException ex) {
-            return null;
-        }
     }
 
     private static String safeMessage(Exception ex) {

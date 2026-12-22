@@ -18,7 +18,6 @@ DEFINITION = ProviderDefinition(
     default_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
     api_key_env_var="GEMINI_API_KEY",
     base_url_env_var="GEMINI_BASE_URL",
-    label="Gemini",
 )
 
 

@@ -169,8 +169,8 @@ function ChatHealthBanner({ reindex }) {
         <Notice key="indexing" tone="info" icon={Loader2} title="Indexing your endpoints…">
           <p>
             Ingestion is running now. You can already ask — answers come from
-            the previous index and may be incomplete until it finishes. Watch
-            the Knowledge index status above.
+            the previous index and may be incomplete until it finishes. This
+            banner clears when indexing is done.
           </p>
         </Notice>,
       )

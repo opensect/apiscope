@@ -5,6 +5,11 @@ value — all path/query params and, recursively, every known body
 field (nested objects complete, arrays non-empty). Anything less is
 rejected as invalid rather than silently gap-filled, because there
 is no fallback generator. Headers are exempt.
+
+Decision (kept deliberately): optional query params and body
+fields marked not-required must still carry values — completeness
+means every known input is filled, which is what the prompt asks
+the model for and what makes the generated request usable as-is.
 """
 
 from __future__ import annotations

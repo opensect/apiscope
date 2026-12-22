@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, RefreshCw, Search, X } from 'lucide-react'
 import { useLlmModels } from '../../hooks/useLlmModels'
+import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
 import { providerLabel } from '../../constants/providers'
 import ModelRow from './ModelRow'
 import { aiServiceErrorCopy, describeAiService } from '../../utils/aiService'
@@ -19,42 +20,14 @@ export default function ModelCatalogPanel({ providers, aiService, onClose }) {
   const { phase, data, error, retry } = useLlmModels(provider, true)
   const closeRef = useRef(null)
   const dialogRef = useRef(null)
-  const onCloseRef = useRef(onClose)
-  useLayoutEffect(() => {
-    onCloseRef.current = onClose
-  })
 
   // Focus once on mount, trap Tab inside, restore focus on unmount.
-  // (Deliberately not keyed on onClose: status polls must not refocus.)
-  useEffect(() => {
-    const previouslyFocused = document.activeElement
-    closeRef.current?.focus()
-    const onKey = (event) => {
-      if (event.key === 'Escape') {
-        onCloseRef.current()
-        return
-      }
-      if (event.key !== 'Tab' || !dialogRef.current) return
-      const focusable = dialogRef.current.querySelectorAll(
-        'button, input, [href], [tabindex]:not([tabindex="-1"])',
-      )
-      if (focusable.length === 0) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      previouslyFocused?.focus?.()
-    }
-  }, [])
+  // (Status polls must not refocus: the hook reads onEscape by ref.)
+  useDialogFocusTrap({
+    dialogRef,
+    initialFocusRef: closeRef,
+    onEscape: onClose,
+  })
 
   const visibleModels = useMemo(() => {
     if (!data) return []

@@ -26,7 +26,7 @@ from .llm.usage import UsageRecorder
 from .mock.service import MockDataService
 from .observability import Metrics
 from .retrieval.service import RetrievalService
-from .settings import Settings
+from .settings import Settings, non_loopback_warning
 from .transport import SharedHttpClient, as_http_client
 from .watchdog import watch_parent
 
@@ -57,7 +57,12 @@ class Services:
             and not self.index.loading
 
     async def start(self) -> None:
+        warning = non_loopback_warning(self.settings)
+        if warning:
+            log.warning("%s", warning)
         self._started = True
+        self._stopping = False
+        self.http.reopen()  # explicit restart after a stop
         await self.index.start()
         if self.settings.parent_pid is not None \
                 and self._watchdog is None:
@@ -87,15 +92,23 @@ def build_services(settings: Settings, transport=None) -> Services:
         transport,
         max_concurrency=settings.llm_max_concurrency,
         max_connections=settings.llm_max_connections,
-        metrics=metrics)
+        metrics=metrics,
+        max_response_bytes=settings.llm_max_response_bytes,
+        max_stream_line_bytes=settings.llm_max_stream_line_bytes,
+        max_stream_total_bytes=settings.llm_max_stream_total_bytes)
     usage = UsageRecorder(max_entries=settings.llm_usage_max_entries)
     embedding_cache = EmbeddingCache(
         max_entries=settings.embedding_cache_max_entries,
         metrics=metrics)
     runtime = RuntimeLlmConfig(settings, usage, transport=http,
                                embedding_cache=embedding_cache)
-    index = IndexService(runtime, SqliteVecStore(settings.vector_db_path),
-                         metrics=metrics)
+    index = IndexService(
+        runtime,
+        SqliteVecStore(
+            settings.vector_db_path,
+            quarantine_retention=settings.vector_db_quarantine_retention),
+        metrics=metrics,
+        embedding_concurrency=settings.llm_max_concurrency)
     retrieval = RetrievalService(settings, runtime, vector_index=index)
     chat = ChatService(settings, runtime, index, retrieval)
     return Services(

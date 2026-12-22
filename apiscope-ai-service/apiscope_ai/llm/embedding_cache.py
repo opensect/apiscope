@@ -52,37 +52,61 @@ class EmbeddingCache:
         return len(self._entries)
 
     async def get_or_embed(self, identity: str, text: str,
-                           embed) -> EmbedResult:
-        """Return a cached/coalesced vector or call ``embed()`` once."""
+                           embed, *, force: bool = False,
+                           record_tokens: bool = True) -> EmbedResult:
+        """Return a cached/coalesced vector or call ``embed()`` once.
+
+        ``force`` (reindex bypass) skips the cache read but still
+        coalesces with an in-flight call and refreshes the cache
+        with the fresh vector. The in-flight task's done-callback
+        owns inflight cleanup and caching, so cancelling the leader
+        (or any follower) neither loses the result nor leaks the
+        in-flight entry.
+        """
         if not self.enabled:
             return await embed()
         key = (identity,
                hashlib.sha256(text.encode("utf-8")).hexdigest())
-        cached = self._entries.get(key)
-        if cached is not None:
-            self._entries.move_to_end(key)
-            self._record(hit=True)
-            # Tokens were reported by the original call; a hit must
-            # not double-count them.
-            return EmbedResult(vector=list(cached), tokens=None)
+        if not force:
+            cached = self._entries.get(key)
+            if cached is not None:
+                self._entries.move_to_end(key)
+                self._record(hit=True)
+                # Tokens were reported by the original call; a hit
+                # must not double-count them.
+                return EmbedResult(vector=list(cached), tokens=None)
         task = self._inflight.get(key)
         if task is not None:
             self._record(hit=True, coalesced=True)
             result = await asyncio.shield(task)
-            return EmbedResult(vector=list(result.vector), tokens=None)
+            return EmbedResult(
+                vector=list(result.vector), tokens=result.tokens,
+                coalesced=True,
+                tokens_recorded=result.tokens_recorded)
         self._record(hit=False)
-        task = asyncio.ensure_future(embed())
+        task = asyncio.ensure_future(self._run(embed, record_tokens))
         self._inflight[key] = task
-        try:
-            result = await asyncio.shield(task)
-        except BaseException:
-            if self._inflight.get(key) is task:
-                del self._inflight[key]
-            raise
+        task.add_done_callback(
+            lambda done, k=key: self._on_done(k, done))
+        result = await asyncio.shield(task)
+        return result
+
+    @staticmethod
+    async def _run(embed, record_tokens: bool) -> EmbedResult:
+        result = await embed()
+        return EmbedResult(vector=list(result.vector),
+                           tokens=result.tokens,
+                           tokens_recorded=record_tokens)
+
+    def _on_done(self, key, task: asyncio.Task) -> None:
         if self._inflight.get(key) is task:
             del self._inflight[key]
-        self._store(key, tuple(result.vector))
-        return result
+        if task.cancelled():
+            return
+        error = task.exception()  # retrieved: never "never retrieved"
+        if error is not None:
+            return  # failures are never cached
+        self._store(key, tuple(task.result().vector))
 
     def _store(self, key: tuple[str, str],
                vector: tuple[float, ...]) -> None:
@@ -114,12 +138,18 @@ class CachingEmbeddingClient:
     async def embed(self, text: str,
                     record_tokens: bool = True,
                     bypass_cache: bool = False) -> EmbedResult:
-        if bypass_cache:
-            # Force reindex: honestly re-embed via the provider
-            # (and refresh nothing in the cache).
-            return await self._delegate.embed(
-                text, record_tokens=record_tokens)
-        return await self._cache.get_or_embed(
+        result = await self._cache.get_or_embed(
             self._identity, text,
             lambda: self._delegate.embed(
-                text, record_tokens=record_tokens))
+                text, record_tokens=record_tokens),
+            force=bypass_cache, record_tokens=record_tokens)
+        if result.coalesced:
+            # Count the follower as a request; attribute the tokens
+            # to it only when the leader did not record them and
+            # this caller asked for token recording.
+            record = getattr(self._delegate, "record_coalesced", None)
+            if record is not None:
+                record(result.tokens if record_tokens
+                       and not result.tokens_recorded else None)
+            return EmbedResult(vector=result.vector, tokens=None)
+        return result

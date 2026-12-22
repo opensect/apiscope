@@ -3,9 +3,13 @@
 Port of Java ``LlmModelCatalogService`` and the starter catalogues:
 the requested provider need not be the selected one (with only
 ``GEMINI_API_KEY`` set, ``?provider=gemini`` lists Gemini models).
-Keys resolve entered → runtime → configured side → provider env →
-``APISCOPE_LLM_API_KEY``; an entered key is used for one upstream
-call only — never stored, logged or returned, and never in a URL.
+Key and base URL always resolve as a pair from the same source for
+exactly the requested provider (entered → runtime override side →
+configured side → provider env); the generic
+``APISCOPE_LLM_API_KEY``/base URL belong to the selected provider
+only and are never sent to another provider's host. An entered key
+is used for one upstream call only — never stored, logged or
+returned, and never in a URL.
 Models are sorted chat-capable first, then embedding-only, then the
 rest, A–Z by id, with configured-model markers applied.
 """
@@ -18,6 +22,7 @@ from urllib.parse import quote
 
 from ..observability import Metrics
 from ..providers import registry
+from ..providers.openai_compatible import endpoint_url, join_url
 from ..settings import Settings
 from . import catalog_parsers
 from .catalog_http import ModelCatalogError, catalog_get
@@ -52,7 +57,7 @@ def gemini_native_models_endpoint(base_url: Optional[str]) -> str:
 async def _list_ollama(base_url: str, api_key: Optional[str],
                        timeout: int, page_size: int,
                        transport) -> list[dict]:
-    body = await catalog_get(_trim_base(base_url) + "/api/tags", {},
+    body = await catalog_get(join_url(base_url, "api/tags"), {},
                              timeout, "Ollama", transport)
     return catalog_parsers.parse_ollama(body)
 
@@ -64,11 +69,11 @@ async def _list_openai_compatible(label: str, base_url: str,
     if not api_key or not api_key.strip():
         raise ModelCatalogError(
             ModelCatalogError.NOT_CONFIGURED,
-            f"No {label} API key is configured — set "
-            "APISCOPE_LLM_API_KEY or the provider's API-key environment "
-            "variable, then try again.")
+            f"No {label} API key is configured — set the provider's "
+            "API-key environment variable (APISCOPE_LLM_API_KEY only "
+            "applies to the selected provider), then try again.")
     body = await catalog_get(
-        _trim_base(base_url) + "/models",
+        endpoint_url(base_url, "models"),
         {"Authorization": f"Bearer {api_key}"}, timeout, label, transport)
     return catalog_parsers.parse_openai_compatible(body, label)
 
@@ -80,14 +85,17 @@ async def _list_gemini(base_url: str, api_key: Optional[str],
     if not api_key or not api_key.strip():
         raise ModelCatalogError(
             ModelCatalogError.NOT_CONFIGURED,
-            "No Gemini API key is configured — set APISCOPE_LLM_API_KEY "
-            "or the GEMINI_API_KEY environment variable, then try again.")
+            "No Gemini API key is configured — set the GEMINI_API_KEY "
+            "environment variable (APISCOPE_LLM_API_KEY only applies "
+            "to the selected provider), then try again.")
     endpoint = gemini_native_models_endpoint(base_url)
     headers = {"x-goog-api-key": api_key}
     page_size = max(1, min(1000, page_size))
     # One overall deadline for the whole pagination, not per page.
     deadline = time.monotonic() + max(1, timeout)
     models: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_tokens: set[str] = set()
     page_token: Optional[str] = None
     for _ in range(GEMINI_MAX_PAGES):
         remaining = deadline - time.monotonic()
@@ -100,13 +108,21 @@ async def _list_gemini(base_url: str, api_key: Optional[str],
         url = f"{endpoint}?pageSize={page_size}"
         if page_token:
             url += f"&pageToken={quote(page_token, safe='')}"
-        body = await catalog_get(url, headers,
-                                 max(1, int(remaining + 0.999)),
+        body = await catalog_get(url, headers, remaining,
                                  "Gemini", transport)
         page_models, page_token = catalog_parsers.parse_gemini_page(body)
-        models.extend(page_models)
+        for model in page_models:
+            if model["id"] not in seen_ids:
+                seen_ids.add(model["id"])
+                models.append(model)
         if page_token is None:
             return models
+        if page_token in seen_tokens:
+            raise ModelCatalogError(
+                ModelCatalogError.UPSTREAM_ERROR,
+                "Gemini returned a repeating model-list page — "
+                "try again shortly.")
+        seen_tokens.add(page_token)
     raise ModelCatalogError(
         ModelCatalogError.UPSTREAM_ERROR,
         "Gemini returned too many model pages to list safely — "
@@ -181,25 +197,16 @@ class ModelCatalogService:
         embedding_side = provider in (
             initial.embedding.provider,
             runtime.effective_embedding_side().provider)
-        api_key = self._first(
-            entered_api_key,
-            runtime.api_key_for_model_listing(provider),
-            self._resolve_key(definition, chat_side, embedding_side))
+        api_key, base_url = self._resolve_key_and_base(
+            provider, definition, entered_api_key)
         if definition.api_key_required and api_key is None:
             raise ModelCatalogError(
                 ModelCatalogError.NOT_CONFIGURED,
                 f"No API key is set for {provider} — enter one in the "
                 f"LLM settings, or set {definition.api_key_env_var} "
-                "(or APISCOPE_LLM_API_KEY) and restart the AI service, "
-                "then try again.")
-        if chat_side and initial.chat.base_url:
-            base_url = initial.chat.base_url
-        elif embedding_side and initial.embedding.base_url:
-            base_url = initial.embedding.base_url
-        else:
-            base_url = self._first(
-                settings.env_value(definition.base_url_env_var),
-                definition.default_base_url)
+                "and restart the AI service, then try again. "
+                "(APISCOPE_LLM_API_KEY only applies to the selected "
+                "provider.)")
 
         catalog = _CATALOGS[provider]
 
@@ -226,9 +233,13 @@ class ModelCatalogService:
             configured_embedding = initial.embedding.model
 
         marked = []
+        seen_ids: set[str] = set()
         for model in models or []:
             if not model.get("id") or not str(model["id"]).strip():
                 continue
+            if model["id"] in seen_ids:
+                continue
+            seen_ids.add(model["id"])
             marked.append({
                 **model,
                 "configuredChat": same_model(model["id"], configured_chat),
@@ -255,21 +266,49 @@ class ModelCatalogService:
                 "API key set.")
         return provider
 
-    def _resolve_key(self, definition, chat_side: bool,
-                     embedding_side: bool) -> Optional[str]:
+    def _resolve_key_and_base(self, provider, definition,
+                              entered_api_key):
+        """(key, base_url) from one source, for this provider only.
+
+        A key is never paired with a base URL configured for a
+        different provider: the generic APISCOPE_LLM_* values ride
+        along only inside the initial sides of the selected
+        provider, which is exactly where they belong.
+        """
+        settings = self._settings
+        runtime = self._runtime
+        initial = runtime.initial_sides()
+        provider_base = self._first(
+            settings.env_value(definition.base_url_env_var),
+            definition.default_base_url)
+        if entered_api_key and entered_api_key.strip():
+            for side in (runtime.effective_chat_side(),
+                         runtime.effective_embedding_side(),
+                         initial.chat, initial.embedding):
+                if side.provider == provider and side.base_url:
+                    return entered_api_key.strip(), side.base_url
+            return entered_api_key.strip(), provider_base
+        override = runtime.model_listing_side(provider)
+        if override is not None and (
+                override.api_key or not definition.api_key_required):
+            return override.api_key, override.base_url or provider_base
+        for side in (initial.chat, initial.embedding):
+            if side.provider == provider and (
+                    side.api_key or not definition.api_key_required):
+                return side.api_key, side.base_url or provider_base
         if not definition.api_key_required:
-            return None
-        initial = self._runtime.initial_sides()
-        if chat_side and initial.chat.api_key:
-            return initial.chat.api_key
-        if embedding_side and initial.embedding.api_key:
-            return initial.embedding.api_key
-        from_env = self._settings.env_value(definition.api_key_env_var)
+            return None, provider_base
+        from_env = settings.env_value(definition.api_key_env_var)
         if from_env:
-            return from_env
-        # Honour APISCOPE_LLM_API_KEY even for a non-selected provider,
-        # as the not-configured message promises.
-        return self._settings.llm_api_key
+            return from_env, provider_base
+        if provider == settings.llm_provider and settings.llm_api_key:
+            return settings.llm_api_key, self._first(
+                settings.llm_base_url, provider_base)
+        if provider == settings.llm_embedding_provider \
+                and settings.llm_embedding_api_key:
+            return settings.llm_embedding_api_key, self._first(
+                settings.llm_embedding_base_url, provider_base)
+        return None, provider_base
 
     @staticmethod
     def _first(*values: Optional[str]) -> Optional[str]:

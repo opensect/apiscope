@@ -10,6 +10,7 @@ one registry line.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import AsyncIterator, Optional, Protocol
 
 
@@ -23,7 +24,6 @@ class ProviderDefinition:
     default_base_url: str
     api_key_env_var: Optional[str]  # None = no key needed
     base_url_env_var: Optional[str]
-    label: str  # display name for plain-English errors, e.g. "OpenAI"
 
     @property
     def supports_embedding(self) -> bool:
@@ -55,10 +55,16 @@ class Side:
         return self.provider is not None and self.problem is None
 
     def identity(self) -> str:
-        """Embedding identity recorded in the vector-store marker."""
+        """Embedding identity recorded in the vector-store marker.
+
+        Includes the base URL: the same provider+model name served
+        from a different host can produce a different vector space,
+        so a base-URL change must re-embed like a model change.
+        """
         provider = self.provider or "none"
         model = (self.model or "").strip() or "unknown"
-        return f"{provider}|{model}"
+        base = (self.base_url or "").strip().rstrip("/")
+        return f"{provider}|{model}|{base}"
 
 
 @dataclass(frozen=True)
@@ -84,6 +90,23 @@ class ChatResult:
 @dataclass(frozen=True)
 class EmbedResult:
     vector: list[float]
+    tokens: Optional[Tokens] = None
+    # Internal attribution for request coalescing: a coalesced
+    # follower knows whether the leader already recorded the tokens.
+    coalesced: bool = False
+    tokens_recorded: bool = False
+
+
+@dataclass(frozen=True)
+class StreamChunk:
+    """One streamed piece: text plus any usage reported with it.
+
+    Token attribution travels with the stream itself; there is no
+    shared ``last_stream_tokens`` state for concurrent streams on
+    one client to race over. A usage-only final chunk has empty text.
+    """
+
+    text: str = ""
     tokens: Optional[Tokens] = None
 
 
@@ -113,10 +136,7 @@ class ChatClient(Protocol):
                        question: str) -> ChatResult: ...
 
     def stream(self, system_template: str, context: str,
-               question: str) -> AsyncIterator[str]: ...
-
-    @property
-    def last_stream_tokens(self) -> Optional[Tokens]: ...
+               question: str) -> AsyncIterator[StreamChunk]: ...
 
 
 class EmbeddingClient(Protocol):
@@ -133,11 +153,41 @@ def render_system_prompt(template: str, context: str) -> str:
     return template.replace("{context}", context)
 
 
+MAX_REPORTED_TOKENS = 10 ** 12
+MAX_EMBEDDING_DIMENSION = 16384
+
+
 def as_int(value: object) -> Optional[int]:
+    """Provider-reported count: clamped to a sane non-negative range."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
+        return max(0, min(MAX_REPORTED_TOKENS, value))
+    if isinstance(value, float) and math.isfinite(value) \
+            and value.is_integer():
+        return max(0, min(MAX_REPORTED_TOKENS, int(value)))
     return None
+
+
+def validate_vector(value: object, provider: str) -> list[float]:
+    """A usable embedding vector, or ProviderError.
+
+    Rejects missing/non-numeric entries, NaN/Inf, the zero vector
+    (cosine is undefined for it) and absurd dimensions.
+    """
+    if not isinstance(value, list) or not value:
+        raise ProviderError(provider, detail="embedding vector missing")
+    if len(value) > MAX_EMBEDDING_DIMENSION:
+        raise ProviderError(provider,
+                            detail="embedding vector dimension too large")
+    vector: list[float] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ProviderError(provider, detail="embedding vector invalid")
+        number = float(item)
+        if not math.isfinite(number):
+            raise ProviderError(provider, detail="embedding vector invalid")
+        vector.append(number)
+    if all(number == 0.0 for number in vector):
+        raise ProviderError(provider, detail="embedding vector is zero")
+    return vector

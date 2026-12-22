@@ -41,7 +41,15 @@ final class PeerEndpointParser {
 
     private final ObjectMapper mapper = new ObjectMapper();
 
+    /** Parsed endpoints plus whether any cap truncated the payload. */
+    record Result(List<ApiEndpointMetadata> endpoints, boolean truncated) {}
+
     List<ApiEndpointMetadata> parse(byte[] body, PeerConfig peer)
+            throws PeerFetchException {
+        return parseWithStatus(body, peer).endpoints();
+    }
+
+    Result parseWithStatus(byte[] body, PeerConfig peer)
             throws PeerFetchException {
         JsonNode root;
         try {
@@ -55,16 +63,20 @@ final class PeerEndpointParser {
         if (array == null) {
             throw new PeerFetchException("The peer did not return an endpoint list.");
         }
+        AtomicInteger truncated = new AtomicInteger();
+        if (array.size() > MAX_ENDPOINTS) truncated.incrementAndGet();
         List<ApiEndpointMetadata> endpoints = new ArrayList<>();
         for (JsonNode node : array) {
             if (endpoints.size() >= MAX_ENDPOINTS) break;
-            ApiEndpointMetadata endpoint = parseEndpoint(node, peer);
+            ApiEndpointMetadata endpoint = parseEndpoint(node, peer,
+                    truncated);
             if (endpoint != null) endpoints.add(endpoint);
         }
-        return List.copyOf(endpoints);
+        return new Result(List.copyOf(endpoints), truncated.get() > 0);
     }
 
-    private ApiEndpointMetadata parseEndpoint(JsonNode node, PeerConfig peer) {
+    private ApiEndpointMetadata parseEndpoint(JsonNode node, PeerConfig peer,
+                                              AtomicInteger truncated) {
         if (node == null || !node.isObject()) return null;
         // Identity fields are never truncated: an oversized path or
         // method would silently point at the wrong endpoint, so the
@@ -86,24 +98,24 @@ final class PeerEndpointParser {
         return new ApiEndpointMetadata(
                 path,
                 method,
-                orDefault(text(node, "controllerName", MAX_NAME_LENGTH), "UnknownController"),
-                text(node, "controllerPackage", MAX_NAME_LENGTH),
-                orDefault(text(node, "methodName", MAX_NAME_LENGTH), "unknown"),
-                orDefault(text(node, "description", MAX_DESCRIPTION_LENGTH), ""),
-                stringList(node, "pathParams"),
-                stringList(node, "requiredQueryParams"),
-                stringList(node, "optionalQueryParams"),
-                text(node, "requestBodyType", MAX_TYPE_LENGTH),
-                fields(node.path("requestBodyFields"), 0, fieldBudget),
-                text(node, "responseType", MAX_TYPE_LENGTH),
+                orDefault(text(node, "controllerName", MAX_NAME_LENGTH, truncated), "UnknownController"),
+                text(node, "controllerPackage", MAX_NAME_LENGTH, truncated),
+                orDefault(text(node, "methodName", MAX_NAME_LENGTH, truncated), "unknown"),
+                orDefault(text(node, "description", MAX_DESCRIPTION_LENGTH, truncated), ""),
+                stringList(node, "pathParams", truncated),
+                stringList(node, "requiredQueryParams", truncated),
+                stringList(node, "optionalQueryParams", truncated),
+                text(node, "requestBodyType", MAX_TYPE_LENGTH, truncated),
+                fields(node.path("requestBodyFields"), 0, fieldBudget, truncated),
+                text(node, "responseType", MAX_TYPE_LENGTH, truncated),
                 node.path("deprecated").asBoolean(false),
                 node.path("authRequired").asBoolean(false),
                 peer.fallbackServiceName(),
-                stringList(node, "consumes"),
-                stringList(node, "produces"),
-                params(node.path("headerParams")),
-                params(node.path("cookieParams")),
-                fields(node.path("responseFields"), 0, fieldBudget));
+                stringList(node, "consumes", truncated),
+                stringList(node, "produces", truncated),
+                params(node.path("headerParams"), truncated),
+                params(node.path("cookieParams"), truncated),
+                fields(node.path("responseFields"), 0, fieldBudget, truncated));
     }
 
     private boolean isValidPath(String path) {
@@ -113,34 +125,40 @@ final class PeerEndpointParser {
     }
 
     private List<RequestBodyField> fields(JsonNode array, int depth,
-                                          AtomicInteger budget) {
-        if (array == null || !array.isArray() || depth > MAX_FIELD_DEPTH) {
+                                          AtomicInteger budget,
+                                          AtomicInteger truncated) {
+        if (array == null || !array.isArray()) return List.of();
+        if (depth > MAX_FIELD_DEPTH) {
+            if (!array.isEmpty()) truncated.incrementAndGet();
             return List.of();
         }
+        if (array.size() > MAX_LIST_ITEMS) truncated.incrementAndGet();
         List<RequestBodyField> fields = new ArrayList<>();
         for (JsonNode node : array) {
             if (fields.size() >= MAX_LIST_ITEMS || budget.get() <= 0) break;
             if (!node.isObject()) continue;
-            String name = text(node, "name", MAX_NAME_LENGTH);
+            String name = text(node, "name", MAX_NAME_LENGTH, truncated);
             if (name == null || name.isBlank()) continue;
             budget.decrementAndGet();
             fields.add(new RequestBodyField(
                     name.trim(),
-                    orDefault(text(node, "type", MAX_TYPE_LENGTH), "Object"),
-                    fields(node.path("fields"), depth + 1, budget),
+                    orDefault(text(node, "type", MAX_TYPE_LENGTH, truncated), "Object"),
+                    fields(node.path("fields"), depth + 1, budget, truncated),
                     node.path("required").asBoolean(false),
-                    stringList(node, "constraints")));
+                    stringList(node, "constraints", truncated)));
         }
         return List.copyOf(fields);
     }
 
-    private List<ParamInfo> params(JsonNode array) {
+    private List<ParamInfo> params(JsonNode array,
+                                   AtomicInteger truncated) {
         if (array == null || !array.isArray()) return List.of();
+        if (array.size() > MAX_LIST_ITEMS) truncated.incrementAndGet();
         List<ParamInfo> params = new ArrayList<>();
         for (JsonNode node : array) {
             if (params.size() >= MAX_LIST_ITEMS) break;
             if (!node.isObject()) continue;
-            String name = text(node, "name", MAX_NAME_LENGTH);
+            String name = text(node, "name", MAX_NAME_LENGTH, truncated);
             if (name == null || name.isBlank()) continue;
             params.add(new ParamInfo(name.trim(),
                     node.path("required").asBoolean(false)));
@@ -148,14 +166,16 @@ final class PeerEndpointParser {
         return List.copyOf(params);
     }
 
-    private List<String> stringList(JsonNode node, String field) {
+    private List<String> stringList(JsonNode node, String field,
+                                    AtomicInteger truncated) {
         JsonNode array = node.path(field);
         if (!array.isArray()) return List.of();
+        if (array.size() > MAX_LIST_ITEMS) truncated.incrementAndGet();
         List<String> values = new ArrayList<>();
         for (JsonNode item : array) {
             if (values.size() >= MAX_LIST_ITEMS) break;
             if (!item.isTextual()) continue;
-            String value = clean(item.asText(), MAX_NAME_LENGTH);
+            String value = clean(item.asText(), MAX_NAME_LENGTH, truncated);
             if (value != null && !value.isBlank()) values.add(value.trim());
         }
         return List.copyOf(values);
@@ -163,18 +183,28 @@ final class PeerEndpointParser {
 
     /** Text field value cleaned and capped; null when absent or not text. */
     private String text(JsonNode node, String field, int maxLength) {
-        JsonNode value = node.path(field);
-        return value.isTextual() ? clean(value.asText(), maxLength) : null;
+        return text(node, field, maxLength, null);
     }
 
-    private String clean(String value, int maxLength) {
+    private String text(JsonNode node, String field, int maxLength,
+                        AtomicInteger truncated) {
+        JsonNode value = node.path(field);
+        return value.isTextual()
+                ? clean(value.asText(), maxLength, truncated) : null;
+    }
+
+    private String clean(String value, int maxLength,
+                         AtomicInteger truncated) {
         if (value == null) return null;
         StringBuilder cleaned = new StringBuilder(value.length());
         value.chars().forEach(ch -> cleaned.append(
                 Character.isISOControl(ch) ? ' ' : (char) ch));
         String result = cleaned.toString();
-        return result.length() > maxLength
-                ? result.substring(0, maxLength) : result;
+        if (result.length() > maxLength) {
+            if (truncated != null) truncated.incrementAndGet();
+            return result.substring(0, maxLength);
+        }
+        return result;
     }
 
     private String orDefault(String value, String fallback) {

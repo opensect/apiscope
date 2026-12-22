@@ -30,7 +30,18 @@ public final class PeerEndpointClient {
         this.transport = transport;
     }
 
+    /** Fetched endpoints plus whether parser caps truncated them. */
+    public record FetchResult(List<ApiEndpointMetadata> endpoints,
+                              boolean truncated) {}
+
     public List<ApiEndpointMetadata> fetchEndpoints(
+            PeerConfig peer, String peerToken, Duration timeout,
+            int maxResponseBytes) throws PeerFetchException {
+        return fetch(peer, peerToken, timeout, maxResponseBytes)
+                .endpoints();
+    }
+
+    public FetchResult fetch(
             PeerConfig peer, String peerToken, Duration timeout, int maxResponseBytes)
             throws PeerFetchException {
         if (PeerConfigParser.validBaseUrl(peer.baseUrl()) == null) {
@@ -63,6 +74,8 @@ public final class PeerEndpointClient {
             throw new PeerFetchException(
                     "The peer response was larger than the configured limit.");
         }
-        return parser.parse(body, peer);
+        PeerEndpointParser.Result result =
+                parser.parseWithStatus(body, peer);
+        return new FetchResult(result.endpoints(), result.truncated());
     }
 }

@@ -33,8 +33,14 @@ import java.util.Optional;
  * refused, while loopback callers (the local UI) are unaffected. With no
  * peer token configured the endpoint keeps its existing behaviour.</p>
  *
- * <p>Denials are HTTP 403 with a JSON {@code {"error": "..."}} body naming
- * the fix. Token values are never logged or returned.</p>
+ * <p>Denials are HTTP 403 with a JSON {@code {"error": "...", "kind":
+ * "..."}} body naming the fix. Token values are never logged or
+ * returned.</p>
+ *
+ * <p>It also rejects cross-site browser POSTs to the whole
+ * {@code /apiscope/api/**} surface ({@link CrossSiteRequestGuard}):
+ * loopback trust would otherwise let any website the operator visits
+ * drive the protected endpoints via CSRF/DNS rebinding.</p>
  */
 public class ProtectedEndpointInterceptor implements HandlerInterceptor {
 
@@ -66,6 +72,26 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
                              HttpServletResponse response,
                              Object handler) throws Exception {
         String path = RequestPaths.pathWithinApp(request);
+        if ("POST".equalsIgnoreCase(request.getMethod())
+                && path.startsWith("/apiscope/api/")
+                && CrossSiteRequestGuard.isCrossSite(request,
+                        settings.allowedOrigins())
+                && !adminTokenChecker.matches(request.getHeader(
+                        ProtectedEndpoints.ADMIN_TOKEN_HEADER))) {
+            // CSRF/DNS-rebinding: a browser POST from another origin
+            // arrives from loopback and would pass the policy below.
+            log.warn("[APIScope] Blocked cross-site POST {} (browser "
+                    + "Origin/Sec-Fetch-Site did not match this app).",
+                    path);
+            deny(response, "This APIScope action was blocked because "
+                    + "the request came from a different website "
+                    + "(cross-site POST). Open APIScope from this app's "
+                    + "own address, or send a valid "
+                    + ProtectedEndpoints.ADMIN_TOKEN_HEADER
+                    + " header from your own client.",
+                    "cross-site-request");
+            return false;
+        }
         Optional<ProtectedEndpoints.Group> group =
                 ProtectedEndpoints.groupFor(request.getMethod(), path);
         if (group.isPresent()) {
@@ -94,7 +120,7 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
                         + "caller (no valid {} header).",
                 request.getMethod(), path,
                 ProtectedEndpoints.ADMIN_TOKEN_HEADER);
-        deny(response, ProtectionPolicy.denialMessage(group));
+        deny(response, ProtectionPolicy.denialMessage(group), "forbidden");
         return false;
     }
 
@@ -129,15 +155,17 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
                 + PeerEndpointClient.PEER_TOKEN_HEADER + " header (peer services "
                 + "do this automatically), send a valid "
                 + ProtectedEndpoints.ADMIN_TOKEN_HEADER + " header, or log in to "
-                + "this app first.");
+                + "this app first.", "forbidden");
         return false;
     }
 
-    private void deny(HttpServletResponse response, String message)
-            throws IOException {
+    private void deny(HttpServletResponse response, String message,
+                      String kind) throws IOException {
         response.setStatus(HttpStatus.FORBIDDEN.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.getWriter().write(
-                "{\"error\":\"" + JsonEscapes.escape(message) + "\"}");
+                "{\"error\":\"" + JsonEscapes.escape(message)
+                        + "\",\"kind\":\"" + JsonEscapes.escape(kind)
+                        + "\"}");
     }
 }

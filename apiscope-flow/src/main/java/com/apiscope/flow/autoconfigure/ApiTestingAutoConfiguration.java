@@ -46,7 +46,8 @@ public class ApiTestingAutoConfiguration {
             @Value("${apiscope.testing.connect-timeout-seconds:5}") long connectTimeoutSeconds,
             @Value("${apiscope.testing.read-timeout-seconds:30}") long readTimeoutSeconds,
             @Value("${apiscope.testing.max-request-body-chars:100000}") int maxRequestBodyChars,
-            @Value("${apiscope.testing.max-response-kb:256}") int maxResponseKb) {
+            @Value("${apiscope.testing.max-response-kb:256}") int maxResponseKb,
+            @Value("${apiscope.testing.execution-timeout-seconds:60}") long executionTimeoutSeconds) {
         SimpleClientHttpRequestFactory requestFactory =
                 new SimpleClientHttpRequestFactory() {
                     @Override
@@ -67,7 +68,8 @@ public class ApiTestingAutoConfiguration {
                 .build();
         return new DefaultTestingExecutor(restClient, new FlowUrlBuilder(environment),
                 (int) clamp(maxRequestBodyChars, 1_000, 1_000_000),
-                (int) clamp(maxResponseKb, 1, 8192) * 1024);
+                (int) clamp(maxResponseKb, 1, 8192) * 1024,
+                clamp(executionTimeoutSeconds, 1, 300) * 1000L);
     }
 
     @Bean

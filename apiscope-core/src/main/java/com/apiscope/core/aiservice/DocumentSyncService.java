@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Pushes scanned endpoint documents to the AI service
@@ -61,6 +62,15 @@ public class DocumentSyncService {
     private List<EndpointDocuments.Document> lastDocuments;
     private String lastFingerprint;
     private int attempt;
+    /** Monotonic set generation; only the newest set may be written. */
+    private long generation;
+    private long pendingGeneration;
+    /**
+     * Single writer: background sync and manual reindex never write
+     * to the AI service concurrently, so an older set cannot land
+     * after a newer one.
+     */
+    private final ReentrantLock writeLock = new ReentrantLock();
     private ScheduledFuture<?> scheduled;
     private ScheduledFuture<?> reconcileScheduled;
 
@@ -103,11 +113,36 @@ public class DocumentSyncService {
         List<EndpointDocuments.Document> documents =
                 EndpointDocuments.toDocuments(
                         endpoints == null ? List.of() : endpoints);
+        if (documents.isEmpty()) {
+            // A background sync must never wipe the index: an empty
+            // scan (startup race, scan failure, peers not fetched
+            // yet) is not evidence that every endpoint vanished.
+            // Clearing is explicit via clearDocuments() from a manual
+            // reindex only.
+            log.warn("[APIScope] No endpoints to sync; the existing AI "
+                    + "index was left as is.");
+            return;
+        }
+        queueSync(documents);
+    }
+
+    /**
+     * Explicitly clears the AI index (manual reindex when the
+     * aggregated set is genuinely empty). This is the only path that
+     * syncs an empty set.
+     */
+    public void clearDocuments() {
+        if (!client.enabled()) return;
+        queueSync(List.of());
+    }
+
+    private void queueSync(List<EndpointDocuments.Document> documents) {
         String fingerprint = EndpointDocuments.fingerprint(documents);
         synchronized (lock) {
             lastDocuments = documents;
             lastFingerprint = fingerprint;
             scheduleReconcileLocked();
+            generation++;
             if (fingerprint.equals(syncedFingerprint)
                     && pendingDocuments == null) {
                 return;
@@ -116,10 +151,30 @@ public class DocumentSyncService {
                     && !fingerprint.equals(pendingFingerprint);
             pendingDocuments = documents;
             pendingFingerprint = fingerprint;
+            pendingGeneration = generation;
             if (replacing) attempt = 0;
-            if (scheduled == null || scheduled.isDone()) {
+            scheduleAttemptLocked();
+        }
+    }
+
+    private void scheduleAttemptLocked() {
+        scheduleAttemptLocked(false);
+    }
+
+    /**
+     * Schedules an attempt (lock held). {@code force} queues a fresh
+     * attempt even while the current one is running — the executor
+     * is single-threaded, so it runs right after; without it a set
+     * that arrived mid-attempt would never be tried.
+     */
+    private void scheduleAttemptLocked(boolean force) {
+        if (force || scheduled == null || scheduled.isDone()) {
+            try {
                 scheduled = executor.schedule(this::attemptSync, 0,
                         TimeUnit.SECONDS);
+            } catch (java.util.concurrent.RejectedExecutionException ex) {
+                // Shutting down; nothing to sync into.
+                scheduled = null;
             }
         }
     }
@@ -142,13 +197,26 @@ public class DocumentSyncService {
         List<EndpointDocuments.Document> documents =
                 EndpointDocuments.toDocuments(endpoints);
         String fingerprint = EndpointDocuments.fingerprint(documents);
-        client.syncDocuments(documents, fingerprint, true);
+        long reindexGeneration;
+        synchronized (lock) {
+            // Supersedes any queued background set: when that attempt
+            // runs it will see its generation is stale and skip,
+            // instead of overwriting this newer reindex.
+            reindexGeneration = ++generation;
+        }
+        writeLock.lock();
+        try {
+            client.syncDocuments(documents, fingerprint, true);
+        } finally {
+            writeLock.unlock();
+        }
         synchronized (lock) {
             lastDocuments = documents;
             lastFingerprint = fingerprint;
             scheduleReconcileLocked();
             syncedFingerprint = fingerprint;
-            if (fingerprint.equals(pendingFingerprint)) {
+            if (pendingGeneration < reindexGeneration
+                    || fingerprint.equals(pendingFingerprint)) {
                 pendingDocuments = null;
                 pendingFingerprint = null;
                 attempt = 0;
@@ -169,13 +237,32 @@ public class DocumentSyncService {
     private void attemptSync() {
         List<EndpointDocuments.Document> documents;
         String fingerprint;
+        long attemptGeneration;
         synchronized (lock) {
             documents = pendingDocuments;
             fingerprint = pendingFingerprint;
+            attemptGeneration = pendingGeneration;
             if (documents == null) return;
             attempt++;
         }
+        writeLock.lock();
         try {
+            synchronized (lock) {
+                if (attemptGeneration != generation
+                        || !fingerprint.equals(pendingFingerprint)) {
+                    // Superseded by a newer sync/reindex while queued
+                    // or waiting for the writer lock: writing this
+                    // stale set now would roll the index backwards.
+                    if (pendingGeneration < generation) {
+                        pendingDocuments = null;
+                        pendingFingerprint = null;
+                        attempt = 0;
+                    } else if (pendingDocuments != null) {
+                        scheduleAttemptLocked(true);
+                    }
+                    return;
+                }
+            }
             client.syncDocuments(documents, fingerprint, false, false);
         } catch (AiServiceException ex) {
             onSyncFailure(ex, fingerprint);
@@ -183,17 +270,19 @@ public class DocumentSyncService {
         } catch (RuntimeException ex) {
             onSyncFailure(AiServiceException.unavailable(ex), fingerprint);
             return;
+        } finally {
+            writeLock.unlock();
         }
         synchronized (lock) {
             syncedFingerprint = fingerprint;
-            if (fingerprint.equals(pendingFingerprint)) {
+            if (fingerprint.equals(pendingFingerprint)
+                    && attemptGeneration == pendingGeneration) {
                 pendingDocuments = null;
                 pendingFingerprint = null;
                 attempt = 0;
             } else if (pendingDocuments != null) {
                 // A newer set arrived while this one was in flight.
-                scheduled = executor.schedule(this::attemptSync, 0,
-                        TimeUnit.SECONDS);
+                scheduleAttemptLocked(true);
             }
         }
         log.info("[APIScope] Synced {} endpoint documents to the AI "
@@ -206,12 +295,25 @@ public class DocumentSyncService {
             if (!fingerprint.equals(pendingFingerprint)) {
                 // Superseded by a newer set; try that one promptly.
                 if (pendingDocuments != null) {
-                    scheduled = executor.schedule(this::attemptSync, 0,
-                            TimeUnit.SECONDS);
+                    scheduleAttemptLocked(true);
                 }
                 return;
             }
             if (!client.enabled()) {
+                pendingDocuments = null;
+                pendingFingerprint = null;
+                attempt = 0;
+                return;
+            }
+            if (isNonRetryable(ex)) {
+                // The service understood and rejected this exact set
+                // (bad/oversized documents, wrong token): retrying
+                // the identical request cannot succeed. Drop it; the
+                // next scan/reindex queues a fresh set.
+                log.warn("[APIScope] The AI service rejected the "
+                        + "endpoint documents ({}), so they will not be "
+                        + "retried. Fix the cause, then reindex. The "
+                        + "rest of APIScope works normally.", ex.kind());
                 pendingDocuments = null;
                 pendingFingerprint = null;
                 attempt = 0;
@@ -233,8 +335,12 @@ public class DocumentSyncService {
             log.info("[APIScope] AI service not reachable for document "
                     + "sync ({}); retrying in {}s. Explorer, API Testing, "
                     + "Flow and graphs still work.", ex.kind(), delaySeconds);
-            scheduled = executor.schedule(this::attemptSync, delaySeconds,
-                    TimeUnit.SECONDS);
+            try {
+                scheduled = executor.schedule(this::attemptSync,
+                        delaySeconds, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                scheduled = null;
+            }
         }
     }
 
@@ -286,13 +392,21 @@ public class DocumentSyncService {
                     documents.size());
             pendingDocuments = documents;
             pendingFingerprint = fingerprint;
+            pendingGeneration = ++generation;
             syncedFingerprint = null;
             attempt = 0;
-            if (scheduled == null || scheduled.isDone()) {
-                scheduled = executor.schedule(this::attemptSync, 0,
-                        TimeUnit.SECONDS);
-            }
+            scheduleAttemptLocked();
         }
+    }
+
+    /**
+     * A 4xx answer (except 408 timeout / 429 rate-limited) means the
+     * request itself is wrong; only 5xx/unavailable/timeout retry.
+     */
+    static boolean isNonRetryable(AiServiceException ex) {
+        int status = ex.status();
+        return status >= 400 && status < 500
+                && status != 408 && status != 429;
     }
 
     /** Exponential backoff: initial delay doubling up to the cap. */

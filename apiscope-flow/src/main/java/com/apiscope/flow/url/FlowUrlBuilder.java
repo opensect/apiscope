@@ -108,6 +108,12 @@ public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedE
                         || encodedPath.startsWith(contextPath + "/"))) {
             encodedPath = encodedPath.substring(contextPath.length());
         }
+        // C1: the inner loopback request must never reach APIScope's own
+        // loopback-only/admin endpoints or Actuator, and must not recurse
+        // into flow/testing execute. Checked on the decoded, normalised
+        // servlet-relative path so encoded, matrix-parameter, dot-segment
+        // and duplicate-slash variants cannot slip past.
+        assertNotBlockedPath(encodedPath);
         String query = encodedQuery(request.queryParams());
 
         String scheme = scheme();
@@ -288,9 +294,129 @@ public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedE
         return -1;
     }
 
+    /**
+     * Reject targets under {@code /apiscope/**} or {@code /actuator/**}
+     * (including the bare prefixes) after repeated percent-decoding,
+     * matrix-parameter stripping, duplicate-slash collapsing and
+     * dot-segment resolution. Public so executors can re-check a
+     * pre-built URI (defence in depth) with exactly the same rule.
+     *
+     * @throws IllegalArgumentException with a plain-English message
+     */
+    public static void assertNotBlockedPath(String encodedPath) {
+        assertFirstSegmentNotBlocked(normalisedSegments(encodedPath));
+    }
+
+    /**
+     * Re-check a fully built target URI, stripping this app's context
+     * path first so {@code /ctx/apiscope/...} is judged on the
+     * servlet-relative {@code /apiscope/...} it routes to.
+     */
+    public void assertNotBlockedTarget(URI target) {
+        if (target == null) return;
+        String rawPath = target.getRawPath() == null ? "" : target.getRawPath();
+        // Judge both the full path and the path with the context
+        // segment(s) removed, on decoded/normalised segments, so an
+        // encoded context segment cannot hide an admin prefix.
+        java.util.List<String> segments = normalisedSegments(rawPath);
+        int contextSegments = normalisedSegments(encodedContextPath()).size();
+        if (contextSegments > 0 && segments.size() > contextSegments) {
+            assertFirstSegmentNotBlocked(
+                    segments.subList(contextSegments, segments.size()));
+        } else if (contextSegments == 0) {
+            assertFirstSegmentNotBlocked(segments);
+        }
+    }
+
+    private static void assertFirstSegmentNotBlocked(
+            java.util.List<String> segments) {
+        if (!segments.isEmpty()
+                && ("apiscope".equals(segments.get(0))
+                        || "actuator".equals(segments.get(0)))) {
+            throw new IllegalArgumentException(
+                    "That path points at APIScope or Actuator itself, so it "
+                            + "cannot be run from Flow Tracer or API Testing. "
+                            + "Pick one of your app's own endpoints instead.");
+        }
+    }
+
+    /** Decoded, normalised path segments, lower-cased. */
+    private static java.util.List<String> normalisedSegments(String encodedPath) {
+        if (encodedPath == null || encodedPath.isBlank()) return java.util.List.of();
+        String decoded = encodedPath;
+        // Decode repeatedly (bounded) so double-encoded variants such as
+        // %2561piscope or %252e%252e/apiscope are judged on what a
+        // decoding server/proxy chain would eventually route on. Being
+        // conservative here can only block, never allow.
+        for (int round = 0; round < 3; round++) {
+            String next = percentDecode(decoded);
+            if (next.equals(decoded)) break;
+            decoded = next;
+        }
+        java.util.Deque<String> segments = new java.util.ArrayDeque<>();
+        for (String raw : decoded.replace('\\', '/').split("/", -1)) {
+            int semicolon = raw.indexOf(';');
+            String segment = semicolon >= 0 ? raw.substring(0, semicolon) : raw;
+            if (segment.isEmpty() || segment.equals(".")) {
+                continue; // duplicate slash / current-directory segment
+            }
+            if (segment.equals("..")) {
+                segments.pollLast(); // resolve parent segment, clamped at root
+                continue;
+            }
+            // Trailing dots / embedded control chars are stripped by
+            // some containers; judge the segment without them.
+            String cleaned = segment.replaceAll("[\\u0000-\\u001F\\u007F]", "")
+                    .replaceAll("\\.+$", "");
+            if (!cleaned.isEmpty()) {
+                segments.addLast(cleaned.toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        return java.util.List.copyOf(segments);
+    }
+
+    /** Percent-decode UTF-8 escapes; malformed escapes are left as-is. */
+    private static String percentDecode(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '%' && i + 2 < text.length()
+                    && isHexDigitStatic(text.charAt(i + 1))
+                    && isHexDigitStatic(text.charAt(i + 2))) {
+                bytes.write(Integer.parseInt(text.substring(i + 1, i + 3), 16));
+                i += 2;
+                continue;
+            }
+            if (bytes.size() > 0) {
+                out.append(bytes.toString(StandardCharsets.UTF_8));
+                bytes.reset();
+            }
+            out.append(c);
+        }
+        if (bytes.size() > 0) {
+            out.append(bytes.toString(StandardCharsets.UTF_8));
+        }
+        return out.toString();
+    }
+
+    private static boolean isHexDigitStatic(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                || (c >= 'A' && c <= 'F');
+    }
+
+    /** Caller-supplied path-template regexes are length- and work-capped. */
+    private static final int MAX_REGEX_CHARS = 128;
+    private static final int MAX_REGEX_CHAR_ACCESSES = 50_000;
+
     /** A {@code {name:regex}} value must match, as Spring routing requires. */
     private void validateAgainstRegex(String name, String value,
                                       String regex, String path) {
+        if (regex.length() > MAX_REGEX_CHARS) {
+            throw new IllegalArgumentException("Path parameter " + name
+                    + " has a pattern that is too long to check safely (max "
+                    + MAX_REGEX_CHARS + " characters).");
+        }
         java.util.regex.Pattern pattern;
         try {
             pattern = java.util.regex.Pattern.compile(regex);
@@ -298,10 +424,58 @@ public class FlowUrlBuilder implements ApplicationListener<WebServerInitializedE
             throw new IllegalArgumentException(
                     "Invalid path parameter pattern in path: " + path);
         }
-        if (!pattern.matcher(value).matches()) {
+        boolean matches;
+        try {
+            // H6 ReDoS guard: the matcher reads the value through a
+            // counting CharSequence, so catastrophic backtracking hits a
+            // hard work budget instead of pinning a host thread.
+            matches = pattern.matcher(new BoundedCharSequence(value)).matches();
+        } catch (RegexBudgetExceeded ex) {
+            throw new IllegalArgumentException("Path parameter " + name
+                    + " has a pattern that is too complex to check safely; "
+                    + "simplify the pattern in the path.");
+        }
+        if (!matches) {
             throw new IllegalArgumentException("Path parameter " + name
                     + " does not match the pattern in the path (" + regex + ")");
         }
+    }
+
+    private static final class RegexBudgetExceeded extends RuntimeException {}
+
+    /** CharSequence that aborts regex matching past a character-access budget. */
+    private static final class BoundedCharSequence implements CharSequence {
+        private final String text;
+        private final int[] accesses;
+
+        BoundedCharSequence(String text) {
+            this(text, new int[1]);
+        }
+
+        private BoundedCharSequence(String text, int[] accesses) {
+            this.text = text;
+            this.accesses = accesses;
+        }
+
+        private void tick() {
+            if (++accesses[0] > MAX_REGEX_CHAR_ACCESSES) {
+                throw new RegexBudgetExceeded();
+            }
+        }
+
+        @Override public int length() { tick(); return text.length(); }
+
+        @Override public char charAt(int index) {
+            tick();
+            return text.charAt(index);
+        }
+
+        @Override public CharSequence subSequence(int start, int end) {
+            tick();
+            return new BoundedCharSequence(text.substring(start, end), accesses);
+        }
+
+        @Override public String toString() { return text; }
     }
 
     /**

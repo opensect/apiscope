@@ -20,4 +20,20 @@ public record FlowRequest(
         Map<String, String> queryParams,
         String              body,
         String              authorizationHeader
-) {}
+) {
+    /**
+     * Never render the authorization header, body, or parameter values:
+     * a stray {@code log.debug("{}", request)} must not leak secrets.
+     * Only the method, path template and parameter names are shown.
+     */
+    @Override
+    public String toString() {
+        return "FlowRequest[httpMethod=" + httpMethod
+                + ", path=" + path
+                + ", pathParams=" + (pathParams == null ? null : pathParams.keySet())
+                + ", queryParams=" + (queryParams == null ? null : queryParams.keySet())
+                + ", body=" + (body == null ? null : "***")
+                + ", authorizationHeader="
+                + (authorizationHeader == null ? null : "***") + "]";
+    }
+}

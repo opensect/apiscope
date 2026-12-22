@@ -7,3 +7,9 @@ apiscope-vector-store.json.meta
 apiscope-vector-store.json.quarantined-*
 .env
 build/
+*.db
+*.db-wal
+*.db-shm
+*.db.quarantined-*
+*.sqlite
+*.sqlite3

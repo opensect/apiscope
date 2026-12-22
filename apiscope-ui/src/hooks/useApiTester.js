@@ -11,6 +11,7 @@ import { LIMITS } from '../constants/config'
 import { useTokens } from './useTokens'
 import { useStatus } from './useStatus'
 import { isSecretName } from '../utils/secretName'
+import { bearerHeader } from '../utils/authHeader'
 import { missingRequired } from '../utils/pathParams'
 
 let nextRowId = 1
@@ -213,12 +214,12 @@ export function useApiTester() {
       for (const row of headerRows) {
         if (row.name.trim()) headers[row.name.trim()] = row.value
       }
-      const token = bearerToken?.trim()
+      const authorization = bearerHeader(bearerToken)
       const hasAuthorization = Object.keys(headers).some(
         (name) => name.toLowerCase() === 'authorization',
       )
-      if (token && !hasAuthorization) {
-        headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`
+      if (authorization && !hasAuthorization) {
+        headers.Authorization = authorization
       }
       // Cookie params travel as one Cookie header (unless the user wrote one).
       const cookiePairs = Object.entries(cookieParams)
@@ -243,10 +244,20 @@ export function useApiTester() {
         endpoint: forEndpoint,
         pathParams: scrubParams(pathParams),
         queryParams: scrubParams(queryParams),
-        cookieParams: scrubParams(cookieParams),
+        // Cookie values are credentials whatever the cookie is called,
+        // so history never keeps them (restoring asks for them again).
+        cookieParams: Object.fromEntries(
+          Object.keys(cookieParams).map((name) => [name, '']),
+        ),
         headerRows: headerRows.map((row) => ({
           ...row,
-          value: isSecretName(row.name) ? '' : row.value,
+          // Cookie/Authorization are always scrubbed, secret-looking
+          // names too — history must never retain a credential.
+          value:
+            ['cookie', 'authorization'].includes(row.name.trim().toLowerCase()) ||
+            isSecretName(row.name)
+              ? ''
+              : row.value,
         })),
         body: scrubBodySecrets(body),
       }

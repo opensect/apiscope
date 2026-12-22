@@ -166,7 +166,15 @@ export default function LlmSideSection({
             disabled={disabled || busy != null}
             onChange={(event) => {
               setProvider(event.target.value)
+              // Never carry the previous provider's key or model over:
+              // the typed key belongs to the old provider and must not
+              // be sent to (or saved for) the new one, and the old
+              // model name is meaningless there. Blank model = the new
+              // provider's default (shown as the placeholder).
+              setApiKey('')
+              setModel('')
               setModels(null)
+              setFeedback(null)
             }}
             className={inputClass}
           >

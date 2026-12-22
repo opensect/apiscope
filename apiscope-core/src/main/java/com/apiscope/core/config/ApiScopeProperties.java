@@ -73,6 +73,17 @@ import java.util.List;
  * apiscope.graph.recent-traces-limit=20     # traces returned per node/edge click
  * apiscope.graph.record-all-requests=true   # record server spans for ordinary
  *                                           # traffic too (feeds topology)
+ * apiscope.ui.root-redirect-enabled=true     # false = do not redirect / to /apiscope/
+ * apiscope.security.max-request-body-kb=4096 # POST body cap for /apiscope/api/**
+ * apiscope.ai-service.max-response-kb=4096   # AI-service JSON response cap
+ * apiscope.ai-service.max-stream-response-kb=16384 # streaming chat response cap
+ * apiscope.ai-service.sync-max-documents=10000
+ * apiscope.ai-service.sync-max-document-text-chars=100000
+ * apiscope.index.peer-fetch-deadline-seconds=0 # 0 = peer-timeout-seconds
+ * apiscope.rate-limit.max-buckets=10000     # per-IP buckets tracked
+ * apiscope.graph.traffic-max-samples-per-bucket=128
+ * apiscope.graph.traffic-max-total-buckets=25000
+ * apiscope.graph.traffic-max-total-samples=250000
  * </pre>
  */
 @ConfigurationProperties(prefix = "apiscope")
@@ -88,7 +99,8 @@ public record ApiScopeProperties(
         String                                             peerToken,
         @DefaultValue @Valid                               Index     index,
         @DefaultValue @Valid                               Security  security,
-        @DefaultValue @Valid                               Graph     graph
+        @DefaultValue @Valid                               Graph     graph,
+        @DefaultValue @Valid                               Ui        ui
 ) {
 
     // @ConstructorBinding: with the convenience constructors below, Boot
@@ -105,6 +117,7 @@ public record ApiScopeProperties(
         index = index == null ? Index.defaults() : index;
         security = security == null ? Security.defaults() : security;
         graph = graph == null ? Graph.defaults() : graph;
+        ui = ui == null ? Ui.defaults() : ui;
     }
 
     /** Convenience constructor with defaults for everything else. */
@@ -112,7 +125,7 @@ public record ApiScopeProperties(
                               String adminToken) {
         this(enabled, rateLimit, cors, adminToken, AiService.defaults(),
                 Tracing.defaults(), List.of(), null, Index.defaults(),
-                Security.defaults(), Graph.defaults());
+                Security.defaults(), Graph.defaults(), Ui.defaults());
     }
 
     /** Convenience constructor with explicit AI-service settings. */
@@ -120,7 +133,17 @@ public record ApiScopeProperties(
                               String adminToken, AiService aiService) {
         this(enabled, rateLimit, cors, adminToken, aiService,
                 Tracing.defaults(), List.of(), null, Index.defaults(),
-                Security.defaults(), Graph.defaults());
+                Security.defaults(), Graph.defaults(), Ui.defaults());
+    }
+
+    /** Compatibility constructor predating {@code apiscope.ui.*}. */
+    public ApiScopeProperties(boolean enabled, RateLimit rateLimit, Cors cors,
+                              String adminToken, AiService aiService,
+                              Tracing tracing, List<String> peers,
+                              String peerToken, Index index,
+                              Security security, Graph graph) {
+        this(enabled, rateLimit, cors, adminToken, aiService, tracing,
+                peers, peerToken, index, security, graph, Ui.defaults());
     }
 
     /**
@@ -149,7 +172,20 @@ public record ApiScopeProperties(
                 + ", peerCount=" + effectivePeers().size()
                 + ", peerToken=" + (effectivePeerToken() == null ? "unset" : "***")
                 + ", index=" + index + ", security=" + security
-                + ", graph=" + graph + "]";
+                + ", graph=" + graph + ", ui=" + ui + "]";
+    }
+
+    /**
+     * Bundled-UI settings — maps to {@code apiscope.ui.*}.
+     * {@code rootRedirectEnabled} (default true, the historical
+     * behaviour) redirects {@code /} to {@code /apiscope/}; set it to
+     * false when the host app owns {@code /} itself. The
+     * {@code /apiscope} redirect and the UI itself are unaffected.
+     */
+    public record Ui(
+            @DefaultValue("true") boolean rootRedirectEnabled
+    ) {
+        public static Ui defaults() { return new Ui(true); }
     }
 
     /**
@@ -186,7 +222,11 @@ public record ApiScopeProperties(
             @DefaultValue("5") @Min(0) @Max(3600) int statusCacheSeconds,
             @DefaultValue("5") @Min(1) @Max(3600) int syncRetryInitialDelaySeconds,
             @DefaultValue("60") @Min(1) @Max(86400) int syncRetryMaxDelaySeconds,
-            @DefaultValue("0") @Min(0) @Max(100000) int syncRetryMaxAttempts
+            @DefaultValue("0") @Min(0) @Max(100000) int syncRetryMaxAttempts,
+            @DefaultValue("4096") @Min(16) @Max(262144) int maxResponseKb,
+            @DefaultValue("16384") @Min(16) @Max(1048576) int maxStreamResponseKb,
+            @DefaultValue("10000") @Min(1) @Max(1000000) int syncMaxDocuments,
+            @DefaultValue("100000") @Min(100) @Max(10000000) int syncMaxDocumentTextChars
     ) {
         public static final String DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 
@@ -208,6 +248,29 @@ public record ApiScopeProperties(
                 syncRetryMaxDelaySeconds = syncRetryInitialDelaySeconds;
             }
             if (syncRetryMaxAttempts < 0) syncRetryMaxAttempts = 0;
+            if (maxResponseKb <= 0) maxResponseKb = 4096;
+            if (maxStreamResponseKb <= 0) maxStreamResponseKb = 16384;
+            if (syncMaxDocuments <= 0) syncMaxDocuments = 10000;
+            if (syncMaxDocumentTextChars <= 0) {
+                syncMaxDocumentTextChars = 100000;
+            }
+        }
+
+        /** Compatibility constructor predating the response/sync caps. */
+        public AiService(boolean enabled, Mode mode, String baseUrl,
+                         String token, Embedded embedded,
+                         Resilience resilience, int connectTimeoutSeconds,
+                         int readTimeoutSeconds, int streamTimeoutSeconds,
+                         int statusTimeoutSeconds, int statusCacheSeconds,
+                         int syncRetryInitialDelaySeconds,
+                         int syncRetryMaxDelaySeconds,
+                         int syncRetryMaxAttempts) {
+            this(enabled, mode, baseUrl, token, embedded, resilience,
+                    connectTimeoutSeconds, readTimeoutSeconds,
+                    streamTimeoutSeconds, statusTimeoutSeconds,
+                    statusCacheSeconds, syncRetryInitialDelaySeconds,
+                    syncRetryMaxDelaySeconds, syncRetryMaxAttempts,
+                    4096, 16384, 10000, 100000);
         }
 
         /** Compatibility constructor predating embedded mode/resilience. */
@@ -229,7 +292,8 @@ public record ApiScopeProperties(
         public static AiService defaults() {
             return new AiService(true, null, DEFAULT_BASE_URL, null,
                     Embedded.defaults(), Resilience.defaults(),
-                    2, 120, 300, 2, 5, 5, 60, 0);
+                    2, 120, 300, 2, 5, 5, 60, 0,
+                    4096, 16384, 10000, 100000);
         }
 
         /** Effective mode after enabled/migration rules. */
@@ -251,7 +315,9 @@ public record ApiScopeProperties(
                     resilience, connectTimeoutSeconds, readTimeoutSeconds,
                     streamTimeoutSeconds, statusTimeoutSeconds,
                     statusCacheSeconds, syncRetryInitialDelaySeconds,
-                    syncRetryMaxDelaySeconds, syncRetryMaxAttempts);
+                    syncRetryMaxDelaySeconds, syncRetryMaxAttempts,
+                    maxResponseKb, maxStreamResponseKb, syncMaxDocuments,
+                    syncMaxDocumentTextChars);
         }
 
         private static String stripTrailingSlashes(String url) {
@@ -275,7 +341,12 @@ public record ApiScopeProperties(
                     + ", statusCacheSeconds=" + statusCacheSeconds
                     + ", syncRetryInitialDelaySeconds=" + syncRetryInitialDelaySeconds
                     + ", syncRetryMaxDelaySeconds=" + syncRetryMaxDelaySeconds
-                    + ", syncRetryMaxAttempts=" + syncRetryMaxAttempts + "]";
+                    + ", syncRetryMaxAttempts=" + syncRetryMaxAttempts
+                    + ", maxResponseKb=" + maxResponseKb
+                    + ", maxStreamResponseKb=" + maxStreamResponseKb
+                    + ", syncMaxDocuments=" + syncMaxDocuments
+                    + ", syncMaxDocumentTextChars="
+                    + syncMaxDocumentTextChars + "]";
         }
 
         private static String stripUserInfo(String url) {
@@ -330,7 +401,11 @@ public record ApiScopeProperties(
                 @DefaultValue("1") @Min(0) @Max(3600) int restartInitialDelaySeconds,
                 @DefaultValue("30") @Min(0) @Max(86400) int restartMaxDelaySeconds,
                 @DefaultValue("5") @Min(0) @Max(300) int shutdownTimeoutSeconds,
-                @DefaultValue("2000") @Min(100) @Max(100000) int maxLogLineLength
+                @DefaultValue("2000") @Min(100) @Max(100000) int maxLogLineLength,
+                @DefaultValue("2") @Min(1) @Max(60) int healthProbeTimeoutSeconds,
+                @DefaultValue("60") @Min(0) @Max(86400) int restartStableResetSeconds,
+                @DefaultValue("300") @Min(1) @Max(3600) int fileLockTimeoutSeconds,
+                @DefaultValue("100") @Min(1) @Max(100000) int maxLogLinesPerSecond
         ) {
             @ConstructorBinding
             public Embedded {
@@ -351,11 +426,40 @@ public record ApiScopeProperties(
                 }
                 if (shutdownTimeoutSeconds < 0) shutdownTimeoutSeconds = 5;
                 if (maxLogLineLength <= 0) maxLogLineLength = 2000;
+                if (healthProbeTimeoutSeconds <= 0) {
+                    healthProbeTimeoutSeconds = 2;
+                }
+                if (restartStableResetSeconds < 0) {
+                    restartStableResetSeconds = 60;
+                }
+                if (fileLockTimeoutSeconds <= 0) {
+                    fileLockTimeoutSeconds = 300;
+                }
+                if (maxLogLinesPerSecond <= 0) maxLogLinesPerSecond = 100;
+            }
+
+            /** Compatibility constructor predating probe/lock/log caps. */
+            public Embedded(boolean lazy, String cacheDir,
+                            String pythonExecutable, int port,
+                            boolean installDependencies,
+                            int startupTimeoutSeconds,
+                            int healthPollInitialMillis,
+                            int healthPollMaxMillis, int restartMaxAttempts,
+                            int restartInitialDelaySeconds,
+                            int restartMaxDelaySeconds,
+                            int shutdownTimeoutSeconds,
+                            int maxLogLineLength) {
+                this(lazy, cacheDir, pythonExecutable, port,
+                        installDependencies, startupTimeoutSeconds,
+                        healthPollInitialMillis, healthPollMaxMillis,
+                        restartMaxAttempts, restartInitialDelaySeconds,
+                        restartMaxDelaySeconds, shutdownTimeoutSeconds,
+                        maxLogLineLength, 2, 60, 300, 100);
             }
 
             public static Embedded defaults() {
                 return new Embedded(false, null, null, 0, true, 600, 50,
-                        1000, 3, 1, 30, 5, 2000);
+                        1000, 3, 1, 30, 5, 2000, 2, 60, 300, 100);
             }
 
             private static String blankToNull(String value) {
@@ -405,14 +509,30 @@ public record ApiScopeProperties(
     public record Index(
             @DefaultValue("300") @Min(0) @Max(86400) int peerRefreshSeconds,
             @DefaultValue("5") @Min(1) @Max(60) int peerTimeoutSeconds,
-            @DefaultValue("1024") @Min(16) @Max(16384) int peerMaxResponseKb
+            @DefaultValue("1024") @Min(16) @Max(16384) int peerMaxResponseKb,
+            @DefaultValue("0") @Min(0) @Max(3600) int peerFetchDeadlineSeconds
     ) {
+        @ConstructorBinding
         public Index {
             if (peerRefreshSeconds < 0) peerRefreshSeconds = 0;
             if (peerTimeoutSeconds <= 0) peerTimeoutSeconds = 5;
             if (peerMaxResponseKb <= 0) peerMaxResponseKb = 1024;
+            if (peerFetchDeadlineSeconds < 0) peerFetchDeadlineSeconds = 0;
         }
-        public static Index defaults() { return new Index(300, 5, 1024); }
+
+        /** Compatibility constructor predating the overall fetch deadline. */
+        public Index(int peerRefreshSeconds, int peerTimeoutSeconds,
+                     int peerMaxResponseKb) {
+            this(peerRefreshSeconds, peerTimeoutSeconds, peerMaxResponseKb, 0);
+        }
+
+        public static Index defaults() { return new Index(300, 5, 1024, 0); }
+
+        /** Overall deadline for one parallel peer refresh round. */
+        public int effectivePeerFetchDeadlineSeconds() {
+            return peerFetchDeadlineSeconds > 0
+                    ? peerFetchDeadlineSeconds : peerTimeoutSeconds;
+        }
     }
 
     /**
@@ -423,9 +543,20 @@ public record ApiScopeProperties(
      * opt-out. Neither opt-out is implied by the other.
      */
     public record Security(
-            @DefaultValue("false") boolean allowRemoteAdmin
+            @DefaultValue("false") boolean allowRemoteAdmin,
+            @DefaultValue("4096") @Min(1) @Max(1048576) int maxRequestBodyKb
     ) {
-        public static Security defaults() { return new Security(false); }
+        @ConstructorBinding
+        public Security {
+            if (maxRequestBodyKb <= 0) maxRequestBodyKb = 4096;
+        }
+
+        /** Compatibility constructor predating the request-body cap. */
+        public Security(boolean allowRemoteAdmin) {
+            this(allowRemoteAdmin, 4096);
+        }
+
+        public static Security defaults() { return new Security(false, 4096); }
     }
 
     /**
@@ -450,7 +581,10 @@ public record ApiScopeProperties(
             @DefaultValue("500") @Min(1) @Max(10000) int trafficMaxEndpoints,
             @DefaultValue("300") @Min(10) @Max(5000) int maxBeans,
             @DefaultValue("20") @Min(1) @Max(200) int recentTracesLimit,
-            @DefaultValue("true") boolean recordAllRequests
+            @DefaultValue("true") boolean recordAllRequests,
+            @DefaultValue("128") @Min(1) @Max(100000) int trafficMaxSamplesPerBucket,
+            @DefaultValue("25000") @Min(100) @Max(10000000) int trafficMaxTotalBuckets,
+            @DefaultValue("250000") @Min(100) @Max(100000000) int trafficMaxTotalSamples
     ) {
         // @ConstructorBinding: with the compatibility constructor below,
         // Boot cannot infer which constructor binds apiscope.graph.*.
@@ -476,6 +610,25 @@ public record ApiScopeProperties(
             if (trafficMaxEndpoints <= 0) trafficMaxEndpoints = 500;
             if (maxBeans <= 0) maxBeans = 300;
             if (recentTracesLimit <= 0) recentTracesLimit = 20;
+            if (trafficMaxSamplesPerBucket <= 0) {
+                trafficMaxSamplesPerBucket = 128;
+            }
+            if (trafficMaxTotalBuckets <= 0) trafficMaxTotalBuckets = 25000;
+            if (trafficMaxTotalSamples <= 0) trafficMaxTotalSamples = 250000;
+        }
+
+        /** Compatibility constructor predating the traffic budgets. */
+        public Graph(boolean enabled, int topologyWindowMinutes,
+                     List<Integer> topologyWindowOptionsMinutes,
+                     int refreshSeconds, int maxNodes,
+                     int trafficBucketSeconds, int trafficRetentionBuckets,
+                     int trafficMaxEndpoints, int maxBeans,
+                     int recentTracesLimit, boolean recordAllRequests) {
+            this(enabled, topologyWindowMinutes,
+                    topologyWindowOptionsMinutes, refreshSeconds, maxNodes,
+                    trafficBucketSeconds, trafficRetentionBuckets,
+                    trafficMaxEndpoints, maxBeans, recentTracesLimit,
+                    recordAllRequests, 128, 25000, 250000);
         }
 
         /** Compatibility constructor predating {@code record-all-requests}. */
@@ -492,7 +645,7 @@ public record ApiScopeProperties(
 
         public static Graph defaults() {
             return new Graph(true, 60, List.of(5, 15, 60, 360), 5, 200,
-                    10, 180, 500, 300, 20, true);
+                    10, 180, 500, 300, 20, true, 128, 25000, 250000);
         }
     }
 
@@ -558,10 +711,19 @@ public record ApiScopeProperties(
     public record RateLimit(
             @DefaultValue("true")   boolean enabled,
             @DefaultValue("20")     @Min(1) @Max(10000) int requestsPerMinute,
-            List<String>            trustedProxies
+            List<String>            trustedProxies,
+            @DefaultValue("10000")  @Min(10) @Max(1000000) int maxBuckets
     ) {
+        @ConstructorBinding
         public RateLimit {
             trustedProxies = trustedProxies == null ? List.of() : List.copyOf(trustedProxies);
+            if (maxBuckets <= 0) maxBuckets = 10000;
+        }
+
+        /** Compatibility constructor predating {@code max-buckets}. */
+        public RateLimit(boolean enabled, int requestsPerMinute,
+                         List<String> trustedProxies) {
+            this(enabled, requestsPerMinute, trustedProxies, 10000);
         }
     }
 }

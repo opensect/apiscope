@@ -27,8 +27,10 @@ import json
 import logging
 import os
 import sqlite3
+import math
 import struct
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -73,10 +75,6 @@ class VectorStorePort(Protocol):
     def query(self, vector: list[float],
               limit: int) -> Optional[list[tuple[str, float]]]: ...
 
-    def count(self) -> int: ...
-
-    def flush(self) -> None: ...
-
     def close(self) -> None: ...
 
 
@@ -105,6 +103,22 @@ def _deserialize(blob: bytes) -> tuple[float, ...]:
     return struct.unpack(f"{count}f", blob[: count * 4])
 
 
+def _valid_vector(vector) -> bool:
+    return bool(vector) and len(vector) <= 16384 and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool)
+        and math.isfinite(v) for v in vector) and any(
+        v != 0 for v in vector)
+
+
+def _metadata_json(metadata: dict) -> str:
+    try:
+        return json.dumps(metadata, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        raise StoreError(
+            "Document metadata could not be saved, so the vector "
+            "database was not updated.") from None
+
+
 class SqliteVecStore:
     """One SQLite DB file; one connection guarded by a lock.
 
@@ -113,11 +127,14 @@ class SqliteVecStore:
     share one DB file.
     """
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str,
+                 quarantine_retention: int = 5) -> None:
         self._path = Path(path)
+        self._quarantine_retention = max(1, quarantine_retention)
         self._lock = threading.Lock()
         self._conn: Optional[sqlite3.Connection] = None
         self._dimension: Optional[int] = None
+        self._closed = False
 
     @property
     def path(self) -> Path:
@@ -128,24 +145,45 @@ class SqliteVecStore:
     def _connect(self) -> sqlite3.Connection:
         if self._conn is not None:
             return self._conn
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise StoreError(
+                "The vector database directory could not be created. "
+                "Check that APISCOPE_SQLITE_VEC_PATH points at a "
+                "writable location, then reindex.") from None
         conn = sqlite3.connect(str(self._path), check_same_thread=False,
                                timeout=5.0)
         try:
             conn.enable_load_extension(True)
             try:
                 conn.load_extension(_extension_path())
+            except Exception:
+                # A missing/broken sqlite-vec extension is an
+                # install problem, not DB corruption: never
+                # quarantine a healthy DB for it.
+                conn.close()
+                raise StoreError(
+                    "The sqlite-vec extension could not be loaded. "
+                    "Reinstall the AI service dependencies, then "
+                    "reindex.") from None
             finally:
-                conn.enable_load_extension(False)
+                try:
+                    conn.enable_load_extension(False)
+                except sqlite3.Error:
+                    pass
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA foreign_keys=ON")
             self._create_schema(conn)
+        except StoreError:
+            raise
         except sqlite3.Error:
             conn.close()
             raise
         self._conn = conn
+        self._closed = False
         return conn
 
     @staticmethod
@@ -188,6 +226,7 @@ class SqliteVecStore:
 
     def load(self, current_identity: str) -> LoadedStore:
         with self._lock:
+            self._closed = False  # explicit lifecycle reopen
             try:
                 return self._load(current_identity)
             except StoreError:
@@ -237,7 +276,7 @@ class SqliteVecStore:
                 raise sqlite3.DatabaseError("document hash mismatch")
             try:
                 metadata = json.loads(metadata_json)
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise sqlite3.DatabaseError(
                     "document metadata unreadable") from None
             if not isinstance(metadata, dict):
@@ -247,13 +286,23 @@ class SqliteVecStore:
                 id=doc_id, text=text, metadata=metadata)))
         if not documents:
             self._dimension = self._vec_dimension(conn)
-            return LoadedStore(trusted=[], retained=[], fingerprint=None)
+            return LoadedStore(trusted=[], retained=[],
+                               fingerprint=meta.get("fingerprint"))
         identity = meta.get("embedding_identity")
         dimension = self._vec_dimension(conn)
         meta_dimension = meta.get("embedding_dimension")
+        parsed_meta_dimension: Optional[int] = None
+        if meta_dimension is not None:
+            try:
+                parsed_meta_dimension = int(meta_dimension)
+            except (TypeError, ValueError):
+                # Non-numeric dimension marker: corrupt meta, so the
+                # DB is quarantined like any other corruption.
+                raise sqlite3.DatabaseError(
+                    "embedding dimension marker unreadable") from None
         if identity != current_identity or dimension is None or \
-                (meta_dimension is not None
-                 and int(meta_dimension) != dimension):
+                (parsed_meta_dimension is not None
+                 and parsed_meta_dimension != dimension):
             # Identity changed (or marker missing): keep the texts,
             # drop the stale vectors so they can never be queried.
             log.warning(
@@ -276,9 +325,10 @@ class SqliteVecStore:
         trusted = []
         for doc_pk, document in documents:
             vector = vectors.get(doc_pk)
-            if vector is None or len(vector) != dimension:
+            if vector is None or len(vector) != dimension \
+                    or not _valid_vector(vector):
                 raise sqlite3.DatabaseError(
-                    "stored vector missing or wrong dimension")
+                    "stored vector missing or invalid")
             trusted.append(IndexedDocument(document=document,
                                            vector=vector))
         self._dimension = dimension
@@ -297,6 +347,19 @@ class SqliteVecStore:
         change recreates the vec table and upserts everything.
         """
         with self._lock:
+            self._closed = False  # explicit lifecycle reopen
+            for item in indexed:
+                if not _valid_vector(item.vector):
+                    raise StoreError(
+                        "An embedding vector was invalid, so the "
+                        "vector database was not updated. Reindex "
+                        "with a working embedding model.")
+            if indexed and any(len(item.vector) != len(indexed[0].vector)
+                               for item in indexed):
+                raise StoreError(
+                    "Embedding vectors had mixed dimensions, so the "
+                    "vector database was not updated. Reindex with "
+                    "one embedding model.")
             try:
                 conn = self._connect()
                 dimension = len(indexed[0].vector) if indexed else None
@@ -345,8 +408,7 @@ class SqliteVecStore:
                             " metadata_json=excluded.metadata_json,"
                             " text_hash=excluded.text_hash",
                             (document.id, document.text,
-                             json.dumps(document.metadata,
-                                        ensure_ascii=False),
+                             _metadata_json(document.metadata),
                              document.hash))
                         doc_pk = conn.execute(
                             "SELECT doc_pk FROM documents WHERE id = ?",
@@ -365,13 +427,21 @@ class SqliteVecStore:
                     }
                     if dimension is not None:
                         meta["embedding_dimension"] = str(dimension)
+                    else:
+                        # Empty sync: no stale dimension/vec table
+                        # may survive claiming a vector space.
+                        self._drop_vec_table(conn)
+                        conn.execute(
+                            "DELETE FROM meta WHERE key ="
+                            " 'embedding_dimension'")
                     conn.executemany(
                         "INSERT INTO meta (key, value) VALUES (?, ?)"
                         " ON CONFLICT(key) DO UPDATE"
                         " SET value=excluded.value",
                         sorted(meta.items()))
-                self._dimension = dimension \
-                    if dimension is not None else current_dimension
+                self._dimension = dimension
+            except StoreError:
+                raise
             except sqlite3.Error as error:
                 raise StoreError(
                     "Could not save the vector database — check "
@@ -392,6 +462,13 @@ class SqliteVecStore:
         retrieval can fall back to keyword/in-memory scoring.
         """
         with self._lock:
+            if self._closed:
+                return None
+            if not vector or not all(
+                    isinstance(v, (int, float))
+                    and not isinstance(v, bool) and math.isfinite(v)
+                    for v in vector):
+                return None
             try:
                 conn = self._connect()
                 dimension = self._vec_dimension(conn)
@@ -415,30 +492,11 @@ class SqliteVecStore:
                      else 1.0 - float(distance))
                     for doc_id, distance in rows]
 
-    def count(self) -> int:
-        with self._lock:
-            try:
-                conn = self._connect()
-                row = conn.execute(
-                    "SELECT COUNT(*) FROM documents").fetchone()
-                return int(row[0]) if row else 0
-            except sqlite3.Error:
-                return 0
-
-    # -- lifecycle -----------------------------------------------------------
-
-    def flush(self) -> None:
-        """Checkpoint the WAL so the DB file is complete on shutdown."""
-        with self._lock:
-            if self._conn is not None:
-                try:
-                    self._conn.execute(
-                        "PRAGMA wal_checkpoint(TRUNCATE)")
-                except sqlite3.Error:
-                    log.warning("Could not checkpoint the vector DB")
-
     def close(self) -> None:
+        """Checkpoint the WAL and close; load/sync reopen explicitly,
+        query stays closed until then."""
         with self._lock:
+            self._closed = True
             if self._conn is not None:
                 try:
                     self._conn.execute(
@@ -449,28 +507,77 @@ class SqliteVecStore:
                 self._conn = None
 
     def _quarantine(self) -> None:
-        """Move a corrupt DB (and WAL sidecars) aside, or delete it."""
+        """Move a corrupt DB (and WAL sidecars) aside, or delete it.
+
+        Sidecars move first and every file must be gone before a
+        fresh DB is created — a stale -wal beside a fresh DB file
+        could be replayed into it. If anything cannot be moved or
+        deleted, raise StoreError instead of starting fresh.
+        Quarantine names are unique (timestamp + random suffix) and
+        only the newest ``quarantine_retention`` sets are kept.
+        """
         if self._conn is not None:
             try:
                 self._conn.close()
             except sqlite3.Error:
                 pass
             self._conn = None
-        timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-        for suffix in ("", "-wal", "-shm"):
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+        unique = f"{stamp}-{uuid.uuid4().hex[:8]}"
+        for suffix in ("-wal", "-shm", ""):
             source = Path(str(self._path) + suffix)
             if not source.is_file():
                 continue
             target = Path(str(self._path)
-                          + f".quarantined-{timestamp}" + suffix)
+                          + f".quarantined-{unique}" + suffix)
             try:
                 os.replace(source, target)
+                continue
             except OSError:
-                try:
-                    source.unlink(missing_ok=True)
-                except OSError:
-                    log.error(
-                        "Could not quarantine or delete the corrupt "
-                        "vector DB file — please remove it manually: "
-                        "%s", source.name)
+                pass
+            try:
+                source.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if source.exists():
+                log.error(
+                    "Could not quarantine or delete the corrupt "
+                    "vector DB file — please remove it manually: %s",
+                    source.name)
+                raise StoreError(
+                    "The corrupt vector database could not be moved "
+                    "aside. Remove the file at "
+                    "APISCOPE_SQLITE_VEC_PATH (and its -wal/-shm "
+                    "sidecars) manually, then reindex.")
         log.warning("Quarantined corrupt vector DB file")
+        self._prune_quarantines()
+
+    def _prune_quarantines(self) -> None:
+        """Keep only the newest quarantine sets beside the DB."""
+        prefix = self._path.name + ".quarantined-"
+        try:
+            candidates = [entry for entry in
+                          self._path.parent.iterdir()
+                          if entry.name.startswith(prefix)
+                          and entry.is_file()]
+        except OSError:
+            return
+        sets: dict[str, list[Path]] = {}
+        for entry in candidates:
+            key = entry.name[len(prefix):]
+            for suffix in ("-wal", "-shm"):
+                if key.endswith(suffix):
+                    key = key[: -len(suffix)]
+                    break
+            sets.setdefault(key, []).append(entry)
+        ordered = sorted(
+            sets.values(),
+            key=lambda files: max(f.stat().st_mtime for f in files),
+            reverse=True)
+        for files in ordered[self._quarantine_retention:]:
+            for entry in files:
+                try:
+                    entry.unlink(missing_ok=True)
+                except OSError:
+                    log.warning("Could not prune an old quarantined "
+                                "vector DB file")

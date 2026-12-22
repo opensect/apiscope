@@ -39,6 +39,10 @@ public class RateLimiterService {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimiterService.class);
     static final int MAX_BUCKETS = 10_000;
+    /** Entries examined per eviction pass; never a full-map scan. */
+    static final int EVICTION_SCAN_LIMIT = 256;
+    /** Longest accepted bucket key (an IPv6 literal fits easily). */
+    static final int MAX_KEY_LENGTH = 64;
     /** Refill period; also the idle time after which a bucket is full again. */
     private static final long REFILL_PERIOD_MS = Duration.ofMinutes(1).toMillis();
     private static final long LOG_THROTTLE_MS = Duration.ofMinutes(1).toMillis();
@@ -59,7 +63,8 @@ public class RateLimiterService {
     // (nonexistent) default constructor, failing host startup.
     @Autowired
     public RateLimiterService(ApiScopeProperties properties) {
-        this(properties, MAX_BUCKETS, System::currentTimeMillis);
+        this(properties, properties.rateLimit().maxBuckets(),
+                System::currentTimeMillis);
     }
 
     /** Seam for tests: smaller cap and a controllable clock. */
@@ -75,7 +80,7 @@ public class RateLimiterService {
         ApiScopeProperties.RateLimit config = properties.rateLimit();
         if (!config.enabled()) return true;
 
-        String ip = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp;
+        String ip = normaliseKey(clientIp);
         long now = clockMs.getAsLong();
         Bucket bucket;
         synchronized (buckets) {
@@ -108,7 +113,7 @@ public class RateLimiterService {
     public long retryAfterSeconds(String clientIp) {
         ApiScopeProperties.RateLimit config = properties.rateLimit();
         if (!config.enabled()) return 0;
-        String ip = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp;
+        String ip = normaliseKey(clientIp);
         Bucket bucket;
         synchronized (buckets) {
             Entry entry = buckets.get(ip);
@@ -133,10 +138,44 @@ public class RateLimiterService {
      * guarantees such a bucket is back to capacity, so evicting it gives
      * its owner nothing they would not already have. Caller holds the
      * buckets lock.
+     *
+     * <p>The map is access-ordered (least recently seen first), so
+     * idle buckets cluster at the head: scan from there, stop at the
+     * first still-active bucket, and never examine more than
+     * {@link #EVICTION_SCAN_LIMIT} entries — eviction is not an O(n)
+     * scan under the lock on every new IP during a flood.</p>
      */
     private void evictIdleBuckets(long now) {
-        buckets.values().removeIf(entry ->
-                now - entry.lastSeenMs() >= REFILL_PERIOD_MS);
+        var iterator = buckets.values().iterator();
+        int scanned = 0;
+        while (iterator.hasNext() && scanned < EVICTION_SCAN_LIMIT) {
+            Entry entry = iterator.next();
+            scanned++;
+            if (now - entry.lastSeenMs() >= REFILL_PERIOD_MS) {
+                iterator.remove();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /**
+     * Bucket keys are IP literals only: anything else (oversized,
+     * control characters, hostnames, header junk) shares the single
+     * {@code unknown} bucket instead of minting unbounded keys or
+     * polluting logs.
+     */
+    static String normaliseKey(String clientIp) {
+        if (clientIp == null) return "unknown";
+        String ip = clientIp.strip();
+        if (ip.isEmpty() || ip.length() > MAX_KEY_LENGTH) return "unknown";
+        for (int i = 0; i < ip.length(); i++) {
+            char c = ip.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F') || c == '.' || c == ':';
+            if (!ok) return "unknown";
+        }
+        return ip;
     }
 
     private void logRejection(String ip, ApiScopeProperties.RateLimit config,

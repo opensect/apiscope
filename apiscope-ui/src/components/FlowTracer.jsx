@@ -318,8 +318,8 @@ export default function FlowTracer({ active = true }) {
                 >
                   <p>
                     {endpointsLoadError.message} Without the endpoint list there is
-                    nothing to trace. The status strip at the top shows whether the
-                    backend is reachable at all.
+                    nothing to trace. Check that your Spring Boot app is running,
+                    then retry loading endpoints.
                   </p>
                 </Notice>
               ) : localEndpoints.length === 0 ? (

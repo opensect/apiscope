@@ -177,27 +177,7 @@ public class AggregatedEndpointRepository implements EndpointRepository {
         List<ApiEndpointMetadata> before = getScannedEndpoints();
         boolean configChanged = tracker.reconcile(configs);
         if (configChanged) syncDirty = true;
-        Duration timeout = Duration.ofSeconds(props.index().peerTimeoutSeconds());
-        int maxBytes = props.index().peerMaxResponseKb() * 1024;
-        for (PeerConfig peer : configs) {
-            try {
-                List<ApiEndpointMetadata> endpoints = client.fetchEndpoints(
-                        peer, props.effectivePeerToken(), timeout, maxBytes);
-                tracker.recordSuccess(peer, endpoints, Instant.now(clock));
-                log.info("[APIScope] Peer {}: {} endpoints.",
-                        peer.displayLabel(), endpoints.size());
-            } catch (PeerFetchException ex) {
-                tracker.recordFailure(peer);
-                log.warn("[APIScope] Peer {} could not be refreshed: {} "
-                        + "Last-known endpoints are kept if any.",
-                        peer.displayLabel(), ex.getMessage());
-            } catch (RuntimeException ex) {
-                tracker.recordFailure(peer);
-                log.warn("[APIScope] Peer {} could not be refreshed ({}). "
-                        + "Last-known endpoints are kept if any.",
-                        peer.displayLabel(), ex.getClass().getSimpleName());
-            }
-        }
+        fetchAllPeers(props, configs);
         List<ApiEndpointMetadata> aggregated = getScannedEndpoints();
         if (sync && (syncDirty || !aggregated.equals(before))) {
             syncAggregated(aggregated);
@@ -205,6 +185,101 @@ public class AggregatedEndpointRepository implements EndpointRepository {
             syncDirty = true;
         }
         return aggregated;
+    }
+
+
+    /**
+     * Fetches peers in parallel under one overall deadline
+     * ({@code apiscope.index.peer-fetch-deadline-seconds}, defaulting
+     * to the per-peer timeout): N slow peers cost one timeout, not N.
+     * Results are recorded in configuration order; a peer that misses
+     * the deadline keeps its last-known endpoints like any failure.
+     */
+    private void fetchAllPeers(ApiScopeProperties props,
+                               List<PeerConfig> configs) {
+        if (configs.isEmpty()) return;
+        Duration perPeer = Duration.ofSeconds(
+                props.index().peerTimeoutSeconds());
+        Duration deadline = Duration.ofSeconds(
+                props.index().effectivePeerFetchDeadlineSeconds());
+        Duration fetchTimeout = perPeer.compareTo(deadline) < 0
+                ? perPeer : deadline;
+        int maxBytes = props.index().peerMaxResponseKb() * 1024;
+        String peerToken = props.effectivePeerToken();
+        long deadlineNanos = System.nanoTime() + deadline.toNanos();
+        var futures = new java.util.ArrayList<
+                java.util.concurrent.Future<PeerEndpointClient.FetchResult>>();
+        var executor = java.util.concurrent.Executors
+                .newVirtualThreadPerTaskExecutor();
+        try {
+            for (PeerConfig peer : configs) {
+                futures.add(executor.submit(() -> client.fetch(peer,
+                        peerToken, fetchTimeout, maxBytes)));
+            }
+            for (int i = 0; i < configs.size(); i++) {
+                PeerConfig peer = configs.get(i);
+                var future = futures.get(i);
+                try {
+                    long remainingMs = Math.max(0, java.util.concurrent
+                            .TimeUnit.NANOSECONDS.toMillis(
+                                    deadlineNanos - System.nanoTime()));
+                    PeerEndpointClient.FetchResult result =
+                            future.get(remainingMs,
+                                    java.util.concurrent.TimeUnit.MILLISECONDS);
+                    tracker.recordSuccess(peer, result.endpoints(),
+                            Instant.now(clock), result.truncated());
+                    log.info("[APIScope] Peer {}: {} endpoints{}.",
+                            peer.displayLabel(),
+                            result.endpoints().size(),
+                            result.truncated()
+                                    ? " (truncated by APIScope safety "
+                                            + "caps; see status)"
+                                    : "");
+                    if (result.truncated()) {
+                        log.warn("[APIScope] Peer {} returned more "
+                                + "endpoint data than APIScope accepts; "
+                                + "the excess was truncated.",
+                                peer.displayLabel());
+                    }
+                } catch (java.util.concurrent.TimeoutException ex) {
+                    future.cancel(true);
+                    tracker.recordFailure(peer);
+                    log.warn("[APIScope] Peer {} did not answer within "
+                            + "the peer fetch deadline. Last-known "
+                            + "endpoints are kept if any.",
+                            peer.displayLabel());
+                } catch (java.util.concurrent.ExecutionException ex) {
+                    tracker.recordFailure(peer);
+                    Throwable cause = ex.getCause();
+                    if (cause instanceof PeerFetchException fetchEx) {
+                        log.warn("[APIScope] Peer {} could not be "
+                                        + "refreshed: {} Last-known "
+                                        + "endpoints are kept if any.",
+                                peer.displayLabel(),
+                                fetchEx.getMessage());
+                    } else {
+                        log.warn("[APIScope] Peer {} could not be "
+                                        + "refreshed ({}). Last-known "
+                                        + "endpoints are kept if any.",
+                                peer.displayLabel(),
+                                cause == null ? "unknown"
+                                        : cause.getClass().getSimpleName());
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    futures.forEach(f -> f.cancel(true));
+                    tracker.recordFailure(peer);
+                    log.warn("[APIScope] Peer refresh was interrupted; "
+                            + "last-known endpoints are kept.");
+                    return;
+                }
+            }
+        } finally {
+            // Not close(): a fetch ignoring interrupts must not hold
+            // the refresh past its deadline. Its own transport
+            // timeout is capped to the deadline as a backstop.
+            executor.shutdownNow();
+        }
     }
 
     private void syncAggregated(List<ApiEndpointMetadata> aggregated) {

@@ -13,7 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
-import java.util.Map;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipFile;
@@ -61,7 +61,9 @@ final class EmbeddedVenvPreparer {
         Path lockFile = venvs.resolve(venvKey + ".lock");
         try (FileChannel channel = FileChannel.open(lockFile,
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock ignored = channel.lock()) {
+             FileLock ignored = FileLocks.acquire(channel,
+                     Duration.ofSeconds(embedded.fileLockTimeoutSeconds()),
+                     "prepare the AI service Python environment")) {
             if (ready(venv, venvPython)) {
                 return List.of(venvPython.toString());
             }
@@ -105,28 +107,73 @@ final class EmbeddedVenvPreparer {
         }
     }
 
+    /**
+     * Runs venv/pip with a minimal allowlisted environment (never the
+     * host's wholesale), capturing stdout and stderr separately with
+     * a byte cap so a chatty or wedged pip can neither deadlock on a
+     * full pipe nor exhaust memory. Timeout/interrupt destroys the
+     * whole process tree. Failure output is redacted and capped
+     * before it reaches an exception message or the log.
+     */
     private void runChecked(List<String> command, String action)
             throws IOException, InterruptedException {
-        Process child = launcher.launch(command, Map.of(), null);
-        var outputFuture = CompletableFuture.supplyAsync(() -> {
-            try {
-                return new String(child.getInputStream().readAllBytes(),
-                        StandardCharsets.UTF_8);
-            } catch (IOException ex) {
-                return "";
-            }
-        });
-        if (!child.waitFor(embedded.startupTimeoutSeconds(),
-                TimeUnit.SECONDS)) {
-            child.destroyForcibly();
-            throw new IOException("Timed out trying to " + action);
+        Process child = launcher.launch(command,
+                ChildEnvironment.forPip(System.getenv()), null);
+        int capBytes = Math.max(1024, embedded.maxLogLineLength() * 4);
+        var stdout = captureCapped(child.getInputStream(), capBytes);
+        var stderr = captureCapped(child.getErrorStream(), capBytes);
+        boolean finished;
+        try {
+            finished = child.waitFor(embedded.startupTimeoutSeconds(),
+                    TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            ProcessTrees.destroyTreeForcibly(child);
+            throw ex;
+        }
+        if (!finished) {
+            ProcessTrees.destroyTree(child, Duration.ofSeconds(5));
+            throw new IOException("Timed out trying to " + action + ". "
+                    + tail(stderr, stdout));
         }
         if (child.exitValue() != 0) {
             throw new IOException("Could not " + action + " (exit "
-                    + child.exitValue() + "): "
-                    + SecretRedactor.redact(outputFuture.join().strip(),
-                            null, embedded.maxLogLineLength()));
+                    + child.exitValue() + "): " + tail(stderr, stdout));
         }
+    }
+
+    /** Redacted, capped tail of captured output for error messages. */
+    private String tail(CompletableFuture<String> stderr,
+                        CompletableFuture<String> stdout) {
+        String combined = (stderr.join() + "\n" + stdout.join()).strip();
+        return SecretRedactor.redact(combined, null,
+                embedded.maxLogLineLength());
+    }
+
+    /** Drains a stream keeping only the last {@code capBytes} bytes. */
+    static CompletableFuture<String> captureCapped(InputStream stream,
+                                                   int capBytes) {
+        return CompletableFuture.supplyAsync(() -> {
+            java.io.ByteArrayOutputStream kept =
+                    new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            try {
+                int read;
+                while ((read = stream.read(buffer)) != -1) {
+                    kept.write(buffer, 0, read);
+                    if (kept.size() > capBytes * 2) {
+                        byte[] all = kept.toByteArray();
+                        kept.reset();
+                        kept.write(all, all.length - capBytes, capBytes);
+                    }
+                }
+            } catch (IOException ignored) {
+                // Child died; exit code carries the failure.
+            }
+            byte[] all = kept.toByteArray();
+            int from = Math.max(0, all.length - capBytes);
+            return new String(all, from, all.length - from,
+                    StandardCharsets.UTF_8);
+        });
     }
 
     static Path venvPython(Path venv) {

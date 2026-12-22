@@ -189,28 +189,42 @@ export default function GraphCanvas({
       .alpha(previous.size > 0 ? 0.55 : 1)
       .on('tick', publish)
     simRef.current = simulation
+    // A (re)built layout must not run while the view/tab is hidden;
+    // the active effect below resumes it when it becomes visible.
+    if (!activeRef.current || document.hidden) simulation.stop()
     return () => {
       simulation.stop()
       if (raf != null) cancelAnimationFrame(raf)
     }
   }, [signature])
 
-  // Keep the layout centred when the container is resized.
+  // Keep the layout centred when the container is resized. Forces are
+  // updated even while hidden, but the simulation is only restarted
+  // when it is actually visible.
   useEffect(() => {
     const simulation = simRef.current
     if (!simulation) return
     simulation.force('center', forceCenter(size.width / 2, size.height / 2))
     simulation.force('x', forceX(size.width / 2).strength(0.045))
     simulation.force('y', forceY(size.height / 2).strength(0.045))
-    simulation.alpha(Math.max(simulation.alpha(), 0.25)).restart()
+    if (activeRef.current && !document.hidden) {
+      simulation.alpha(Math.max(simulation.alpha(), 0.25)).restart()
+    }
   }, [size])
 
-  // Pause the simulation while the view/tab is hidden; resume gently.
+  // Pause the simulation while the view or the browser tab is hidden;
+  // resume gently when it becomes visible again.
   useEffect(() => {
-    const simulation = simRef.current
-    if (!simulation) return
-    if (!active) simulation.stop()
-    else simulation.alphaTarget(0).restart()
+    const applyVisibility = () => {
+      const simulation = simRef.current
+      if (!simulation) return
+      if (!active || document.hidden) simulation.stop()
+      else simulation.alphaTarget(0).restart()
+    }
+    applyVisibility()
+    document.addEventListener('visibilitychange', applyVisibility)
+    return () =>
+      document.removeEventListener('visibilitychange', applyVisibility)
   }, [active])
 
   // Any in-progress drag is torn down on unmount / list-mode switch, so
@@ -325,7 +339,9 @@ export default function GraphCanvas({
         const point = toGraphCoords(moveEvent.clientX, moveEvent.clientY)
         simNode.fx = point.x
         simNode.fy = point.y
-        simRef.current?.alphaTarget(0.3).restart()
+        if (activeRef.current && !document.hidden) {
+          simRef.current?.alphaTarget(0.3).restart()
+        }
       }
       const cleanup = () => {
         window.removeEventListener('pointermove', onMove)

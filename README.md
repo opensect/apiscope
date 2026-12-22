@@ -170,8 +170,17 @@ embedded AI service starts with it; watch the log line
 
 ```bash
 cd apiscope-sample-app
-mvn spring-boot:run
+APISCOPE_LLM_PROVIDER=ollama mvn spring-boot:run
 ```
+
+(The embedded AI service receives an allowlisted slice of the Java
+process environment — `APISCOPE_*` settings and the documented
+provider key variables such as `GEMINI_API_KEY` — so
+`APISCOPE_LLM_PROVIDER` set here reaches it, while unrelated host
+secrets do not; Java overrides the child's host/port/token/index
+path. Without a provider, AI Chat reports "not
+configured" in plain English and everything else still works. You can
+also pick a provider later in LLM Settings, with no restart.)
 
 Then open <http://localhost:8080/apiscope/>. The app scans its endpoints, syncs them to the AI service, and AI Chat answers once the index is `ready`. If Python 3.11+ is missing, the app still starts and the UI explains how to install Python or switch to an external AI service.
 
@@ -529,7 +538,9 @@ Recent work (see git history for details):
   FastAPI/Pydantic are gone (small ASGI app + uvicorn + httpx), and the
   Java→AI link gained a circuit breaker, bulkhead, idempotent retries,
   correlation IDs and metrics. Placeholder/dummy content was removed
-  across UI, sample app and docs.
+  from the product UI and docs; the sample app deliberately keeps its
+  seeded demo data (`data.sql`), demo endpoints and off-by-default
+  security-demo credentials — that is the demo, stated as such.
 
 - **Python AI service split** — all AI (LLM chat/RAG, embeddings, vector
   index, retrieval, model catalogues, runtime LLM settings, usage,
@@ -741,9 +752,35 @@ to fill the model field, and Save — no restart, no environment edit.
 
 ---
 
+
+- **Cross-site POST protection:** POSTs under `/apiscope/api/**` with a
+  cross-site `Origin` or `Sec-Fetch-Site: cross-site|same-site` are
+  rejected (403 `cross-site-request`), so a malicious website cannot
+  drive a locally running APIScope through your browser. Same-origin UI,
+  headerless non-browser clients, CORS-allowlisted dev origins, and
+  requests carrying a valid admin token are allowed. Behind a reverse
+  proxy that rewrites origins, allowlist the UI origin in
+  `apiscope.cors.allowed-origins` or use the admin token.
+- **Execute endpoints cannot target APIScope itself:** Flow Tracer and
+  API Testing execute reject `/apiscope/**` and `/actuator/**` targets
+  (including encoded/dot-segment forms), so loopback trust cannot be
+  borrowed through an inner request.
+- **Embedded child environment:** the Python child receives an allowlist
+  environment (OS basics, TLS/proxy variables, `APISCOPE_*`, and provider
+  key variables such as `GEMINI_API_KEY`); other host secrets are not
+  inherited, and pip/venv setup gets a smaller set without provider keys.
+
 ## Configuration Reference
 
 ### Java starter (`apiscope.*` properties)
+
+Numeric properties carry validated ranges: a value outside its range
+fails startup with a clear message instead of silently doing the wrong
+thing (a few non-positive values normalize back to the default, and a
+"max delay" below its "initial delay" is raised to match it). The
+`apiscope.flow.*` / `apiscope.testing.*` timeout and size values are
+the exception: they are silently clamped to the ranges noted in their
+rows.
 
 | Property | Default | Description |
 |----------|---------|-------------|
@@ -757,11 +794,29 @@ to fill the model field, and Save — no restart, no environment edit.
 | `apiscope.ai-service.embedded.port` | `0` (free port) | Fixed loopback port for the embedded child |
 | `apiscope.ai-service.embedded.install-dependencies` | `true` | One-time pip install of pinned dependencies into the cached venv; `false` for pre-provisioned Python environments |
 | `apiscope.ai-service.embedded.startup-timeout-seconds` | `600` | Embedded startup deadline (first run includes dependency install) |
-| `apiscope.ai-service.embedded.restart-max-attempts` | `3` | Bounded child restarts with exponential backoff + jitter after unexpected exit |
+| `apiscope.ai-service.embedded.health-poll-initial-millis` | `50` | First health-check poll delay while the embedded child starts (validated 5–5000; doubles up to the max below) |
+| `apiscope.ai-service.embedded.health-poll-max-millis` | `1000` | Health-check poll delay cap during embedded startup (validated 10–60000; raised to the initial delay if set lower) |
+| `apiscope.ai-service.embedded.restart-max-attempts` | `3` | Bounded child restarts with exponential backoff + jitter after unexpected exit (validated 0–100; `0` = never restart) |
+| `apiscope.ai-service.embedded.restart-initial-delay-seconds` | `1` | First restart delay after unexpected child exit (validated 0–3600; doubles each attempt) |
+| `apiscope.ai-service.embedded.restart-max-delay-seconds` | `30` | Restart-delay cap (validated 0–86400; raised to the initial delay if set lower) |
 | `apiscope.ai-service.embedded.shutdown-timeout-seconds` | `5` | Graceful child stop wait before force-kill |
-| `apiscope.ai-service.resilience.circuit-breaker-enabled` | `true` | Fail fast while the AI service is down; half-open probe after `circuit-breaker-open-seconds` (default `30`, threshold `5`) |
+| `apiscope.ai-service.embedded.health-probe-timeout-seconds` | `2` | Per-probe timeout while waiting for the embedded child (authenticated probe) |
+| `apiscope.ai-service.embedded.restart-stable-reset-seconds` | `60` | Stable READY time that earns a fresh child-restart budget |
+| `apiscope.ai-service.embedded.file-lock-timeout-seconds` | `300` | Max wait for extraction/venv cache file lock |
+| `apiscope.ai-service.embedded.max-log-lines-per-second` | `100` | Child log forwarding rate limit (dropped lines summarised) |
+| `apiscope.ai-service.embedded.max-log-line-length` | `2000` | Embedded child log lines are truncated to this many characters (and secret-redacted) before reaching the application log (validated 100–100000) |
+| `apiscope.ai-service.resilience.circuit-breaker-enabled` | `true` | Fail fast while the AI service is down instead of queueing calls into timeouts |
+| `apiscope.ai-service.resilience.circuit-breaker-failure-threshold` | `5` | Consecutive AI-service failures that open the circuit breaker (validated 1–10000) |
+| `apiscope.ai-service.resilience.circuit-breaker-open-seconds` | `30` | How long the breaker stays open before a half-open probe call is allowed through (validated 1–86400) |
 | `apiscope.ai-service.resilience.retry-max-attempts` | `2` | Retries with backoff + jitter for idempotent calls only (GETs, document sync); chat/mock/settings never retry |
-| `apiscope.ai-service.resilience.max-concurrent-calls` | `32` | Bulkhead: max concurrent Java→AI calls; excess waits up to `bulkhead-wait-seconds` (default `5`) then fails plainly |
+| `apiscope.ai-service.resilience.retry-initial-delay-millis` | `200` | First retry delay for idempotent AI-service calls (validated 0–60000; doubles each attempt, with jitter) |
+| `apiscope.ai-service.resilience.retry-max-delay-millis` | `2000` | Retry-delay cap (validated 0–300000; raised to the initial delay if set lower) |
+| `apiscope.ai-service.resilience.max-concurrent-calls` | `32` | Bulkhead: max concurrent Java→AI calls, so AI proxying cannot starve host request threads |
+| `apiscope.ai-service.resilience.bulkhead-wait-seconds` | `5` | How long a call beyond `max-concurrent-calls` waits for a slot before failing plainly (validated 0–3600; `0` = fail immediately) |
+| `apiscope.ai-service.max-response-kb` | `4096` | Cap on non-streaming AI-service response bodies read into memory |
+| `apiscope.ai-service.max-stream-response-kb` | `16384` | Cap on total streaming-chat response bytes (per-line cap applies too) |
+| `apiscope.ai-service.sync-max-documents` | `10000` | Document-sync pre-check: maximum documents per sync |
+| `apiscope.ai-service.sync-max-document-text-chars` | `100000` | Document-sync pre-check: maximum characters per document text |
 | `apiscope.ai-service.token` | *(unset)* | Shared secret sent as `X-APIScope-AI-Token` on every AI-service call; set the same value as `APISCOPE_AI_TOKEN` in the AI service. Never logged/returned |
 | `apiscope.ai-service.connect-timeout-seconds` | `2` | Connect timeout for AI-service calls |
 | `apiscope.ai-service.read-timeout-seconds` | `120` | Read timeout for AI-service calls (chat, mock data, models, settings) |
@@ -777,10 +832,14 @@ to fill the model field, and Save — no restart, no environment edit.
 | `apiscope.index.peer-refresh-seconds` | `300` | How often peer endpoints are re-fetched for the aggregated index; `0` disables periodic refresh (startup + reindex still refresh) |
 | `apiscope.index.peer-timeout-seconds` | `5` | Per-peer endpoint fetch timeout |
 | `apiscope.index.peer-max-response-kb` | `1024` | Per-peer endpoint payload size cap |
-| `apiscope.security.allow-remote-admin` | `false` | Explicit opt-out: allow non-loopback reindex + mock-data generation without token/login. Does **not** unprotect execute endpoints |
+| `apiscope.index.peer-fetch-deadline-seconds` | `0` | Overall parallel peer-fetch deadline (`0` = per-peer timeout); truncated peers flagged `peers[].truncated` in status |
+| `apiscope.security.max-request-body-kb` | `4096` | Request-body cap for POST/PUT/PATCH under `/apiscope/api/**` (413 `payload-too-large` beyond it; host paths untouched) |
+| `apiscope.ui.root-redirect-enabled` | `true` | `false` stops APIScope registering the `/` → `/apiscope/` redirect (for hosts with their own root mapping) |
+| `apiscope.security.allow-remote-admin` || `apiscope.security.allow-remote-admin` | `false` | Explicit opt-out: allow non-loopback reindex + mock-data generation without token/login. Does **not** unprotect execute endpoints |
 | `apiscope.rate-limit.enabled` | `true` | Per-IP rate limiting across the APIScope API (chat + stream, reindex, mock-data, execute, models list, flow/trace reads). Exempt: `status`, `endpoints`, `endpoint-metrics` and `graph/*` polls |
 | `apiscope.rate-limit.requests-per-minute` | `20` | Rate limit budget per IP |
 | `apiscope.rate-limit.trusted-proxies` | *(empty)* | Exact proxy IPs whose `X-Forwarded-For` may be trusted; empty = never trust it |
+| `apiscope.rate-limit.max-buckets` | `10000` | Maximum per-IP rate-limit buckets retained |
 | `apiscope.cors.allowed-origins` | *(empty = same-origin only)* | Explicit CORS allowlist for `/apiscope/api/**`; set e.g. `http://localhost:5173` only when running the UI dev server separately. Never a wildcard, never with credentials |
 | `apiscope.flow.enabled` | `false` | Enable the Flow Tracer |
 | `apiscope.tracing.enabled` | `false` | Enable distributed tracing (W3C trace context, spans, peer collection) |
@@ -799,15 +858,20 @@ to fill the model field, and Save — no restart, no environment edit.
 | `apiscope.graph.traffic-bucket-seconds` | `10` | Traffic time-series bucket size |
 | `apiscope.graph.traffic-retention-buckets` | `180` | Traffic buckets kept per endpoint (oldest dropped) |
 | `apiscope.graph.traffic-max-endpoints` | `500` | Endpoints tracked for traffic |
+| `apiscope.graph.traffic-max-samples-per-bucket` | `128` | Latency samples retained per traffic bucket |
+| `apiscope.graph.traffic-max-total-buckets` | `25000` | Total traffic buckets across endpoints (memory budget) |
+| `apiscope.graph.traffic-max-total-samples` | `250000` | Total latency samples across buckets (memory budget) |
 | `apiscope.graph.max-beans` | `300` | Bean-graph node cap |
 | `apiscope.graph.recent-traces-limit` | `20` | Traces returned per node/edge click |
 | `apiscope.graph.record-all-requests` | `true` | With tracing on, record server spans for ordinary traffic too (sampling applies) so Topology has data; `false` restores header-only tracing |
-| `apiscope.testing.connect-timeout-seconds` | `5` | API Testing execute connect timeout |
-| `apiscope.testing.read-timeout-seconds` | `30` | API Testing execute read timeout |
-| `apiscope.testing.max-request-body-chars` | `100000` | API Testing execute request-body cap |
-| `apiscope.testing.max-response-kb` | `256` | API Testing execute response-body cap |
-| `apiscope.flow.connect-timeout-seconds` | `5` | Flow Tracer connect timeout |
-| `apiscope.flow.read-timeout-seconds` | `45` | Flow Tracer read timeout |
+| `apiscope.testing.connect-timeout-seconds` | `5` | API Testing execute connect timeout (clamped to 1–30) |
+| `apiscope.testing.read-timeout-seconds` | `30` | API Testing execute read timeout (clamped to 1–300) |
+| `apiscope.testing.max-request-body-chars` | `100000` | API Testing execute request-body cap (clamped to 1000–1000000) |
+| `apiscope.testing.max-response-kb` | `256` | API Testing execute response-body cap (clamped to 1–8192) |
+| `apiscope.testing.execution-timeout-seconds` | `60` | Overall API Testing execute deadline, on top of the connect/read timeouts (clamped to 1–300) |
+| `apiscope.flow.connect-timeout-seconds` | `5` | Flow Tracer connect timeout (clamped to 1–30) |
+| `apiscope.flow.read-timeout-seconds` | `45` | Flow Tracer read timeout (clamped to 1–55) |
+| `apiscope.flow.execution-timeout-seconds` | `50` | Overall Flow Tracer execution deadline, on top of the connect/read timeouts (clamped to 1–55) |
 
 ### Python AI service (environment variables)
 
@@ -847,12 +911,12 @@ are the AI-service environment variables above. Host Spring AI beans
 
 ## Compatibility
 
-- **Spring Boot 3.x on Java 21+** (jakarta namespace) with Spring MVC.
-  The starter is compiled to Java 21 bytecode and the Flow Tracer runs
-  executions on virtual threads, so a Java 17 host cannot load it
-  (servlet) is the supported target. The sample app and starter are built
-  and tested against Boot 3.5. The AI service needs Python 3.11+ and
-  has no Java/Spring dependency; the Java side has no AI dependency.
+- **Spring Boot 3.x on Java 21+** (jakarta namespace) with Spring MVC
+  (servlet) is the supported target. The starter is compiled to Java 21
+  bytecode and the Flow Tracer runs executions on virtual threads, so a
+  Java 17 host cannot load it. The sample app and starter are built and
+  tested against Boot 3.5. The AI service needs Python 3.11+ and has no
+  Java/Spring dependency; the Java side has no AI dependency.
 - **Boot 2.x (javax) is not supported** — APIScope uses jakarta APIs.
 - **WebFlux is not supported**: APIScope activates only in servlet web
   applications, so annotation controllers and `RouterFunction` endpoints
@@ -1064,10 +1128,12 @@ like an admin surface:
   reads below. Enable either only behind your own authentication; a
   startup warning fires when remote admin/execute is allowed without an
   admin token.
-- **Read exposure, explicitly**: `status`, `endpoint-metrics`, the models
-  list and the Graph **beans / database / traffic** reads are readable by
-  remote callers and exempt from rate limiting (the UI polls them; they
-  are served from cached graphs and in-memory buckets). That means a
+- **Read exposure, explicitly**: `status`, `endpoint-metrics` and the
+  Graph **beans / database / traffic** reads are readable by remote
+  callers and exempt from rate limiting (the UI polls them; they are
+  served from cached graphs and in-memory buckets). The models list is
+  readable remotely too, but it is **not** rate-limit exempt — each
+  call spends a request against your provider key (see below). That means a
   remote caller can see your bean names/layers, table/column names and
   per-endpoint traffic — the same posture as the endpoint list itself, so
   treat network access to `/apiscope/**` accordingly. `GET
@@ -1276,19 +1342,18 @@ Stated honestly, so nothing here surprises you in production:
 
 ## Known Issues & Fixes
 
-Historical fixes from early development (kept for reference). Issues 2–3
-were Spring AI dependency problems from before the Python split — that
-whole class of failure is gone now that Java carries no AI dependencies:
+Historical fixes from early development (kept for reference). The
+pre-split Spring AI dependency problems that used to head this list are
+gone entirely — Java carries no AI dependencies any more, so that whole
+class of failure cannot recur.
 
 | # | Issue | Fix |
 |---|-------|-----|
-| 2 | `NoSuchMethodError` on `setObservationConvention` | Removed hardcoded `spring-ai-core:1.0.0-M6` — all versions now governed by `spring-ai-bom:1.0.0` |
-| 3 | `spring-ai-core:1.0.0` not found on Maven Central | Replaced with `spring-ai-model` + `spring-ai-vector-store` + `spring-ai-client-chat` (GA split artifacts) |
 | 4 | HTTP 405 on `/apiscope/api/chat` | Added `WebMvcConfigurer` with CORS + `@Qualifier` on `RequestMappingHandlerMapping` (chat is POST-only; there is no `GET /chat`) |
 | 5 | HTTP 404 on `/apiscope` (no trailing slash) | `/` and `/apiscope` redirect to `/apiscope/`, which forwards to the bundled `index.html` (relative assets, context-path aware) |
 | 6 | Endpoints not appearing in API Explorer | Fixed overly broad package filter (old package → specific internal packages only) |
 | 7 | Ingestor ran before scanner (empty endpoint list) | Fixed `@Order`: scanner `@Order(1)`, ingestor `@Order(2)` |
-| 8 | App crash on startup due to SSL/TLS error | Wrapped `vectorStore.add()` in try-catch — API Explorer always works even if AI chat cannot connect |
+| 8 | App crash on startup when the AI side failed | AI failures are isolated from startup — API Explorer always works even if AI chat cannot connect (today: a down/missing AI service degrades only AI features, with a plain-English banner) |
 
 Sample-app limitations (deliberate demo scope, stated honestly):
 

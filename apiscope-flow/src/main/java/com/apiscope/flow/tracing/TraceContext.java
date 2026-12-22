@@ -8,6 +8,12 @@ package com.apiscope.flow.tracing;
 public record TraceContext(String traceId, String spanId, String parentSpanId,
                            boolean sampled, String tracestate) {
 
+    public TraceContext {
+        // M9: only a W3C-valid, length-capped tracestate is ever stored
+        // or propagated; anything else is dropped.
+        tracestate = TraceParent.validateTracestate(tracestate);
+    }
+
     /** Header value to propagate this context to a downstream service. */
     public String traceparent() {
         return TraceParent.format(traceId, spanId, sampled);

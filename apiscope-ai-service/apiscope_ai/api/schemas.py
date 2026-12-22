@@ -87,7 +87,7 @@ def parse_json_body(body: bytes, *, optional: bool = False) -> Any:
         raise validation_error("Field required")
     try:
         return json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         raise validation_error("JSON decode error") from None
 
 

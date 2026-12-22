@@ -51,9 +51,121 @@ public class TraceSerializer {
     private static final String UNSERIALIZABLE = "\"<unserializable>\"";
 
     private final ObjectMapper objectMapper;
+    /** Copy with one-shot/string guards; the original stays for capping. */
+    private final ObjectMapper guardedMapper;
 
     public TraceSerializer(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
+        this.guardedMapper = guardedCopy(objectMapper);
+    }
+
+    /**
+     * H2: one-shot/streaming/reactive values (Stream, Iterator,
+     * InputStream, Reader, Publisher, Future, …) are replaced with a
+     * placeholder wherever Jackson meets them — top level, in a
+     * collection/map, or as a bean/record field — so tracing never
+     * consumes a host object the host still needs. String values are
+     * secret-redacted at write time as well.
+     */
+    private static ObjectMapper guardedCopy(ObjectMapper mapper) {
+        try {
+            ObjectMapper copy = mapper.copy();
+            com.fasterxml.jackson.databind.module.SimpleModule module =
+                    new com.fasterxml.jackson.databind.module.SimpleModule(
+                            "apiscope-flow-guards");
+            com.fasterxml.jackson.databind.JsonSerializer<Object> placeholder =
+                    new com.fasterxml.jackson.databind.ser.std.StdSerializer<>(
+                            Object.class) {
+                        @Override
+                        public void serialize(Object value, JsonGenerator gen,
+                                com.fasterxml.jackson.databind.SerializerProvider provider)
+                                throws IOException {
+                            gen.writeString("<not captured: one-shot/streaming value>");
+                        }
+                    };
+            for (Class<?> type : oneShotTypes()) {
+                @SuppressWarnings({"unchecked", "rawtypes"})
+                Class raw = type;
+                module.addSerializer(raw, placeholder);
+            }
+            module.addSerializer(String.class,
+                    new com.fasterxml.jackson.databind.ser.std.StdSerializer<>(
+                            String.class) {
+                        @Override
+                        public void serialize(String value, JsonGenerator gen,
+                                com.fasterxml.jackson.databind.SerializerProvider provider)
+                                throws IOException {
+                            gen.writeString(SecretRedactor.redactText(value));
+                        }
+                    });
+            copy.registerModule(module);
+            return copy;
+        } catch (Throwable t) {
+            log.debug("Flow serializer: guard module unavailable: {}", t.toString());
+            return mapper;
+        }
+    }
+
+    private static volatile java.util.List<Class<?>> oneShotTypesCache;
+
+    private static java.util.List<Class<?>> oneShotTypes() {
+        java.util.List<Class<?>> cached = oneShotTypesCache;
+        if (cached != null) return cached;
+        java.util.List<Class<?>> types = new java.util.ArrayList<>(java.util.List.of(
+                java.util.stream.Stream.class,
+                java.util.stream.BaseStream.class,
+                java.util.Iterator.class,
+                java.util.Enumeration.class,
+                java.util.Spliterator.class,
+                java.io.InputStream.class,
+                java.io.Reader.class,
+                java.io.OutputStream.class,
+                java.io.Writer.class,
+                java.nio.channels.Channel.class,
+                java.util.concurrent.Future.class,
+                java.util.concurrent.Flow.Publisher.class));
+        // Optional reactive types, only when present on the classpath.
+        for (String name : new String[]{
+                "org.reactivestreams.Publisher",
+                "reactor.core.publisher.Mono",
+                "reactor.core.publisher.Flux",
+                "io.reactivex.rxjava3.core.Observable",
+                "io.reactivex.rxjava3.core.Single",
+                "io.reactivex.rxjava3.core.Maybe",
+                "io.reactivex.rxjava3.core.Completable"}) {
+            try {
+                types.add(Class.forName(name));
+            } catch (Throwable ignored) {
+                // Library absent: nothing to guard.
+            }
+        }
+        oneShotTypesCache = java.util.List.copyOf(types);
+        return oneShotTypesCache;
+    }
+
+    /** Top-level one-shot check (also covers types Jackson cannot see). */
+    static boolean isOneShot(Object value) {
+        if (value == null) return false;
+        // A bare Iterable (not a Collection) may be one-shot; Jackson
+        // would drain its iterator. Collections are re-iterable.
+        if (value instanceof Iterable
+                && !(value instanceof java.util.Collection)) return true;
+        for (Class<?> type : oneShotTypes()) {
+            if (type.isInstance(value)) return true;
+        }
+        // Name-based backstop for reactive wrappers from other libraries.
+        for (Class<?> c = value.getClass(); c != null; c = c.getSuperclass()) {
+            if (isReactiveName(c.getName())) return true;
+            for (Class<?> iface : c.getInterfaces()) {
+                if (isReactiveName(iface.getName())) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isReactiveName(String name) {
+        return name.endsWith(".Publisher") || name.endsWith(".Mono")
+                || name.endsWith(".Flux") || name.endsWith(".Observable");
     }
 
     /**
@@ -164,10 +276,13 @@ public class TraceSerializer {
      * turn into a labelled preview; the full JSON is never built.
      */
     private String writeBounded(Object value) throws IOException {
+        if (isOneShot(value)) {
+            return "\"<not captured: one-shot/streaming value>\"";
+        }
         Object toWrite = value instanceof CharSequence text
                 ? SecretRedactor.redactText(text.toString()) : value;
         BoundedWriter writer = new BoundedWriter(MAX_JSON_BYTES);
-        try (JsonGenerator generator = objectMapper.getFactory()
+        try (JsonGenerator generator = guardedMapper.getFactory()
                 .createGenerator(writer)) {
             // INCLUDE_NON_NULL: everything the filter accepts (all
             // non-secret fields) is written; secret fields return null
@@ -175,7 +290,7 @@ public class TraceSerializer {
             JsonGenerator filtering = new FilteringGeneratorDelegate(
                     generator, new SecretFieldFilter(),
                     TokenFilter.Inclusion.INCLUDE_NON_NULL, true);
-            objectMapper.writeValue(filtering, toWrite);
+            guardedMapper.writeValue(filtering, toWrite);
             filtering.flush();
         } catch (IOException | RuntimeException ex) {
             if (!writer.truncated()) throw ex;

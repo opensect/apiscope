@@ -91,9 +91,12 @@ public class ApiScopeChatController {
             List<ApiEndpointMetadata> endpoints = endpointsForReindex();
             if (endpoints.isEmpty() && aggregatedRepository() != null) {
                 // Aggregated set is empty (e.g. last peer removed):
-                // clear the AI service's documents via the non-forced
-                // peer refresh instead of refusing empty input.
+                // this manual reindex explicitly clears the AI
+                // service's documents. Background sync never does
+                // this on its own (an empty scan must not wipe the
+                // index), so the clear is a separate explicit call.
                 aggregatedRepository().refreshPeers();
+                documentSync.clearDocuments();
                 return ResponseEntity.ok().build();
             }
             documentSync.reindex(endpoints);
@@ -157,6 +160,7 @@ public class ApiScopeChatController {
         SseEmitter emitter = new SseEmitter(
                 aiService.streamTimeoutSeconds() * 1000L);
         AtomicReference<Runnable> cancel = new AtomicReference<>(() -> {});
+        var finished = new java.util.concurrent.atomic.AtomicBoolean();
         emitter.onCompletion(() -> cancel.get().run());
         emitter.onTimeout(() -> cancel.get().run());
         emitter.onError(error -> cancel.get().run());
@@ -172,18 +176,27 @@ public class ApiScopeChatController {
                     public void onError(AiServiceException ex) {
                         log.warn("[APIScope] Streaming chat failed ({}).",
                                 ex.kind());
-                        send(emitter, "error",
-                                "{\"error\":\""
-                                        + JsonEscapes.escape(ex.getMessage())
-                                        + "\",\"kind\":\""
-                                        + JsonEscapes.escape(ex.kind())
-                                        + "\"}");
+                        if (finished.compareAndSet(false, true)) {
+                            send(emitter, "error",
+                                    "{\"error\":\""
+                                            + JsonEscapes.escape(
+                                                    ex.getMessage())
+                                            + "\",\"kind\":\""
+                                            + JsonEscapes.escape(ex.kind())
+                                            + "\"}");
+                            // Always close with done, exactly like
+                            // the success path, so clients have one
+                            // termination signal to wait for.
+                            send(emitter, "done", "[DONE]");
+                        }
                         emitter.complete();
                     }
 
                     @Override
                     public void onComplete() {
-                        send(emitter, "done", "[DONE]");
+                        if (finished.compareAndSet(false, true)) {
+                            send(emitter, "done", "[DONE]");
+                        }
                         emitter.complete();
                     }
                 }));

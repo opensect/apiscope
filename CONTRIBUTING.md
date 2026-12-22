@@ -44,8 +44,10 @@ CI (`.github/workflows/ci.yml`) runs three jobs on every push/PR to
 Frontend** (`npm ci`, `npm run lint`, `npm run build`, plus a check that
 the committed UI bundle in the starter is not stale), and **Test AI
 Service (Python 3.12)** (`pip install -e ".[dev]"`, `pytest`, plus
-checks that the embedded Python zipapp is not stale and that the
-Java/Python/UI versions match). All must be green.
+checks that the embedded Python zipapp is not stale and that every
+version string matches — see Releasing). CI runs with read-only
+permissions and cancels superseded runs (except on `main`). All must
+be green.
 
 ## Run the sample app
 
@@ -58,10 +60,19 @@ cd apiscope-sample-app
 APISCOPE_LLM_PROVIDER=ollama mvn spring-boot:run
 ```
 
-Then open <http://localhost:8080/apiscope/>. For local AI chat, install
-Ollama, pull `llama3.2` + `nomic-embed-text`, and keep `ollama serve`
-running. Without Python 3.11+ the sample still boots — only AI
-features report unavailable. For UI development,
+The `APISCOPE_LLM_PROVIDER=ollama` prefix works because the embedded
+AI service child receives an allowlisted slice of the Java process
+environment: `APISCOPE_*` settings and the documented provider key
+variables (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`,
+`OLLAMA_BASE_URL`) pass through, unrelated host secrets do not, and
+Java overrides the child's host/port/token/index path (dropping
+`PYTHONPATH`/`PYTHONHOME`). So provider selection and keys set on the
+sample-app command reach the AI service. For external mode, set them
+on the AI service process instead. Then open
+<http://localhost:8080/apiscope/>. For local AI chat, install Ollama,
+pull `llama3.2` + `nomic-embed-text`, and keep `ollama serve` running.
+Without Python 3.11+ the sample still boots — only AI features report
+unavailable. For UI development,
 run `npm run dev` in `apiscope-ui/` (Vite on port 5173, proxying to the
 backend on 8080); run `npm run build` afterwards so the bundled UI in the
 starter stays current.
@@ -141,11 +152,24 @@ rules:
 
 ## Releasing
 
-1. Bump the version everywhere: `mvn versions:set -DnewVersion=X.Y.Z`
-   (also update `apiscope-ui/package.json` and
-   `apiscope-ai-service/pyproject.toml` to match, then rebuild the
-   embedded zipapp), commit, and tag
-   `vX.Y.Z`.
+1. Bump the version everywhere — CI and the release workflow both
+   fail if any of these disagree:
+   - [ ] `mvn versions:set -DnewVersion=X.Y.Z` (parent + module POMs)
+   - [ ] `pom.xml` SCM `<tag>vX.Y.Z</tag>`
+   - [ ] `apiscope-ui/package.json` **and** both version fields in
+     `apiscope-ui/package-lock.json` (top level and `packages[""]`;
+     `npm install --package-lock-only` after editing `package.json`
+     updates the lockfile)
+   - [ ] `apiscope-ai-service/pyproject.toml`, then rebuild the
+     embedded zipapp (`python3 apiscope-ai-service/tools/build_embedded_zipapp.py`)
+   - [ ] `docker-compose.yml` sample jar name
+     (`apiscope-sample-app-X.Y.Z.jar`)
+   - [ ] `README.md` dependency snippet `<version>X.Y.Z</version>`
+   - [ ] Rebuild the bundled UI if UI source changed (`npm run build`
+     in `apiscope-ui/`) and commit the rebuilt bundle
+   Then commit and tag `vX.Y.Z`. The release workflow re-runs the
+   stale-UI, stale-zipapp and version-consistency checks (and the
+   tag-vs-POM check) before signing or uploading anything.
 2. Publish a GitHub release for that tag. The release workflow
    (`.github/workflows/release.yml`) fails if the tag does not match the
    POM version, then signs and deploys **only the parent POM and the

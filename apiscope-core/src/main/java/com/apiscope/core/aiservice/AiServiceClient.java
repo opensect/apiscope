@@ -75,13 +75,19 @@ public class AiServiceClient {
     // fast) while the AI service is down.
     private volatile IndexSnapshot cachedIndex;
     private volatile Instant cachedIndexAt = Instant.EPOCH;
+    private volatile String cachedIndexFor;
+    private volatile long cachedIndexTtlSeconds;
+    /** Single-flight: one status fetch at a time, no thundering herd. */
+    private final Object indexCacheLock = new Object();
 
     @Autowired
     public AiServiceClient(ApiScopeProperties properties,
                            EmbeddedAiServiceManager endpointProvider) {
         this(properties.aiService(), defaultMapper(),
                 new JdkAiServiceTransport(Duration.ofSeconds(
-                        properties.aiService().connectTimeoutSeconds())),
+                        properties.aiService().connectTimeoutSeconds()),
+                        properties.aiService().maxResponseKb() * 1024,
+                        properties.aiService().maxStreamResponseKb() * 1024),
                 endpointProvider);
     }
 
@@ -92,7 +98,9 @@ public class AiServiceClient {
 
     AiServiceClient(ApiScopeProperties.AiService settings, ObjectMapper mapper) {
         this(settings, mapper, new JdkAiServiceTransport(
-                Duration.ofSeconds(settings.connectTimeoutSeconds())));
+                Duration.ofSeconds(settings.connectTimeoutSeconds()),
+                settings.maxResponseKb() * 1024,
+                settings.maxStreamResponseKb() * 1024));
     }
 
     AiServiceClient(ApiScopeProperties.AiService settings, ObjectMapper mapper,
@@ -181,41 +189,65 @@ public class AiServiceClient {
                     endpoint.mode().wireName(),
                     endpoint.state().wireName(), endpoint.message());
         }
-        Instant now = Instant.now();
-        IndexSnapshot cached = cachedIndex;
-        if (cached != null && settings.statusCacheSeconds() > 0
-                && cachedIndexAt.plusSeconds(settings.statusCacheSeconds())
-                        .isAfter(now)) {
-            return cached;
-        }
-        IndexSnapshot fresh;
-        try {
-            Result result = request("GET", "/index", null,
-                    settings.statusTimeoutSeconds(), false);
-            if (result.status() >= 200 && result.status() < 300) {
-                fresh = new IndexSnapshot(true, true, result.body(), null,
-                        endpoint.mode().wireName(), "ready", null);
-            } else {
+        // Cache is keyed to the endpoint identity: a restarted child
+        // on a new port must never be served the old child's status.
+        String cacheKey = endpoint.mode().wireName() + "|"
+                + endpoint.baseUri();
+        IndexSnapshot cached = freshCache(cacheKey);
+        if (cached != null) return cached;
+        synchronized (indexCacheLock) {
+            cached = freshCache(cacheKey);
+            if (cached != null) return cached;
+            IndexSnapshot fresh;
+            try {
+                Result result = request("GET", "/index", null,
+                        settings.statusTimeoutSeconds(), false);
+                if (result.status() >= 200 && result.status() < 300) {
+                    fresh = new IndexSnapshot(true, true, result.body(),
+                            null, endpoint.mode().wireName(), "ready",
+                            null);
+                } else {
+                    fresh = new IndexSnapshot(true, false, null,
+                            errorMessage(result, "The AI service reported "
+                                    + "an index problem."),
+                            endpoint.mode().wireName(),
+                            endpoint.state().wireName(),
+                            endpoint.message());
+                }
+            } catch (AiServiceException ex) {
                 fresh = new IndexSnapshot(true, false, null,
-                        errorMessage(result, "The AI service reported an "
-                                + "index problem."),
-                        endpoint.mode().wireName(),
+                        ex.getMessage(), endpoint.mode().wireName(),
                         endpoint.state().wireName(), endpoint.message());
             }
-        } catch (AiServiceException ex) {
-            fresh = new IndexSnapshot(true, false, null, ex.getMessage(),
-                    endpoint.mode().wireName(),
-                    endpoint.state().wireName(), endpoint.message());
+            cachedIndex = fresh;
+            cachedIndexFor = cacheKey;
+            cachedIndexAt = Instant.now();
+            // Failures are cached only briefly so recovery shows up
+            // promptly; successes use the full configured window.
+            cachedIndexTtlSeconds = fresh.reachable()
+                    ? settings.statusCacheSeconds()
+                    : Math.min(settings.statusCacheSeconds(),
+                            settings.statusTimeoutSeconds());
+            return fresh;
         }
-        cachedIndex = fresh;
-        cachedIndexAt = now;
-        return fresh;
+    }
+
+    private IndexSnapshot freshCache(String cacheKey) {
+        IndexSnapshot cached = cachedIndex;
+        if (cached == null || !cacheKey.equals(cachedIndexFor)
+                || cachedIndexTtlSeconds <= 0) {
+            return null;
+        }
+        return cachedIndexAt.plusSeconds(cachedIndexTtlSeconds)
+                .isAfter(Instant.now()) ? cached : null;
     }
 
     /** Drops the cached index snapshot (after reindex/config changes). */
     public void invalidateIndexCache() {
         cachedIndex = null;
+        cachedIndexFor = null;
         cachedIndexAt = Instant.EPOCH;
+        cachedIndexTtlSeconds = 0;
     }
 
     // ------------------------------------------------------------------
@@ -247,6 +279,29 @@ public class AiServiceClient {
     void syncDocuments(List<EndpointDocuments.Document> documents,
                        String fingerprint, boolean force,
                        boolean triggerEmbeddedStart) {
+        // Pre-check the caps the service enforces, so an oversized
+        // set fails here in plain English instead of retrying a
+        // request the service will always reject.
+        if (documents.size() > settings.syncMaxDocuments()) {
+            throw new AiServiceException(400, "documents-too-large",
+                    "There are " + documents.size() + " endpoint "
+                            + "documents to index, more than the limit of "
+                            + settings.syncMaxDocuments()
+                            + " (apiscope.ai-service.sync-max-documents). "
+                            + "The existing index was left as is.");
+        }
+        for (EndpointDocuments.Document document : documents) {
+            if (document.text() != null && document.text().length()
+                    > settings.syncMaxDocumentTextChars()) {
+                throw new AiServiceException(400, "documents-too-large",
+                        "One endpoint document is longer than the limit "
+                                + "of "
+                                + settings.syncMaxDocumentTextChars()
+                                + " characters (apiscope.ai-service."
+                                + "sync-max-document-text-chars). The "
+                                + "existing index was left as is.");
+            }
+        }
         ObjectNode body = mapper.createObjectNode();
         ArrayNode docs = body.putArray("documents");
         for (EndpointDocuments.Document document : documents) {
@@ -322,7 +377,8 @@ public class AiServiceClient {
             listener.onError(ex);
             return () -> {};
         }
-        if (!circuitBreaker.tryAcquire()) {
+        AiCircuitBreaker.Permit permit = circuitBreaker.tryAcquirePermit();
+        if (permit == null) {
             metrics.circuitBreakerRejected();
             listener.onError(AiServiceException.unavailable(null));
             return () -> {};
@@ -330,56 +386,135 @@ public class AiServiceClient {
         try {
             acquireBulkhead();
         } catch (AiServiceException ex) {
+            // Bulkhead rejection must not leak the half-open probe.
+            circuitBreaker.onAbandoned(permit);
             listener.onError(ex);
             return () -> {};
         }
         long started = System.nanoTime();
+        // Cancellation state: cancelling closes the HTTP connection
+        // via the transport's close action (stopping the service
+        // generating), settles the bulkhead/breaker exactly once and
+        // suppresses further listener callbacks. Cancelling only the
+        // future would leave an already-streaming body running.
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        var settled = new java.util.concurrent.atomic.AtomicBoolean();
+        var activeResponse = new java.util.concurrent.atomic
+                .AtomicReference<AiServiceTransport.StreamResponse>();
+        Runnable settleCancelled = () -> {
+            if (settled.compareAndSet(false, true)) {
+                bulkhead.release();
+                circuitBreaker.onAbandoned(permit);
+                metrics.record(elapsedMillis(started), false);
+            }
+        };
         CompletableFuture<AiServiceTransport.StreamResponse> future;
         try {
             future = transport.sendStream(httpRequest);
         } catch (RuntimeException ex) {
-            bulkhead.release();
-            circuitBreaker.onTransportFailure();
-            metrics.record(elapsedMillis(started), true);
+            if (settled.compareAndSet(false, true)) {
+                bulkhead.release();
+                circuitBreaker.onTransportFailure();
+                metrics.record(elapsedMillis(started), true);
+            }
             listener.onError(mapFailure(ex));
             return () -> {};
         }
-        future.whenComplete((response, failure) -> {
-            try {
-            if (failure != null) {
-                if (!future.isCancelled()) {
-                    listener.onError(mapFailure(unwrap(failure)));
-                }
+        // Consume on a virtual thread, never the caller's: if the
+        // future is already complete, plain whenComplete would run
+        // the whole stream inline on the request thread.
+        future.whenCompleteAsync((response, failure) -> {
+            if (cancelled.get()) {
+                if (response != null) response.closeAction().run();
+                settleCancelled.run();
                 return;
             }
-            try (Stream<String> lines = response.lines()) {
-                if (response.status() < 200 || response.status() >= 300) {
-                    String raw = String.join("\n", lines.toList());
-                    listener.onError(errorFrom(response.status(), raw,
-                            "The AI service could not answer right now."));
+            try {
+                if (failure != null) {
+                    listener.onError(mapFailure(unwrap(failure)));
                     return;
                 }
-                SseParser parser = new SseParser(listener);
-                lines.forEach(parser::accept);
-                parser.finish();
-            } catch (RuntimeException ex) {
-                if (!future.isCancelled()) {
-                    listener.onError(mapFailure(ex));
+                activeResponse.set(response);
+                if (cancelled.get()) {
+                    response.closeAction().run();
+                    return;
                 }
-            }
+                try (Stream<String> lines = response.lines()) {
+                    if (response.status() < 200
+                            || response.status() >= 300) {
+                        listener.onError(errorFrom(response.status(),
+                                readCapped(lines),
+                                "The AI service could not answer "
+                                        + "right now."));
+                        return;
+                    }
+                    SseParser parser = new SseParser(listener);
+                    long totalChars = 0;
+                    long capChars = settings.maxStreamResponseKb()
+                            * 1024L;
+                    // Iterator loop, not forEach: cancellation closes
+                    // the connection from another thread, which
+                    // unblocks the pending read; closing the Stream
+                    // itself mid-terminal-operation can deadlock.
+                    var iterator = lines.iterator();
+                    while (!cancelled.get() && iterator.hasNext()) {
+                        String line = iterator.next();
+                        totalChars += line.length() + 1L;
+                        if (totalChars > capChars) {
+                            throw new AiServiceException(502,
+                                    "ai-service-error",
+                                    "The AI service sent more streaming "
+                                            + "data than APIScope accepts "
+                                            + "(apiscope.ai-service."
+                                            + "max-stream-response-kb). "
+                                            + "Please try again.");
+                        }
+                        if (!cancelled.get()) parser.accept(line);
+                    }
+                    if (!cancelled.get()) parser.finish();
+                } catch (AiServiceException ex) {
+                    if (!cancelled.get()) listener.onError(ex);
+                } catch (RuntimeException ex) {
+                    if (!cancelled.get()) {
+                        listener.onError(mapFailure(unwrap(ex)));
+                    }
+                }
             } finally {
-                bulkhead.release();
-                metrics.record(elapsedMillis(started),
-                        failure != null || response == null
-                                || response.status() >= 500);
-                if (failure != null) {
-                    circuitBreaker.onTransportFailure();
-                } else {
-                    circuitBreaker.onReachable();
+                if (settled.compareAndSet(false, true)) {
+                    bulkhead.release();
+                    metrics.record(elapsedMillis(started),
+                            failure != null || response == null
+                                    || response.status() >= 500);
+                    if (failure != null) {
+                        circuitBreaker.onTransportFailure();
+                    } else {
+                        circuitBreaker.onReachable();
+                    }
                 }
             }
-        });
-        return () -> future.cancel(true);
+        }, runnable -> Thread.ofVirtual()
+                .name("apiscope-ai-stream").start(runnable));
+        return () -> {
+            if (cancelled.compareAndSet(false, true)) {
+                future.cancel(true);
+                var response = activeResponse.get();
+                if (response != null) response.closeAction().run();
+                settleCancelled.run();
+            }
+        };
+    }
+
+    /** Error-body lines joined with a hard character cap. */
+    private String readCapped(Stream<String> lines) {
+        int cap = settings.maxResponseKb() * 1024;
+        StringBuilder body = new StringBuilder();
+        var iterator = lines.iterator();
+        while (iterator.hasNext() && body.length() <= cap) {
+            if (!body.isEmpty()) body.append('\n');
+            body.append(iterator.next());
+        }
+        return body.length() > cap ? body.substring(0, cap)
+                : body.toString();
     }
 
     /** Incremental SSE parser: event/data lines, blank line dispatches. */
@@ -612,16 +747,29 @@ public class AiServiceClient {
                             boolean triggerEmbeddedStart) {
         AiServiceTransport.Request httpRequest = newRequest(method, path,
                 body, timeoutSeconds, triggerEmbeddedStart);
-        if (!circuitBreaker.tryAcquire()) {
+        AiCircuitBreaker.Permit permit = circuitBreaker.tryAcquirePermit();
+        if (permit == null) {
             metrics.circuitBreakerRejected();
             throw AiServiceException.unavailable(null);
         }
-        acquireBulkhead();
+        try {
+            acquireBulkhead();
+        } catch (AiServiceException ex) {
+            // Bulkhead rejection must not leak the half-open probe.
+            circuitBreaker.onAbandoned(permit);
+            throw ex;
+        }
         try {
             AiServiceTransport.Response response =
                     transport.send(httpRequest);
             circuitBreaker.onReachable();
             return new Result(response.status(), parseBody(response.body()));
+        } catch (JdkAiServiceTransport.ResponseTooLargeException ex) {
+            circuitBreaker.onReachable();
+            throw new AiServiceException(502, "ai-service-error",
+                    "The AI service sent more data than APIScope accepts "
+                            + "(apiscope.ai-service.max-response-kb). "
+                            + "Please try again.", ex);
         } catch (IOException ex) {
             circuitBreaker.onTransportFailure();
             throw mapFailure(ex);
@@ -629,6 +777,11 @@ public class AiServiceClient {
             Thread.currentThread().interrupt();
             circuitBreaker.onTransportFailure();
             throw AiServiceException.unavailable(ex);
+        } catch (RuntimeException ex) {
+            // A transport bug must neither leak the probe nor surface
+            // as a raw stack trace to the UI.
+            circuitBreaker.onTransportFailure();
+            throw mapFailure(ex);
         } finally {
             bulkhead.release();
         }
@@ -764,6 +917,16 @@ public class AiServiceClient {
 
     private AiServiceException mapFailure(Throwable failure) {
         if (failure instanceof AiServiceException ai) return ai;
+        if (failure instanceof java.io.UncheckedIOException unchecked
+                && unchecked.getCause()
+                        instanceof JdkAiServiceTransport
+                                .ResponseTooLargeException) {
+            return new AiServiceException(502, "ai-service-error",
+                    "The AI service sent more data than APIScope accepts "
+                            + "(apiscope.ai-service."
+                            + "max-stream-response-kb). Please try again.",
+                    failure);
+        }
         if (failure instanceof HttpTimeoutException) {
             return new AiServiceException(504, "ai-service-timeout",
                     "The APIScope AI service took too long to answer. "

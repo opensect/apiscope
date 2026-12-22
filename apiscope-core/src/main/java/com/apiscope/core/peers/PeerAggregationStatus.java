@@ -32,5 +32,12 @@ public record PeerAggregationStatus(boolean configured, int totalEndpoints,
      * {@code lastFetchedAt} is the last successful fetch, or null.
      */
     public record PeerInfo(String label, String state, int endpointCount,
-                           Instant lastFetchedAt) {}
+                           Instant lastFetchedAt, boolean truncated) {
+
+        /** Compatibility constructor predating the truncation flag. */
+        public PeerInfo(String label, String state, int endpointCount,
+                        Instant lastFetchedAt) {
+            this(label, state, endpointCount, lastFetchedAt, false);
+        }
+    }
 }

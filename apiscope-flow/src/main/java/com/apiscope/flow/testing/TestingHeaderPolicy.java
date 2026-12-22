@@ -80,8 +80,12 @@ final class TestingHeaderPolicy {
                 }
             }
             String lower = name.toLowerCase(Locale.ROOT);
+            // M8: no x-apiscope-* header is ever forwarded (admin token,
+            // peer token, or any future internal header), not just the
+            // ones named in the blocklist.
             boolean allowed = ALLOWED_REQUEST_HEADERS.contains(lower)
-                    || (lower.startsWith("x-") && !lower.startsWith("x-forwarded-"));
+                    || (lower.startsWith("x-") && !lower.startsWith("x-forwarded-")
+                            && !lower.startsWith("x-apiscope-"));
             if (allowed && !BLOCKED_REQUEST_HEADERS.contains(lower)) {
                 filtered.keySet().removeIf(
                         existing -> existing.equalsIgnoreCase(name));

@@ -55,20 +55,27 @@ class CatalogueCache:
         self._record(hit=False)
         task = asyncio.ensure_future(fetch())
         self._inflight[key] = task
-        try:
-            models = await asyncio.shield(task)
-        except BaseException:
-            if self._inflight.get(key) is task:
-                del self._inflight[key]
-            raise
+        # The done-callback owns inflight cleanup + caching, so
+        # cancelling the leader neither loses a successful fetch
+        # nor leaks the in-flight entry.
+        task.add_done_callback(
+            lambda done, k=key: self._on_done(k, done))
+        models = await asyncio.shield(task)
+        return [dict(model) for model in models]
+
+    def _on_done(self, key, task: asyncio.Task) -> None:
         if self._inflight.get(key) is task:
             del self._inflight[key]
-        self._entries[key] = (time.monotonic() + self._ttl,
-                              [dict(model) for model in models])
+        if task.cancelled():
+            return
+        if task.exception() is not None:
+            return  # failures are never cached
+        self._entries[key] = (
+            time.monotonic() + self._ttl,
+            [dict(model) for model in task.result()])
         self._entries.move_to_end(key)
         while len(self._entries) > MAX_ENTRIES:
             self._entries.popitem(last=False)
-        return models
 
     def _record(self, hit: bool) -> None:
         if self._metrics is not None:

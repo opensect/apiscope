@@ -22,8 +22,20 @@ interface AiServiceTransport {
     /** One JSON response. */
     record Response(int status, String body) {}
 
-    /** One streaming (SSE) response; caller closes {@code lines}. */
-    record StreamResponse(int status, Stream<String> lines) {}
+    /**
+     * One streaming (SSE) response. {@code closeAction} closes the
+     * underlying connection and is safe to call from another thread
+     * while {@code lines} is being consumed — {@code lines.close()}
+     * is not (closing a stream during a terminal operation can
+     * deadlock). Cancellation must use {@code closeAction}.
+     */
+    record StreamResponse(int status, Stream<String> lines,
+                          Runnable closeAction) {
+        public StreamResponse(int status, Stream<String> lines) {
+            this(status, lines,
+                    lines == null ? () -> {} : lines::close);
+        }
+    }
 
     Response send(Request request) throws IOException, InterruptedException;
 

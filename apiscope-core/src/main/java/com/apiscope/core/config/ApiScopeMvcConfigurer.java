@@ -89,7 +89,10 @@ public class ApiScopeMvcConfigurer implements WebMvcConfigurer {
         // under /apiscope/ (bare /apiscope would resolve to /assets/*).
         // "redirect:/..." view names are context-relative in Spring MVC,
         // so this also works under a servlet context path (/ctx/apiscope/).
-        registry.addViewController("/").setViewName("redirect:/apiscope/");
+        if (properties.ui().rootRedirectEnabled()) {
+            registry.addViewController("/").setViewName(
+                    "redirect:/apiscope/");
+        }
         registry.addViewController("/apiscope").setViewName(
                 "redirect:/apiscope/");
         registry.addViewController("/apiscope/").setViewName(

@@ -12,6 +12,8 @@ import { extractServerMessage } from '../utils/errors'
  * so callers can show a plain-English explanation instead of "HTTP 500".
  *
  * options.timeoutMs aborts the request after that long (kind 'timeout');
+ * the deadline covers reading the response body too, not just waiting
+ * for the headers — a body that stalls mid-stream still times out.
  * options.signal (caller cancellation) still aborts as AbortError.
  */
 export async function apiClient(url, options = {}) {
@@ -33,8 +35,12 @@ export async function apiClient(url, options = {}) {
   }
 
   let response
+  let text
   try {
     response = await fetch(url, { ...rest, headers, signal: controller.signal })
+    // Keep the timer (and the caller's abort listener) armed until the
+    // body is fully read: headers arriving is not the request finishing.
+    text = await response.text()
   } catch (err) {
     if (timedOut) {
       const error = new Error(
@@ -54,7 +60,6 @@ export async function apiClient(url, options = {}) {
     callerSignal?.removeEventListener('abort', onCallerAbort)
   }
 
-  const text = await response.text()
   let data = null
   if (text) {
     try {

@@ -103,22 +103,50 @@ class RuntimeLlmConfig:
     def runtime_config_enabled(self) -> bool:
         return self._settings.llm_runtime_config_enabled
 
-    def effective_chat_side(self) -> Side:
+    def _chat_side_locked(self) -> Side:
         return (self._chat_override[0] if self._chat_override
                 else self._initial.chat)
 
-    def effective_embedding_side(self) -> Side:
-        return (self._embedding_override[0] if self._embedding_override
+    def _embedding_side_locked(self) -> Side:
+        return (self._embedding_override[0]
+                if self._embedding_override
                 else self._initial.embedding)
+
+    def effective_chat_side(self) -> Side:
+        with self._lock:
+            return self._chat_side_locked()
+
+    def effective_embedding_side(self) -> Side:
+        with self._lock:
+            return self._embedding_side_locked()
 
     def chat_client(self):
         """Effective chat client, or None when chat is not configured."""
-        return (self._chat_override[1] if self._chat_override
-                else self._initial_chat_client)
+        with self._lock:
+            return (self._chat_override[1] if self._chat_override
+                    else self._initial_chat_client)
 
     def embedding_client(self):
-        return (self._embedding_override[1] if self._embedding_override
-                else self._initial_embedding_client)
+        with self._lock:
+            return (self._embedding_override[1]
+                    if self._embedding_override
+                    else self._initial_embedding_client)
+
+    def embedding_snapshot(self):
+        """(side, client) read atomically, so the identity a caller
+        checks is the identity of the client it will embed with —
+        even if a runtime apply lands in between."""
+        with self._lock:
+            if self._embedding_override:
+                return self._embedding_override
+            return self._initial.embedding, \
+                self._initial_embedding_client
+
+    def chat_snapshot(self):
+        with self._lock:
+            if self._chat_override:
+                return self._chat_override
+            return self._initial.chat, self._initial_chat_client
 
     def chat_configured(self) -> bool:
         return self.chat_client() is not None
@@ -263,28 +291,34 @@ class RuntimeLlmConfig:
         with self._lock:
             self._require_enabled()
             self._chat_override = None
-            return self._side_view(self.effective_chat_side(), False,
-                                   self.chat_configured())
+            return self._side_view(
+                self._chat_side_locked(), False,
+                self._initial_chat_client is not None)
 
     def clear_embedding(self) -> dict:
         """Caller must trigger a reindex afterwards."""
         with self._lock:
             self._require_enabled()
             self._embedding_override = None
-            return self._side_view(self.effective_embedding_side(), False,
-                                   self.embedding_configured())
+            return self._side_view(
+                self._embedding_side_locked(), False,
+                self._initial_embedding_client is not None)
 
     # -- model listing support (keys never leave the service) -------------
 
-    def api_key_for_model_listing(self, provider: str) -> Optional[str]:
-        if self._chat_override and \
-                self._chat_override[0].provider == provider and \
-                self._chat_override[0].api_key:
-            return self._chat_override[0].api_key
-        if self._embedding_override and \
-                self._embedding_override[0].provider == provider:
-            return self._embedding_override[0].api_key
-        return None
+    def model_listing_side(self, provider: str) -> Optional[Side]:
+        """Runtime-override side for exactly this provider, or None.
+
+        The whole side (key + base URL as a pair) is returned so a
+        catalogue call can never pair one provider's key with
+        another provider's host.
+        """
+        with self._lock:
+            for override in (self._chat_override,
+                             self._embedding_override):
+                if override and override[0].provider == provider:
+                    return override[0]
+            return None
 
     def configured_chat_model(self, provider: str) -> Optional[str]:
         side = self.effective_chat_side()

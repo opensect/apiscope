@@ -18,7 +18,8 @@ public record ProtectionSettings(
         boolean allowRemoteAdmin,
         boolean allowRemoteAccess,
         List<String> trustedProxies,
-        String peerToken
+        String peerToken,
+        List<String> allowedOrigins
 ) {
 
     public ProtectionSettings {
@@ -27,13 +28,30 @@ public record ProtectionSettings(
         peerToken = peerToken == null || peerToken.isBlank()
                 ? null : peerToken.trim();
         trustedProxies = trustedProxies == null ? List.of() : List.copyOf(trustedProxies);
+        allowedOrigins = allowedOrigins == null ? List.of()
+                : allowedOrigins.stream()
+                        .filter(origin -> origin != null
+                                && !origin.isBlank()
+                                && !"*".equals(origin.trim()))
+                        .map(String::trim)
+                        .toList();
     }
 
     /** Compatibility constructor predating the peer-token check. */
     public ProtectionSettings(String adminToken, boolean allowRemoteAdmin,
                               boolean allowRemoteAccess,
                               List<String> trustedProxies) {
-        this(adminToken, allowRemoteAdmin, allowRemoteAccess, trustedProxies, null);
+        this(adminToken, allowRemoteAdmin, allowRemoteAccess, trustedProxies,
+                null, List.of());
+    }
+
+    /** Compatibility constructor predating the cross-site guard. */
+    public ProtectionSettings(String adminToken, boolean allowRemoteAdmin,
+                              boolean allowRemoteAccess,
+                              List<String> trustedProxies,
+                              String peerToken) {
+        this(adminToken, allowRemoteAdmin, allowRemoteAccess, trustedProxies,
+                peerToken, List.of());
     }
 
     public static ProtectionSettings from(ApiScopeProperties properties,
@@ -43,7 +61,8 @@ public record ProtectionSettings(
                 properties.security().allowRemoteAdmin(),
                 allowRemoteAccess,
                 properties.rateLimit().trustedProxies(),
-                properties.effectivePeerToken());
+                properties.effectivePeerToken(),
+                properties.cors().allowedOrigins());
     }
 
     public boolean peerTokenConfigured() {
@@ -68,6 +87,7 @@ public record ProtectionSettings(
                 + ", allowRemoteAdmin=" + allowRemoteAdmin
                 + ", allowRemoteAccess=" + allowRemoteAccess
                 + ", peerToken=" + (peerToken == null ? "unset" : "***")
-                + ", trustedProxyCount=" + trustedProxies.size() + "]";
+                + ", trustedProxyCount=" + trustedProxies.size()
+                + ", allowedOriginCount=" + allowedOrigins.size() + "]";
     }
 }

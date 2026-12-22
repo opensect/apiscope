@@ -57,6 +57,13 @@ public class FlowExecutorService {
     private static final Set<String> BODY_METHODS =
             Set.of("POST", "PUT", "PATCH", "DELETE");
 
+    /** Methods the tracer will execute; TRACE/CONNECT are excluded. */
+    private static final Set<String> ALLOWED_METHODS =
+            Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
+
+    /** Default overall execution deadline (connect + headers + body). */
+    static final long DEFAULT_EXECUTION_TIMEOUT_MS = 50_000L;
+
     /** Maximum simultaneous traced executions; excess requests fail fast. */
     private static final int MAX_CONCURRENT_EXECUTIONS = 8;
 
@@ -68,16 +75,31 @@ public class FlowExecutorService {
     private final RestClient     restClient;
     private final FlowAspect     flowAspect;
     private final ObjectProvider<TracingService> tracingServiceProvider;
+    private final long           executionTimeoutMs;
     private final Semaphore      executionPermits = new Semaphore(MAX_CONCURRENT_EXECUTIONS);
 
     public FlowExecutorService(TraceEventSink sink, FlowUrlBuilder urlBuilder, RestClient restClient,
                                FlowAspect flowAspect,
                                ObjectProvider<TracingService> tracingServiceProvider) {
+        this(sink, urlBuilder, restClient, flowAspect, tracingServiceProvider,
+                DEFAULT_EXECUTION_TIMEOUT_MS);
+    }
+
+    /** Deadline from {@code apiscope.flow.execution-timeout-seconds}. */
+    public FlowExecutorService(TraceEventSink sink, FlowUrlBuilder urlBuilder, RestClient restClient,
+                               FlowAspect flowAspect,
+                               ObjectProvider<TracingService> tracingServiceProvider,
+                               long executionTimeoutMs) {
         this.sink        = sink;
         this.urlBuilder  = urlBuilder;
         this.restClient  = restClient;
         this.flowAspect  = flowAspect;
         this.tracingServiceProvider = tracingServiceProvider;
+        // Clamp so a bad setting can neither disable the deadline nor
+        // outlive the 60 s SSE stream by much.
+        this.executionTimeoutMs = executionTimeoutMs <= 0
+                ? DEFAULT_EXECUTION_TIMEOUT_MS
+                : Math.max(1_000L, Math.min(55_000L, executionTimeoutMs));
     }
 
     /**
@@ -90,9 +112,19 @@ public class FlowExecutorService {
      * @param targetUri Validated target URI from {@link FlowUrlBuilder#build}.
      */
     public void executeAsync(String traceId, FlowRequest request, URI targetUri) {
-        Thread.ofVirtual()
-              .name("flow-tracer-" + traceId)
-              .start(() -> execute(traceId, request, targetUri));
+        try {
+            Thread.ofVirtual()
+                  .name("flow-tracer-" + traceId)
+                  .start(() -> execute(traceId, request, targetUri));
+        } catch (Throwable t) {
+            // Thread start failed: terminate the registered trace instead
+            // of leaving an orphan registry entry / hanging SSE client.
+            log.warn("Flow [{}] could not start execution: {}", traceId, t.toString());
+            pushErrorQuietly(traceId,
+                    "Flow execution could not be started. Try again shortly.");
+            clearStepCountQuietly(traceId);
+            if (t instanceof VirtualMachineError fatal) throw fatal;
+        }
     }
 
     // ── Private ───────────────────────────────────────────────────────────────
@@ -118,10 +150,18 @@ public class FlowExecutorService {
                 throw new IllegalArgumentException("httpMethod is required");
             }
             String method = request.httpMethod().trim().toUpperCase(Locale.ROOT);
+            if (!ALLOWED_METHODS.contains(method)) {
+                throw new IllegalArgumentException(
+                        "Unsupported httpMethod: " + request.httpMethod());
+            }
             validateBodyAndAuth(method, request);
             URI targetUri = prebuiltUri != null ? prebuiltUri : urlBuilder.build(request);
-            // Path only: the full URI's query can carry secrets.
-            log.debug("Flow [{}] → {} {}", traceId, method, targetUri.getPath());
+            // Defence in depth (C1): even a pre-built URI is re-checked
+            // so the inner request can never reach /apiscope/** or
+            // /actuator/** or recurse into execute.
+            urlBuilder.assertNotBlockedTarget(targetUri);
+            // Method only: a raw path can carry secrets in its segments.
+            log.debug("Flow [{}] → {}", traceId, method);
 
             // Propagate W3C trace context so downstream services join
             // this trace; the client span is recorded after the call.
@@ -152,13 +192,38 @@ public class FlowExecutorService {
 
             // exchange() (unlike retrieve()) never throws for 4xx/5xx and lets
             // us stream the body with a hard size cap.
+            long deadlineMs = start + executionTimeoutMs;
             CapturedResponse response = spec.exchange((httpRequest, httpResponse) -> {
                 int status = httpResponse.getStatusCode().value();
                 Charset charset = charsetOf(httpResponse.getHeaders().getContentType());
                 try (InputStream body = httpResponse.getBody()) {
-                    byte[] bytes = body.readNBytes(MAX_RESPONSE_BYTES + 1);
-                    boolean truncated = bytes.length > MAX_RESPONSE_BYTES;
-                    int length = truncated ? MAX_RESPONSE_BYTES : bytes.length;
+                    // Overall deadline (M7): a slow-trickle body resets
+                    // the socket read timeout on every byte, so the cap
+                    // is enforced chunk by chunk against the deadline.
+                    java.io.ByteArrayOutputStream captured =
+                            new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    boolean truncated = false;
+                    int read;
+                    while ((read = body.read(chunk)) >= 0) {
+                        if (System.currentTimeMillis() > deadlineMs) {
+                            throw new java.io.IOException(
+                                    "flow execution deadline exceeded");
+                        }
+                        int room = MAX_RESPONSE_BYTES + 1 - captured.size();
+                        if (read > room) {
+                            captured.write(chunk, 0, Math.max(0, room));
+                            truncated = true;
+                            break;
+                        }
+                        captured.write(chunk, 0, read);
+                        if (captured.size() > MAX_RESPONSE_BYTES) {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                    byte[] bytes = captured.toByteArray();
+                    int length = Math.min(bytes.length, MAX_RESPONSE_BYTES);
                     String text = new String(bytes, 0, length, charset);
                     if (truncated) {
                         text += "\n… [response truncated at " + (MAX_RESPONSE_BYTES / 1024) + " KB]";

@@ -12,8 +12,14 @@ import json
 from typing import AsyncIterator, Optional
 
 from ..transport import TransportError, as_http_client
-from .base import (ChatResult, EmbedResult, ProviderError, Side, Tokens,
-                   as_int, render_system_prompt)
+from .base import (ChatResult, EmbedResult, ProviderError, Side,
+                   StreamChunk, Tokens, as_int, render_system_prompt,
+                   validate_vector)
+
+
+def join_url(base_url: str, path: str) -> str:
+    """Shared base+path join (catalogues and clients agree on it)."""
+    return (base_url or "").rstrip("/") + "/" + path.lstrip("/")
 
 
 def endpoint_url(base_url: str, resource: str) -> str:
@@ -27,7 +33,8 @@ def endpoint_url(base_url: str, resource: str) -> str:
     base = (base_url or "").rstrip("/")
     versioned = (base.endswith("/v1") or base.endswith("/openai")
                  or "/v1beta/openai" in base)
-    return f"{base}/{resource}" if versioned else f"{base}/v1/{resource}"
+    return join_url(base, resource) if versioned \
+        else join_url(base, f"v1/{resource}")
 
 
 class OpenAiCompatibleClient:
@@ -42,11 +49,6 @@ class OpenAiCompatibleClient:
         self._timeout = timeout_seconds
         self._http = as_http_client(transport)
         self._include_stream_usage = include_stream_usage
-        self._last_stream_tokens: Optional[Tokens] = None
-
-    @property
-    def last_stream_tokens(self) -> Optional[Tokens]:
-        return self._last_stream_tokens
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json",
@@ -75,8 +77,7 @@ class OpenAiCompatibleClient:
                           tokens=_usage_tokens(data.get("usage")))
 
     async def stream(self, system_template: str, context: str,
-                     question: str) -> AsyncIterator[str]:
-        self._last_stream_tokens = None
+                     question: str) -> AsyncIterator[StreamChunk]:
         payload: dict = {
             "model": self.model,
             "messages": self._messages(system_template, context, question),
@@ -94,13 +95,13 @@ class OpenAiCompatibleClient:
                     await resp.aread()
                     raise ProviderError(self.provider, resp.status_code)
                 async for line in resp.aiter_lines():
-                    token = self._stream_line(line)
-                    if token:
-                        yield token
+                    chunk = self._stream_line(line)
+                    if chunk is not None:
+                        yield chunk
         except TransportError:
             raise ProviderError(self.provider) from None
 
-    def _stream_line(self, line: str) -> Optional[str]:
+    def _stream_line(self, line: str) -> Optional[StreamChunk]:
         line = line.strip()
         if not line.startswith("data:"):
             return None
@@ -109,23 +110,31 @@ class OpenAiCompatibleClient:
             return None
         try:
             chunk = json.loads(data)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise ProviderError(self.provider,
                                 detail="unreadable stream chunk") from None
         if not isinstance(chunk, dict):
             return None
+        if chunk.get("error"):
+            # In-stream error object: surface it, never swallow it
+            # as an empty successful stream.
+            raise ProviderError(
+                self.provider,
+                detail="provider returned an error object")
         usage = _usage_tokens(chunk.get("usage"))
-        if usage is not None:
-            self._last_stream_tokens = usage
+        text = ""
         choices = chunk.get("choices")
-        if not isinstance(choices, list) or not choices:
-            return None
-        first = choices[0]
-        if not isinstance(first, dict):
-            return None
-        delta = first.get("delta") or first.get("message") or {}
-        content = delta.get("content") if isinstance(delta, dict) else None
-        return content if isinstance(content, str) and content else None
+        if isinstance(choices, list) and choices:
+            first = choices[0]
+            if isinstance(first, dict):
+                delta = first.get("delta") or first.get("message") or {}
+                content = delta.get("content") \
+                    if isinstance(delta, dict) else None
+                if isinstance(content, str):
+                    text = content
+        if text or usage is not None:
+            return StreamChunk(text=text, tokens=usage)
+        return None
 
     async def embed(self, text: str,
                     record_tokens: bool = True) -> EmbedResult:
@@ -137,7 +146,7 @@ class OpenAiCompatibleClient:
                                 detail="embedding response had no data")
         first = entries[0]
         vector = first.get("embedding") if isinstance(first, dict) else None
-        return EmbedResult(vector=_vector(vector, self.provider),
+        return EmbedResult(vector=validate_vector(vector, self.provider),
                            tokens=_usage_tokens(data.get("usage")))
 
     async def _post_json(self, resource: str, payload: dict) -> dict:
@@ -152,7 +161,7 @@ class OpenAiCompatibleClient:
             raise ProviderError(self.provider, response.status_code)
         try:
             data = response.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             raise ProviderError(self.provider,
                                 detail="unreadable response") from None
         if not isinstance(data, dict):
@@ -189,13 +198,3 @@ def _usage_tokens(usage: object) -> Optional[Tokens]:
                     total=as_int(usage.get("total_tokens")))
     return tokens if tokens.any_reported else None
 
-
-def _vector(value: object, provider: str) -> list[float]:
-    if not isinstance(value, list) or not value:
-        raise ProviderError(provider, detail="embedding vector missing")
-    vector: list[float] = []
-    for item in value:
-        if isinstance(item, bool) or not isinstance(item, (int, float)):
-            raise ProviderError(provider, detail="embedding vector invalid")
-        vector.append(float(item))
-    return vector
