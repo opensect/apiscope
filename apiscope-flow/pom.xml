@@ -14,7 +14,7 @@
     <artifactId>apiscope-flow</artifactId>
 
     <properties>
-        <feign.version>13.5</feign.version>
+        <feign.version>13.19</feign.version>
     </properties>
     <packaging>jar</packaging>
     <name>APIScope Flow</name>
