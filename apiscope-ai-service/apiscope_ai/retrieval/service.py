@@ -14,6 +14,7 @@ retrieval never throws into the chat path.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -91,6 +92,15 @@ def _cosine(first: tuple[float, ...], second: tuple[float, ...]) -> float:
     return result if math.isfinite(result) else 0.0
 
 
+def _cosine_rank(query_vector: tuple[float, ...],
+                 indexed: list[IndexedDocument],
+                 pool: int) -> list[tuple[float, IndexedDocument]]:
+    return sorted(
+        ((_cosine(query_vector, item.vector), item)
+         for item in indexed),
+        key=lambda pair: pair[0], reverse=True)[:pool]
+
+
 class RetrievalService:
     def __init__(self, settings: Settings, runtime: RuntimeLlmConfig,
                  keyword_scorer: KeywordScorer | None = None,
@@ -118,9 +128,12 @@ class RetrievalService:
         candidates: dict[str, _Candidate] = {}
 
         keyword_ranking: list[str] = []
-        for document, score in self._keyword.score(
-                query, documents,
-                snapshot_version=snapshot_version)[:pool]:
+        # BM25 rebuild/score is CPU work: off the event loop. The
+        # scorer's own lock makes concurrent thread use safe.
+        keyword_scores = await asyncio.to_thread(
+            self._keyword.score, query, list(documents),
+            snapshot_version)
+        for document, score in keyword_scores[:pool]:
             key = document.identity_key()
             if key not in keyword_ranking:
                 keyword_ranking.append(key)
@@ -184,11 +197,11 @@ class RetrievalService:
             if knn is not None:
                 scored = [(similarity, item) for item, similarity in knn]
         if scored is None:
-            query_vector = tuple(result.vector)
-            scored = sorted(
-                ((_cosine(query_vector, item.vector), item)
-                 for item in indexed),
-                key=lambda pair: pair[0], reverse=True)[:pool]
+            # In-memory cosine fallback over a snapshot copy, off
+            # the event loop (documents/vectors are immutable).
+            scored = await asyncio.to_thread(
+                _cosine_rank, tuple(result.vector),
+                list(indexed), pool)
         for similarity, item in scored:
             document = item.document
             if document.http_method is None or document.path is None:

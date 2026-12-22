@@ -26,8 +26,8 @@ class AiResilienceTest {
                 true, 2, 30, 0, 0, 0, 4, 1);
         var breaker = new AiCircuitBreaker(settings, clock);
         assertThat(breaker.tryAcquire()).isTrue();
-        breaker.onTransportFailure();
-        breaker.onTransportFailure();
+        breaker.onTransportFailure(AiCircuitBreaker.Permit.NORMAL);
+        breaker.onTransportFailure(AiCircuitBreaker.Permit.NORMAL);
         assertThat(breaker.state()).isEqualTo(AiCircuitBreaker.State.OPEN);
         assertThat(breaker.tryAcquire()).isFalse();
         clock.advance(Duration.ofSeconds(31));
@@ -35,7 +35,7 @@ class AiResilienceTest {
                 .isEqualTo(AiCircuitBreaker.State.HALF_OPEN);
         assertThat(breaker.tryAcquire()).isTrue();
         assertThat(breaker.tryAcquire()).isFalse();
-        breaker.onReachable();
+        breaker.onReachable(AiCircuitBreaker.Permit.PROBE);
         assertThat(breaker.state()).isEqualTo(AiCircuitBreaker.State.CLOSED);
     }
 
@@ -58,10 +58,30 @@ class AiResilienceTest {
         };
         var client = new AiServiceClient(settings(2), new ObjectMapper(),
                 flaky);
-        assertThat(client.indexSnapshot().reachable()).isTrue();
+        // Idempotent GETs retry transport failures...
+        assertThat(client.config().status()).isEqualTo(200);
         assertThat(calls).hasValue(3);
         assertThat(client.metricsSnapshot())
                 .containsEntry("retries", 2L);
+
+        // ...but the status/index GET is a single attempt: polling
+        // must not multiply load on a struggling service.
+        AtomicInteger statusCalls = new AtomicInteger();
+        AiServiceTransport downForStatus = new AiServiceTransport() {
+            @Override public Response send(Request request)
+                    throws IOException {
+                statusCalls.incrementAndGet();
+                throw new ConnectException("down");
+            }
+            @Override public java.util.concurrent.CompletableFuture<StreamResponse>
+                    sendStream(Request request) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var statusClient = new AiServiceClient(settings(2),
+                new ObjectMapper(), downForStatus);
+        assertThat(statusClient.indexSnapshot().reachable()).isFalse();
+        assertThat(statusCalls).hasValue(1);
 
         AtomicInteger chatCalls = new AtomicInteger();
         AiServiceTransport down = new AiServiceTransport() {

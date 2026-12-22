@@ -40,6 +40,20 @@ class MockDataService:
                         clean_log_value(endpoint.http_method),
                         clean_log_value(endpoint.path),
                         type(ex).__name__)
+            if getattr(ex, "kind", "") == "busy":
+                raise ApiError(
+                    503,
+                    "The LLM is busy with other requests — wait a "
+                    "moment, then try generating again. Nothing was "
+                    "filled in.",
+                    "llm-busy") from None
+            if getattr(ex, "kind", "") == "timeout":
+                raise ApiError(
+                    504,
+                    "The LLM took too long to generate mock data — "
+                    "check that the provider is reachable, then try "
+                    "again. Nothing was filled in.",
+                    "llm-timeout") from None
             raise ApiError(
                 502,
                 f"The LLM{self._provider_suffix()} could not generate "

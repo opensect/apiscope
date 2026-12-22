@@ -2,6 +2,7 @@ package com.apiscope.core.scanner;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.ContextRefreshedEvent;
@@ -35,6 +36,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * variables. APIScope's own, Actuator and Spring error endpoints are
  * excluded.
  *
+ * <p>Without a {@code requestMappingHandlerMapping} bean (a servlet
+ * host with no Spring MVC), the scan degrades to an empty endpoint
+ * list with one plain warning instead of failing host startup —
+ * APIScope must never break the host it is added to.</p>
+ *
  * <p>A handler mapped to several paths and/or HTTP methods produces one
  * {@link ApiEndpointMetadata} record per path/method combination. A mapping
  * with no method restriction is reported as {@code ANY}, not GET.
@@ -60,9 +66,21 @@ public class ApiMetadataScanner implements EndpointRepository {
 
     @Autowired
     public ApiMetadataScanner(
-            @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping handlerMapping,
+            @Qualifier("requestMappingHandlerMapping")
+            ObjectProvider<RequestMappingHandlerMapping> handlerMapping,
             ApplicationEventPublisher eventPublisher,
             Environment environment) {
+        // getIfAvailable: absent in a non-MVC servlet host, where the
+        // scan degrades to empty (see scan()) instead of the host
+        // failing to start on a missing-bean error.
+        this(handlerMapping == null ? null
+                        : handlerMapping.getIfAvailable(),
+                eventPublisher, environment);
+    }
+
+    public ApiMetadataScanner(RequestMappingHandlerMapping handlerMapping,
+                              ApplicationEventPublisher eventPublisher,
+                              Environment environment) {
         this.handlerMapping = handlerMapping;
         this.eventPublisher = eventPublisher;
         this.environment = environment;
@@ -92,6 +110,22 @@ public class ApiMetadataScanner implements EndpointRepository {
 
     private synchronized void scan() {
         if (scanned.get()) return;
+        if (handlerMapping == null) {
+            // Non-MVC host: no handler mapping to scan. Degrade to an
+            // empty scan (downstream peer aggregation / document sync
+            // still run off the event) and warn once, plainly.
+            this.scannedEndpoints = List.of();
+            log.warn("[APIScope] No Spring MVC handler mapping was "
+                    + "found, so APIScope cannot scan REST endpoints "
+                    + "in this application; the endpoint list will be "
+                    + "empty. The application itself is unaffected. "
+                    + "Add spring-boot-starter-web (Spring MVC) if "
+                    + "endpoint scanning is wanted.");
+            eventPublisher.publishEvent(
+                    new ApiScanCompletedEvent(this, List.of()));
+            scanned.set(true);
+            return;
+        }
         List<ApiEndpointMetadata> endpoints = handlerMapping.getHandlerMethods().entrySet().stream()
                 .filter(e -> isApiEndpoint(e.getValue()))
                 .flatMap(e -> toMetadata(e.getKey(), e.getValue()).stream())

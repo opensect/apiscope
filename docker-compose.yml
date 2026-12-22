@@ -14,7 +14,8 @@
 # Pass it to your Java app through its environment (Spring relaxed
 # binding: apiscope.ai-service.token -> APISCOPE_AISERVICE_TOKEN),
 # never on the java command line, where process listings would show it.
-# Images are pinned to exact versions; bump them deliberately.
+# Images are pinned to exact versions (Ollama below, the Python base
+# image in apiscope-ai-service/Dockerfile); bump them deliberately.
 
 services:
   ai-service:
@@ -37,9 +38,21 @@ services:
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
     ports:
       # Loopback only on the host: the Java app is the only caller.
+      # If you publish this port anywhere else, set APISCOPE_AI_TOKEN
+      # (above) and the same value in the Java app first.
       - "127.0.0.1:8765:8765"
     volumes:
       - ai-service-data:/data
+    # Hardening that cannot change behaviour: the service runs as a
+    # non-root user, needs no Linux capabilities, and only writes to
+    # the /data volume. (read_only is deliberately not set: it was
+    # not verified against every runtime write, e.g. temp files.)
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: "1.0"
     restart: unless-stopped
 
   ollama:

@@ -143,5 +143,43 @@ class ApiScopePropertiesTest {
         assertThat(disabled.effectiveMode())
                 .isEqualTo(ApiScopeProperties.AiService.Mode.DISABLED);
     }
-}
 
+    @Test
+    @DisplayName("huge values clamp to the @Max bounds (no int overflow)")
+    void hugeValuesClampToMaxBounds() {
+        int huge = Integer.MAX_VALUE;
+        var ai = new ApiScopeProperties.AiService(true, null,
+                "http://127.0.0.1:8765", null,
+                new ApiScopeProperties.AiService.Embedded(false, null,
+                        null, 0, true, huge, huge, huge, huge, huge, huge,
+                        huge, huge, huge, huge, huge, huge),
+                new ApiScopeProperties.AiService.Resilience(true, huge,
+                        huge, huge, huge, huge, huge, huge),
+                huge, huge, huge, huge, huge, huge, huge, huge, huge,
+                huge, huge, huge);
+        assertThat(ai.maxResponseKb()).isEqualTo(262144);
+        assertThat(ai.maxResponseKb() * 1024).isPositive();
+        assertThat(ai.maxStreamResponseKb()).isEqualTo(1048576);
+        assertThat(ai.maxStreamResponseKb() * 1024).isPositive();
+        assertThat(ai.connectTimeoutSeconds()).isEqualTo(60);
+        assertThat(ai.embedded().startupTimeoutSeconds()).isEqualTo(3600);
+        assertThat(ai.resilience().retryMaxAttempts()).isEqualTo(10);
+        assertThat(ai.resilience().maxConcurrentCalls()).isEqualTo(10000);
+        assertThat(new ApiScopeProperties.Security(false, huge)
+                .maxRequestBodyKb()).isEqualTo(1048576);
+        assertThat(new ApiScopeProperties.Index(huge, huge, huge, huge)
+                .peerMaxResponseKb()).isEqualTo(16384);
+        assertThat(new ApiScopeProperties.RateLimit(true, huge,
+                List.of(), huge).requestsPerMinute()).isEqualTo(10000);
+        var graph = new ApiScopeProperties.Graph(true, huge,
+                List.of(huge), huge, huge, huge, huge, huge, huge, huge,
+                true, huge, huge, huge);
+        assertThat(graph.maxNodes()).isEqualTo(5000);
+        assertThat(graph.topologyWindowOptionsMinutes())
+                .containsExactly(10080);
+        var tracing = new ApiScopeProperties.Tracing(false, null,
+                List.of(), null, 1.0, huge, huge);
+        assertThat(tracing.maxSpans()).isEqualTo(1000000);
+        assertThat(tracing.peerTimeoutSeconds()).isEqualTo(30);
+    }
+}

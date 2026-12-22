@@ -12,8 +12,9 @@ import json
 from typing import AsyncIterator, Optional
 
 from ..transport import TransportError, as_http_client
-from .base import (ChatResult, EmbedResult, ProviderError, Side,
-                   StreamChunk, Tokens, as_int, render_system_prompt,
+from .base import (DEFAULT_MAX_OUTPUT_TOKENS, ChatResult, EmbedResult,
+                   ProviderError, Side, StreamChunk, Tokens, as_int,
+                   checked_base_url, render_system_prompt,
                    validate_vector)
 
 
@@ -42,13 +43,19 @@ class OpenAiCompatibleClient:
 
     def __init__(self, side: Side, timeout_seconds: int,
                  transport=None,
-                 include_stream_usage: bool = True) -> None:
+                 include_stream_usage: bool = True,
+                 max_output_tokens: int =
+                 DEFAULT_MAX_OUTPUT_TOKENS) -> None:
+        checked_base_url(side.base_url,
+                         side.provider or "LLM provider",
+                         side.api_key)
         self._side = side
         self.provider = side.provider or "openai-compatible"
         self.model = side.model
         self._timeout = timeout_seconds
         self._http = as_http_client(transport)
         self._include_stream_usage = include_stream_usage
+        self._max_output_tokens = max(1, int(max_output_tokens))
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json",
@@ -71,6 +78,7 @@ class OpenAiCompatibleClient:
             "model": self.model,
             "messages": self._messages(system_template, context, question),
             "stream": False,
+            "max_tokens": self._max_output_tokens,
         }
         data = await self._post_json("chat/completions", payload)
         return ChatResult(text=_chat_text(data, self.provider),
@@ -82,6 +90,7 @@ class OpenAiCompatibleClient:
             "model": self.model,
             "messages": self._messages(system_template, context, question),
             "stream": True,
+            "max_tokens": self._max_output_tokens,
         }
         if self._include_stream_usage:
             payload["stream_options"] = {"include_usage": True}
@@ -98,8 +107,9 @@ class OpenAiCompatibleClient:
                     chunk = self._stream_line(line)
                     if chunk is not None:
                         yield chunk
-        except TransportError:
-            raise ProviderError(self.provider) from None
+        except TransportError as error:
+            raise ProviderError(self.provider,
+                                kind=error.kind) from None
 
     def _stream_line(self, line: str) -> Optional[StreamChunk]:
         line = line.strip()
@@ -137,7 +147,10 @@ class OpenAiCompatibleClient:
         return None
 
     async def embed(self, text: str,
-                    record_tokens: bool = True) -> EmbedResult:
+                    record_tokens: bool = True,
+                    bypass_cache: bool = False) -> EmbedResult:
+        # bypass_cache is honoured by the caching decorator above
+        # this client; accepted here for protocol parity.
         payload = {"model": self.model, "input": text}
         data = await self._post_json("embeddings", payload)
         entries = data.get("data")
@@ -155,8 +168,9 @@ class OpenAiCompatibleClient:
             response = await self._http.post(
                 url, json=payload, headers=self._headers(),
                 timeout_seconds=self._timeout, label=self.provider)
-        except TransportError:
-            raise ProviderError(self.provider) from None
+        except TransportError as error:
+            raise ProviderError(self.provider,
+                                kind=error.kind) from None
         if response.status_code != 200:
             raise ProviderError(self.provider, response.status_code)
         try:

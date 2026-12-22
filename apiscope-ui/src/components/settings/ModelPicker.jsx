@@ -112,7 +112,7 @@ export default function ModelPicker({ models, capability, selectedModel, onPick 
           })}
         </ul>
       )}
-      <p className="mt-2 px-1 text-xs text-slate-500">
+      <p className="mt-2 px-1 text-xs text-slate-400">
         Click a model to fill the model field, then Save.
       </p>
     </div>

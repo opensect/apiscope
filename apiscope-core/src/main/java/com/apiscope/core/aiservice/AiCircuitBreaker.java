@@ -50,7 +50,7 @@ final class AiCircuitBreaker {
     }
 
     /** Admission permit, or null when the breaker rejects the call. */
-    Permit tryAcquirePermit() {
+    synchronized Permit tryAcquirePermit() {
         if (!settings.circuitBreakerEnabled()) return Permit.NORMAL;
         Instant until = openUntil.get();
         if (until.isAfter(clock.instant())) return null;
@@ -69,18 +69,34 @@ final class AiCircuitBreaker {
      * failure, so the next call can probe. A normal permit never
      * clears another call's probe.
      */
-    void onAbandoned(Permit permit) {
+    synchronized void onAbandoned(Permit permit) {
         if (permit == Permit.PROBE) probeInFlight.set(false);
     }
 
-    void onReachable() {
+    /**
+     * The service answered. Only the probe itself may settle a
+     * half-open breaker: a stale {@code NORMAL} call admitted before
+     * the breaker opened, answering while the probe is in flight,
+     * must neither close the breaker nor clear the probe slot — the
+     * probe's own result decides. With no probe in flight a normal
+     * success resets the failure count as before.
+     */
+    synchronized void onReachable(Permit permit) {
+        if (permit != Permit.PROBE && probeInFlight.get()) return;
         consecutiveFailures.set(0);
         openUntil.set(Instant.EPOCH);
-        probeInFlight.set(false);
+        if (permit == Permit.PROBE) probeInFlight.set(false);
     }
 
-    void onTransportFailure() {
-        probeInFlight.set(false);
+    /**
+     * Transport failure. As with {@link #onReachable(Permit)}, a stale
+     * {@code NORMAL} failure must not settle (or re-open over) a
+     * half-open probe already in flight; the probe decides. A probe
+     * failure re-opens the breaker for another interval.
+     */
+    synchronized void onTransportFailure(Permit permit) {
+        if (permit != Permit.PROBE && probeInFlight.get()) return;
+        if (permit == Permit.PROBE) probeInFlight.set(false);
         if (!settings.circuitBreakerEnabled()) return;
         int failures = consecutiveFailures.incrementAndGet();
         if (failures >= settings.circuitBreakerFailureThreshold()) {

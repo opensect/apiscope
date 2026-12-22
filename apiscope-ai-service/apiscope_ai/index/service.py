@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
+from ..errors import ApiError
 from ..llm.runtime_config import RuntimeLlmConfig
 from .documents import Document, IndexedDocument, fingerprint
 from .store import StoreError, VectorStorePort
@@ -40,8 +41,10 @@ class _Job:
 class IndexService:
     def __init__(self, runtime: RuntimeLlmConfig,
                  store: VectorStorePort, metrics=None,
-                 embedding_concurrency: int = 8) -> None:
+                 embedding_concurrency: int = 8,
+                 load_timeout_seconds: float = 30.0) -> None:
         self._embedding_concurrency = max(1, embedding_concurrency)
+        self._load_timeout_seconds = max(0.001, load_timeout_seconds)
         self._runtime = runtime
         self._store = store
         self._metrics = metrics
@@ -71,7 +74,8 @@ class IndexService:
         self._stopped = False
         if self._ever_loaded and self._pending is None \
                 and self._retained \
-                and fingerprint(self._retained) \
+                and await asyncio.to_thread(
+                    fingerprint, list(self._retained)) \
                 != self._indexed_fingerprint:
             # A job cancelled by stop() (or failed before it) left
             # retained documents unindexed: requeue on restart.
@@ -102,9 +106,29 @@ class IndexService:
         return self._loading
 
     async def wait_loaded(self) -> None:
-        """Wait for the startup store load (chat path; load is local)."""
+        """Wait for the startup store load (chat path; load is local).
+
+        Bounded by the configured load timeout: a wedged load
+        answers a plain 503 ``index-not-ready`` instead of hanging
+        the chat request forever.
+        """
         if self._loading:
-            await self._loaded.wait()
+            try:
+                async with asyncio.timeout(
+                        self._load_timeout_seconds):
+                    await self._loaded.wait()
+            except TimeoutError:
+                raise ApiError(
+                    503,
+                    "The endpoint index is still loading — wait a "
+                    "moment, then ask again.",
+                    "index-not-ready") from None
+
+    @property
+    def queue_depth(self) -> int:
+        """Indexing jobs queued behind the running job (0 or 1:
+        latest full set wins)."""
+        return 1 if self._pending is not None else 0
 
     async def _load_from_disk(self) -> None:
         identity = self._runtime.embedding_snapshot()[0].identity()
@@ -219,6 +243,24 @@ class IndexService:
                 "documentCount": len(self._indexed),
                 "retainedDocumentCount": len(unique)}
 
+    async def sync_async(self, documents: list[Document],
+                         sync_fingerprint: Optional[str],
+                         force: bool = False) -> dict:
+        """``sync`` with the fingerprint computed off the event loop
+        (a full-set fingerprint over many documents is CPU work)."""
+        deduped: dict[str, Document] = {}
+        for document in documents:
+            deduped[document.id] = document
+        unique = list(deduped.values())
+        computed = await asyncio.to_thread(fingerprint, unique)
+        self._sync_arrived = True
+        self._retained = unique
+        self._queue(_Job(documents=unique, fingerprint=computed,
+                         force=force))
+        return {"state": self._state,
+                "documentCount": len(self._indexed),
+                "retainedDocumentCount": len(unique)}
+
     def reindex(self) -> dict:
         """Queue a forced re-embed of all retained documents."""
         self._queue(_Job(documents=None, fingerprint=None, force=True))
@@ -279,7 +321,8 @@ class IndexService:
     async def _run_job(self, job: _Job) -> None:
         documents = job.documents if job.documents is not None \
             else list(self._retained)
-        job_fingerprint = job.fingerprint or fingerprint(documents)
+        job_fingerprint = job.fingerprint or await asyncio.to_thread(
+            fingerprint, documents)
         # Snapshot side+client together: this job embeds and records
         # exactly one identity, even if runtime config changes
         # mid-job (the config change queues its own reindex behind).
@@ -451,7 +494,15 @@ class IndexService:
             # new vectors with an old-identity query would be wrong.
             # None makes retrieval score its snapshot in memory.
             return None
-        rows = await asyncio.to_thread(self._store.query, vector, limit)
+        try:
+            rows = await asyncio.to_thread(
+                self._store.query, vector, limit)
+        except StoreError:
+            # Store unusable (e.g. extension/IO): degrade to
+            # keyword-only retrieval instead of failing chat.
+            log.warning("Vector store query failed; retrieval "
+                        "degrades to keyword scoring.")
+            return []
         if rows is None:
             return None
         by_id = {item.document.id: item for item in self._indexed}

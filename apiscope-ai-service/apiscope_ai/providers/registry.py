@@ -10,7 +10,8 @@ from typing import Optional
 
 
 from . import gemini, groq, ollama, openai
-from .base import ProviderDefinition, Side
+from .base import (DEFAULT_MAX_OUTPUT_TOKENS, ProviderDefinition,
+                   Side)
 from .ollama import OllamaClient
 
 DEFINITIONS: tuple[ProviderDefinition, ...] = (
@@ -41,14 +42,19 @@ def first_embedding_capable() -> Optional[str]:
 
 
 def create_client(side: Side, timeout_seconds: int,
-                  transport=None):
+                  transport=None,
+                  max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS):
     """Build the chat/embedding client for a resolved side (no network)."""
     if side.provider == "ollama":
-        return OllamaClient(side, timeout_seconds, transport)
+        return OllamaClient(side, timeout_seconds, transport,
+                            max_output_tokens=max_output_tokens)
     if side.provider == "openai":
-        return openai.create_client(side, timeout_seconds, transport)
+        return openai.create_client(side, timeout_seconds, transport,
+                                    max_output_tokens=max_output_tokens)
     if side.provider == "groq":
-        return groq.create_client(side, timeout_seconds, transport)
+        return groq.create_client(side, timeout_seconds, transport,
+                                  max_output_tokens=max_output_tokens)
     if side.provider == "gemini":
-        return gemini.create_client(side, timeout_seconds, transport)
+        return gemini.create_client(side, timeout_seconds, transport,
+                                    max_output_tokens=max_output_tokens)
     raise ValueError(f"Unknown LLM provider: {side.provider}")

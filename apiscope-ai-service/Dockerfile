@@ -3,7 +3,8 @@
 # The container binds 0.0.0.0; set APISCOPE_AI_TOKEN (same value in
 # the Java app) unless the port is only published on loopback — the
 # service logs a loud warning when it is not.
-FROM python:3.12-slim
+# Exact patch pin (not the moving 3.12-slim tag); bump deliberately.
+FROM python:3.12.16-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

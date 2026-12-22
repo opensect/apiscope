@@ -64,7 +64,11 @@ class Response:
 
     @classmethod
     def error(cls, error: ApiError) -> "Response":
-        return cls.json(error.body(), status=error.status)
+        response = cls.json(error.body(), status=error.status)
+        if error.retry_after_seconds is not None:
+            response.headers["Retry-After"] = str(
+                error.retry_after_seconds)
+        return response
 
 
 Handler = Callable[[Request], Awaitable[Response]]
@@ -100,6 +104,17 @@ class Router:
 
     def has_path(self, path: str) -> bool:
         return any(route.path == path for route in self.routes)
+
+
+class _Disconnected:
+    """Sentinel: client disconnected while the body was read.
+
+    Dispatch aborts — the handler never runs for a request nobody
+    is waiting for (and no provider call is spent on it).
+    """
+
+
+DISCONNECTED = _Disconnected()
 
 
 class AsgiApp:
@@ -159,6 +174,9 @@ class AsgiApp:
         try:
             response = await self._dispatch(
                 scope, receive, method, path, headers, correlation_id)
+            if response is None:  # disconnected during body read
+                status = 499
+                return
             status = response.status
             await self._send(send, response, method, correlation_id)
         except Exception:
@@ -221,6 +239,8 @@ class AsgiApp:
         cap = (self._max_body_bytes if route.large_body
                else min(self._max_body_bytes, SMALL_BODY_CAP_BYTES))
         body = await self._read_body(receive, headers, cap)
+        if body is DISCONNECTED:
+            return None
         if body is None:
             return Response.json(
                 {"error": "Request body is too large. Send a smaller "
@@ -240,7 +260,7 @@ class AsgiApp:
             return Response.error(error)
 
     async def _read_body(self, receive, headers: dict[str, str],
-                         cap: int) -> Optional[bytes]:
+                         cap: int):
         declared = headers.get("content-length")
         if declared is not None:
             try:
@@ -253,7 +273,7 @@ class AsgiApp:
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
-                return b""
+                return DISCONNECTED
             if message["type"] != "http.request":
                 continue
             chunk = message.get("body", b"")
@@ -270,6 +290,14 @@ class AsgiApp:
                     response.content_type.encode("latin-1")),
                    (b"x-correlation-id",
                     correlation_id.encode("latin-1"))]
+        present = {name.lower() for name in response.headers}
+        if response.status == 503 and "retry-after" not in present:
+            headers.append((b"retry-after", b"5"))
+        if response.status == 401 \
+                and "www-authenticate" not in present:
+            headers.append(
+                (b"www-authenticate",
+                 b'Token realm="apiscope-ai"'))
         for name, value in response.headers.items():
             headers.append((name.lower().encode("latin-1"),
                             value.encode("latin-1")))

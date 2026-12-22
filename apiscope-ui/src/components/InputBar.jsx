@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, Send, Square } from 'lucide-react'
+import { LIMITS } from '../constants/config'
 
 /**
  * Chat composer. When chat cannot work (backend unreachable, no chat
@@ -54,6 +55,7 @@ export default function InputBar({ onSend, loading, onStop, disabledReason }) {
             id="apiscope-chat-input"
             ref={textareaRef}
             rows={1}
+            maxLength={LIMITS.maxChatMessageChars}
             value={value}
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={handleKeyDown}

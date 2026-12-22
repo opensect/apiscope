@@ -47,6 +47,13 @@ public class AggregatedEndpointRepository implements EndpointRepository {
     private static final Logger log =
             LoggerFactory.getLogger(AggregatedEndpointRepository.class);
 
+    /**
+     * Max peers aggregated, aligned with the tracing peer collector's
+     * cap: configuration beyond this is ignored (plain warning,
+     * truncated in configuration order), never fetched.
+     */
+    static final int MAX_PEERS = 20;
+
     private final EndpointRepository localRepository;
     private final Supplier<ApiScopeProperties> properties;
     private final DocumentSyncService documentSync;
@@ -58,6 +65,10 @@ public class AggregatedEndpointRepository implements EndpointRepository {
     private final PeerRefreshScheduler scheduler = new PeerRefreshScheduler();
 
     private volatile boolean syncDirty;
+    /** Peer count last warned about, so the cap warning is not repeated. */
+    private final java.util.concurrent.atomic.AtomicInteger
+            lastPeerCapWarnedCount =
+            new java.util.concurrent.atomic.AtomicInteger(-1);
     private List<ApiEndpointMetadata> cachedAggregated;
     private List<ApiEndpointMetadata> cachedLocal;
     private long cachedPeerVersion = -1;
@@ -170,7 +181,7 @@ public class AggregatedEndpointRepository implements EndpointRepository {
 
     private List<ApiEndpointMetadata> refresh(boolean sync) {
         ApiScopeProperties props = properties.get();
-        List<PeerConfig> configs = PeerConfigParser.parse(props.effectivePeers());
+        List<PeerConfig> configs = cappedPeers(props);
         if (configs.isEmpty() && tracker.isEmpty() && !syncDirty) {
             return getScannedEndpoints();
         }
@@ -304,7 +315,23 @@ public class AggregatedEndpointRepository implements EndpointRepository {
     }
 
     private List<PeerConfig> configuredPeers() {
-        return PeerConfigParser.parse(properties.get().effectivePeers());
+        return cappedPeers(properties.get());
+    }
+
+    /** Parsed peers truncated to {@link #MAX_PEERS}, with one warning. */
+    private List<PeerConfig> cappedPeers(ApiScopeProperties props) {
+        List<PeerConfig> configs =
+                PeerConfigParser.parse(props.effectivePeers());
+        if (configs.size() <= MAX_PEERS) return configs;
+        if (lastPeerCapWarnedCount.getAndSet(configs.size())
+                != configs.size()) {
+            log.warn("[APIScope] {} peers are configured, more than the "
+                    + "maximum of {} APIScope aggregates; ignoring the "
+                    + "entries beyond the first {}. Remove the extra "
+                    + "apiscope.peers entries to silence this warning.",
+                    configs.size(), MAX_PEERS, MAX_PEERS);
+        }
+        return List.copyOf(configs.subList(0, MAX_PEERS));
     }
 
     private List<ApiEndpointMetadata> localEndpoints() {

@@ -29,7 +29,13 @@ def main() -> None:
     uvicorn.run(create_app(settings), host=settings.host,
                 port=settings.port, access_log=False, workers=1,
                 server_header=False, date_header=False,
-                timeout_graceful_shutdown=10, ws="none")
+                timeout_graceful_shutdown=10, ws="none",
+                # Pinned protocol/loop/lifespan (no optional
+                # uvloop/httptools surprises) and a configured
+                # connection cap so a flood queues at the edge
+                # instead of exhausting the process.
+                http="h11", loop="asyncio", lifespan="on",
+                limit_concurrency=settings.ai_max_concurrency)
 
 
 if __name__ == "__main__":

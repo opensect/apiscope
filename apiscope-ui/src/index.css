@@ -113,7 +113,15 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .typing-dot,
   .fade-in,
-  .graph-pulse {
+  .graph-pulse,
+  .animate-spin,
+  .animate-pulse {
     animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }

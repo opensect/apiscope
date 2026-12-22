@@ -165,7 +165,7 @@ export default function UsageSection({ runProtected, unavailableSummary }) {
                       {formatTokens(entry)}
                       {entry.tokenReports > 0 &&
                         entry.tokenReports < entry.successes && (
-                          <span className="text-slate-500">
+                          <span className="text-slate-400">
                             {' '}
                             ({entry.tokenReports} of {entry.successes} calls
                             reported)
@@ -182,7 +182,7 @@ export default function UsageSection({ runProtected, unavailableSummary }) {
               </tbody>
             </table>
           </div>
-          <p className="mt-2 text-xs text-slate-500">
+          <p className="mt-2 text-xs text-slate-400">
             Totals: {totals.requests.toLocaleString()} requests,{' '}
             {totals.errors.toLocaleString()} errors
             {totals.totalTokens != null &&

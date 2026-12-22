@@ -22,6 +22,7 @@ from urllib.parse import quote
 
 from ..observability import Metrics
 from ..providers import registry
+from ..providers.base import base_url_problem, warn_if_plain_http
 from ..providers.openai_compatible import endpoint_url, join_url
 from ..settings import Settings
 from . import catalog_parsers
@@ -115,6 +116,11 @@ async def _list_gemini(base_url: str, api_key: Optional[str],
             if model["id"] not in seen_ids:
                 seen_ids.add(model["id"])
                 models.append(model)
+        if len(models) > catalog_parsers.MAX_CATALOGUE_MODELS:
+            raise ModelCatalogError(
+                ModelCatalogError.UPSTREAM_ERROR,
+                "Gemini returned too many models to list safely — "
+                "try again shortly.")
         if page_token is None:
             return models
         if page_token in seen_tokens:
@@ -208,6 +214,11 @@ class ModelCatalogService:
                 "(APISCOPE_LLM_API_KEY only applies to the selected "
                 "provider.)")
 
+        problem = base_url_problem(base_url, provider)
+        if problem:
+            raise ModelCatalogError(
+                ModelCatalogError.NOT_CONFIGURED, problem)
+        warn_if_plain_http(base_url, provider, api_key)
         catalog = _CATALOGS[provider]
 
         async def fetch() -> list[dict]:
@@ -248,6 +259,7 @@ class ModelCatalogService:
             })
         marked.sort(key=lambda m: (0 if m["chat"] else 1 if m["embedding"]
                                    else 2, m["id"].lower()))
+        marked = marked[:catalog_parsers.MAX_CATALOGUE_MODELS]
         return {
             "provider": provider,
             "configuredChatModel": configured_chat,

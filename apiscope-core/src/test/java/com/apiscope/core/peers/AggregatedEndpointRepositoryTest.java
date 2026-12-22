@@ -65,6 +65,24 @@ class AggregatedEndpointRepositoryTest {
     }
 
     @Test
+    void peersBeyondTheCapAreTruncatedNotFetched() {
+        transport.respondWith(BILLING_USERS);
+        var peers = new java.util.ArrayList<String>();
+        for (int i = 1; i <= AggregatedEndpointRepository.MAX_PEERS + 5; i++) {
+            peers.add("peer" + i + "=http://peer" + i + ".internal:8080");
+        }
+        var properties = new AtomicReference<>(props(peers, null));
+        var repository = repository(properties, local, documentSync);
+        assertThat(repository.peerStatus().peers())
+                .hasSize(AggregatedEndpointRepository.MAX_PEERS);
+        repository.refreshPeers();
+        assertThat(repository.peerStatus().peers())
+                .hasSize(AggregatedEndpointRepository.MAX_PEERS);
+        assertThat(transport.calls)
+                .isEqualTo(AggregatedEndpointRepository.MAX_PEERS);
+    }
+
+    @Test
     void sameMethodAndPathFromTwoServicesAreBothKept() {
         transport.respondWith(BILLING_USERS);
         var repository = repository(billingProps(), local, documentSync);

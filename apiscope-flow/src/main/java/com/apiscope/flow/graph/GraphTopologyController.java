@@ -96,7 +96,8 @@ public class GraphTopologyController {
         if (service == null || service.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error",
                     "service is required: pass the node id from the topology, "
-                            + "for example ?service=billing."));
+                            + "for example ?service=billing.",
+                    "kind", "invalid-request"));
         }
         Integer window = resolveWindow(windowMinutes);
         if (window == null) return badWindow();
@@ -121,7 +122,8 @@ public class GraphTopologyController {
                 || target == null || target.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error",
                     "source and target are required: pass the edge's source "
-                            + "service and target node id from the topology."));
+                            + "service and target node id from the topology.",
+                    "kind", "invalid-request"));
         }
         Integer window = resolveWindow(windowMinutes);
         if (window == null) return badWindow();
@@ -157,13 +159,15 @@ public class GraphTopologyController {
 
     private ResponseEntity<?> forbidden() {
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                .body(Map.of("error", loopbackGuard.rejectionMessage()));
+                .body(Map.of("error", loopbackGuard.rejectionMessage(),
+                        "kind", "forbidden"));
     }
 
     private ResponseEntity<?> badWindow() {
         return ResponseEntity.badRequest().body(Map.of("error",
                 "windowMinutes must be a whole number of minutes, "
-                        + "for example windowMinutes=60."));
+                        + "for example windowMinutes=60.",
+                "kind", "invalid-request"));
     }
 
     /** Aggregation failures degrade to a plain 500, never a stack trace. */
@@ -172,6 +176,6 @@ public class GraphTopologyController {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(Map.of("error", "The graph " + view + " view could not be "
                         + "built from the recorded spans. See the server logs "
-                        + "for details."));
+                        + "for details.", "kind", "internal-error"));
     }
 }

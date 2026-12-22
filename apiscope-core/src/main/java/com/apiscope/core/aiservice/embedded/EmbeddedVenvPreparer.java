@@ -32,6 +32,11 @@ final class EmbeddedVenvPreparer {
     private static final Logger log =
             LoggerFactory.getLogger(EmbeddedVenvPreparer.class);
 
+    /** The network-download warning is shown once per JVM. */
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            WARNED_NETWORK_INSTALL =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
     private final ApiScopeProperties.AiService.Embedded embedded;
     private final EmbeddedAiServiceManager.ProcessLauncher launcher;
 
@@ -83,9 +88,29 @@ final class EmbeddedVenvPreparer {
             Path requirementsFile = venv.resolve(
                     "requirements-embedded.txt");
             Files.write(requirementsFile, requirements);
-            log.info("[APIScope] Installing embedded AI service "
-                    + "dependencies into the cache (one-time setup; "
-                    + "later starts reuse them).");
+            if (wheelhouse == null) {
+                // First network install: say plainly, once, that
+                // dependencies are about to be downloaded. The
+                // wheelhouse/offline and pre-provisioned paths never
+                // reach this branch and are unchanged.
+                if (WARNED_NETWORK_INSTALL.compareAndSet(false, true)) {
+                    log.warn("[APIScope] The embedded AI service needs "
+                            + "its Python dependencies, so they will now "
+                            + "be downloaded once (from the configured "
+                            + "pip index, or PyPI by default) into a "
+                            + "local cache; later starts reuse them and "
+                            + "download nothing. To avoid any download, "
+                            + "use a local wheelhouse "
+                            + "(apiscope.ai-service.embedded."
+                            + "wheelhouse-dir with offline=true) or "
+                            + "pre-provision the Python environment and "
+                            + "set install-dependencies=false.");
+                }
+            } else {
+                log.info("[APIScope] Installing embedded AI service "
+                        + "dependencies into the cache (one-time setup; "
+                        + "later starts reuse them).");
+            }
             runChecked(pipInstallCommand(venvPython, requirementsFile,
                     wheelhouse),
                     "install AI service dependencies",

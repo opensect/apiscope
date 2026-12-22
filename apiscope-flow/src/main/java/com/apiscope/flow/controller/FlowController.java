@@ -39,7 +39,7 @@ import java.util.Set;
  * POST /apiscope/api/flow/execute
  *   Body:     FlowRequest  { httpMethod, path, pathParams, body }
  *   Response: { "traceId": "&lt;32-hex W3C trace id&gt;" }   — returned immediately (async execution)
- *             { "error": "..." }      — HTTP 400 for an invalid method/path,
+ *             { "error": "...", "kind": "..." } — HTTP 400 for an invalid method/path,
  *                                       HTTP 403 for a remote, unauthenticated caller
  *
  * GET /apiscope/api/flow/trace/{traceId}
@@ -114,7 +114,8 @@ public class FlowController {
                                                        HttpServletRequest httpRequest) {
         if (!executeGuard.isCallerAllowed(httpRequest)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", executeGuard.rejectionMessage()));
+                    .body(Map.of("error", executeGuard.rejectionMessage(),
+                            "kind", "forbidden"));
         }
 
         URI targetUri;
@@ -123,14 +124,17 @@ public class FlowController {
             targetUri = urlBuilder.build(request);
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest()
-                    .body(Map.of("error", e.getMessage() != null ? e.getMessage() : "Invalid request"));
+                    .body(Map.of("error", e.getMessage() != null
+                                    ? e.getMessage() : "Invalid request",
+                            "kind", "invalid-request"));
         } catch (IllegalStateException e) {
             // Server coordinates not known yet etc.: same error shape,
             // plain English, no internal detail.
             log.warn("Flow execute unavailable: {}", e.toString());
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("error", "Flow Tracer is not ready yet — "
-                            + "the app may still be starting. Try again shortly."));
+                            + "the app may still be starting. Try again shortly.",
+                            "kind", "unavailable"));
         }
 
         // W3C trace ID (32 hex) so the live SSE trace and the distributed
@@ -144,7 +148,8 @@ public class FlowController {
                     .body(Map.of("error", e.getMessage() != null
                             ? e.getMessage()
                             : "Too many flow traces are already running. "
-                                    + "Try again shortly."));
+                                    + "Try again shortly.",
+                            "kind", "busy"));
         }
         try {
             executor.executeAsync(traceId, request, targetUri);
@@ -154,7 +159,8 @@ public class FlowController {
             log.warn("Flow execute could not start: {}", t.toString());
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("error", "Flow execution could not be "
-                            + "started. Try again shortly."));
+                            + "started. Try again shortly.",
+                            "kind", "unavailable"));
         }
         return ResponseEntity.accepted().body(Map.of("traceId", traceId));
     }

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from collections import Counter
 
 from ..index.documents import Document
@@ -76,6 +77,9 @@ class KeywordScorer:
     """BM25 over a document snapshot; rebuilt only when the set changes."""
 
     def __init__(self) -> None:
+        # Scoring/rebuild run in worker threads (asyncio.to_thread);
+        # one lock keeps a rebuild from racing a concurrent score.
+        self._lock = threading.Lock()
         self._snapshot_key: tuple | None = None
         self._snapshot_version: int | None = None
         self._snapshot_documents: list[Document] = []
@@ -95,17 +99,18 @@ class KeywordScorer:
         (id, cached text hash, canonical metadata) per document —
         metadata changes rebuild, and no corpus text is rehashed.
         """
-        self._ensure_index(documents, snapshot_version)
-        terms = tokenize(query)
-        if not terms or not documents:
-            return []
-        ranked = []
-        for index, document in enumerate(documents):
-            value = self._bm25(terms, index)
-            if value > 0:
-                ranked.append((document, value))
-        ranked.sort(key=lambda item: item[1], reverse=True)
-        return ranked
+        with self._lock:
+            self._ensure_index(documents, snapshot_version)
+            terms = tokenize(query)
+            if not terms or not documents:
+                return []
+            ranked = []
+            for index, document in enumerate(documents):
+                value = self._bm25(terms, index)
+                if value > 0:
+                    ranked.append((document, value))
+            ranked.sort(key=lambda item: item[1], reverse=True)
+            return ranked
 
     def _bm25(self, terms: list[str], doc_index: int) -> float:
         frequencies = self._frequencies[doc_index]

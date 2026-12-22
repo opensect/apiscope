@@ -54,6 +54,21 @@ export const LIMITS = {
   chatHistoryContentChars: 2_000,
   /** API Testing session-history entries kept. */
   testerHistoryLimit: 20,
+  /**
+   * Largest API response body (characters) the JSON client will read.
+   * Beyond this the body is cut off and the call fails in plain English
+   * instead of holding an unbounded response in memory.
+   */
+  maxResponseBodyChars: 2_000_000,
+  /**
+   * Largest response body (characters) shown in Try It / Flow Tracer.
+   * Longer bodies are cut off with a plain-English notice in the view.
+   */
+  maxDisplayedBodyChars: 200_000,
+  /** Largest single chat message (characters) kept/sent by the UI. */
+  maxChatMessageChars: 100_000,
+  /** Flow steps retained per trace (most recent; earlier ones dropped). */
+  maxFlowSteps: 500,
 }
 
 /** Backend configuration property names shown in fix-it guidance. */

@@ -19,7 +19,7 @@ from typing import Callable, Optional
 
 from ..errors import ApiError
 from ..providers import registry
-from ..providers.base import Side
+from ..providers.base import Side, base_url_problem, warn_if_plain_http
 from ..settings import Settings
 from .embedding_cache import (CachingEmbeddingClient, EmbeddingCache,
                               identity_fingerprint)
@@ -64,7 +64,8 @@ class RuntimeLlmConfig:
         # Shared HttpPort in production; raw httpx transport in tests.
         self._transport = transport
         self._embedding_cache = embedding_cache if embedding_cache is not None else EmbeddingCache(
-            max_entries=settings.embedding_cache_max_entries)
+            max_entries=settings.embedding_cache_max_entries,
+            max_bytes=settings.embedding_cache_max_bytes)
         self._client_factory = client_factory or registry.create_client
         self._initial: LlmSides = resolve_sides(settings)
         self._lock = threading.Lock()
@@ -80,14 +81,16 @@ class RuntimeLlmConfig:
         if not side.usable:
             return None
         client = self._client_factory(
-            side, self._settings.llm_timeout_seconds, self._transport)
+            side, self._settings.llm_timeout_seconds, self._transport,
+            max_output_tokens=self._settings.llm_max_output_tokens)
         return UsageRecordingChatClient(client, self._recorder)
 
     def _build_embedding(self, side: Side):
         if not side.usable:
             return None
         client = self._client_factory(
-            side, self._settings.llm_timeout_seconds, self._transport)
+            side, self._settings.llm_timeout_seconds, self._transport,
+            max_output_tokens=self._settings.llm_max_output_tokens)
         recording = UsageRecordingEmbeddingClient(client, self._recorder)
         # Cache outside usage recording: hits make no provider call
         # and record no usage. Identity includes provider/model/base
@@ -398,10 +401,16 @@ class RuntimeLlmConfig:
                     f"An API key is required for '{provider}' — enter one "
                     f"above, or set {definition.api_key_env_var} in the "
                     "environment. Nothing was changed.")
+        base_url = self._base_url_for(capability, provider, definition)
+        problem = base_url_problem(base_url, provider)
+        if problem:
+            raise LlmConfigError(
+                400, problem + " Nothing was changed.")
+        warn_if_plain_http(base_url, provider, api_key)
         return Side(
             provider=provider,
             model=model,
-            base_url=self._base_url_for(capability, provider, definition),
+            base_url=base_url,
             api_key=api_key,
             api_key_required=definition.api_key_required,
             api_key_env_var=definition.api_key_env_var,

@@ -60,6 +60,7 @@ class Services:
         warning = non_loopback_warning(self.settings)
         if warning:
             log.warning("%s", warning)
+        _startup_validation_warnings(self.settings, self.runtime)
         self._started = True
         self._stopping = False
         self.http.reopen()  # explicit restart after a stop
@@ -99,16 +100,20 @@ def build_services(settings: Settings, transport=None) -> Services:
     usage = UsageRecorder(max_entries=settings.llm_usage_max_entries)
     embedding_cache = EmbeddingCache(
         max_entries=settings.embedding_cache_max_entries,
-        metrics=metrics)
+        metrics=metrics,
+        max_bytes=settings.embedding_cache_max_bytes)
     runtime = RuntimeLlmConfig(settings, usage, transport=http,
                                embedding_cache=embedding_cache)
     index = IndexService(
         runtime,
         SqliteVecStore(
             settings.vector_db_path,
-            quarantine_retention=settings.vector_db_quarantine_retention),
+            quarantine_retention=settings.vector_db_quarantine_retention,
+            quarantine_max_bytes=
+            settings.vector_db_quarantine_max_bytes),
         metrics=metrics,
-        embedding_concurrency=settings.llm_max_concurrency)
+        embedding_concurrency=settings.llm_max_concurrency,
+        load_timeout_seconds=settings.index_load_timeout_seconds)
     retrieval = RetrievalService(settings, runtime, vector_index=index)
     chat = ChatService(settings, runtime, index, retrieval)
     return Services(
@@ -127,3 +132,27 @@ def build_services(settings: Settings, transport=None) -> Services:
         http=http,
         metrics=metrics,
     )
+
+
+def _startup_validation_warnings(settings: Settings,
+                                 runtime: RuntimeLlmConfig) -> None:
+    """Plain startup validation: provider names + prompt placeholder.
+
+    Unknown provider names already surface as a plain not-configured
+    problem on the sides (never a startup crash — the UI must be
+    able to show and fix it); log them loudly at startup too, along
+    with a custom system prompt missing its ``{context}``
+    placeholder (which falls back to the default prompt).
+    """
+    for label, side in (("chat", runtime.initial_sides().chat),
+                        ("embedding",
+                         runtime.initial_sides().embedding)):
+        if side.problem and "Invalid APISCOPE_LLM" in side.problem:
+            log.warning("Startup validation (%s): %s", label,
+                        side.problem)
+    prompt = settings.system_prompt
+    if prompt and prompt.strip() and "{context}" not in prompt:
+        log.warning(
+            "APISCOPE_SYSTEM_PROMPT does not contain the {context} "
+            "placeholder, so it is being ignored and the default "
+            "prompt is used instead.")

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { executeFlow, subscribeToTrace } from '../api/flowApi'
 import { CONFIG_PROPERTIES, LIMITS } from '../constants/config'
 import { useTokens } from './useTokens'
+import { truncateWithNotice } from '../utils/bodyText'
 
 
 /**
@@ -126,6 +127,9 @@ function describeFlowError(error) {
 export function useFlowTracer() {
   const { adminToken, setAdminToken } = useTokens()
   const [steps, setSteps] = useState([])
+  // Steps dropped by the retention cap (LIMITS.maxFlowSteps).
+  const [stepsDropped, setStepsDropped] = useState(0)
+  const stepsReceivedRef = useRef(0)
   const [status, setStatus] = useState('idle') // idle | running | done | error
   const [finalResponse, setFinalResponse] = useState(null)
   const [error, setError] = useState(null)
@@ -165,6 +169,8 @@ export function useFlowTracer() {
     executeAbortRef.current?.abort()
     stopStream()
     setSteps([])
+    setStepsDropped(0)
+    stepsReceivedRef.current = 0
     setStatus('idle')
     setFinalResponse(null)
     setError(null)
@@ -193,6 +199,8 @@ export function useFlowTracer() {
       setLastRequest(request)
       setLastTraceId(null)
       setSteps([])
+      setStepsDropped(0)
+      stepsReceivedRef.current = 0
       setFinalResponse(null)
       setError(null)
       setStatus('running')
@@ -235,12 +243,26 @@ export function useFlowTracer() {
           (step) => {
             if (runSeqRef.current !== seq) return
             armTimeout()
-            setSteps((prev) => [...prev, step])
+            stepsReceivedRef.current += 1
+            setStepsDropped(
+              Math.max(0, stepsReceivedRef.current - LIMITS.maxFlowSteps),
+            )
+            setSteps((prev) => [...prev, step].slice(-LIMITS.maxFlowSteps))
           },
           (done) => {
             if (runSeqRef.current !== seq) return
             stopStream()
-            setFinalResponse(done)
+            setFinalResponse(
+              done && typeof done.responseBody === 'string'
+                ? {
+                    ...done,
+                    responseBody: truncateWithNotice(
+                      done.responseBody,
+                      LIMITS.maxDisplayedBodyChars,
+                    ),
+                  }
+                : done,
+            )
             setStatus('done')
           },
           (streamError) => fail(describeFlowError(streamError)),
@@ -280,7 +302,7 @@ export function useFlowTracer() {
   }, [lastRequest, send])
 
   return {
-    steps, status, finalResponse, error, lastRequest, lastTraceId,
+    steps, stepsDropped, status, finalResponse, error, lastRequest, lastTraceId,
     send, retry, reset, stopWatching,
     needsAdminToken, submitAdminToken, dismissAdminToken,
   }

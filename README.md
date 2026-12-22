@@ -775,7 +775,7 @@ rows.
 | `apiscope.index.peer-fetch-deadline-seconds` | `0` | Overall parallel peer-fetch deadline (`0` = per-peer timeout); truncated peers flagged `peers[].truncated` in status |
 | `apiscope.security.max-request-body-kb` | `4096` | Request-body cap for POST/PUT/PATCH under `/apiscope/api/**` (413 `payload-too-large` beyond it; host paths untouched) |
 | `apiscope.ui.root-redirect-enabled` | `true` | `false` stops APIScope registering the `/` → `/apiscope/` redirect (for hosts with their own root mapping) |
-| `apiscope.security.allow-remote-admin` || `apiscope.security.allow-remote-admin` | `false` | Explicit opt-out: allow non-loopback reindex + mock-data generation without token/login. Does **not** unprotect execute endpoints |
+| `apiscope.security.allow-remote-admin` | `false` | Explicit opt-out: allow non-loopback reindex + mock-data generation without token/login. Does **not** unprotect execute endpoints |
 | `apiscope.rate-limit.enabled` | `true` | Per-IP rate limiting across the APIScope API (chat + stream, reindex, mock-data, execute, models list, flow/trace reads). Exempt: `status`, `endpoints`, `endpoint-metrics` and `graph/*` polls |
 | `apiscope.rate-limit.requests-per-minute` | `20` | Rate limit budget per IP |
 | `apiscope.rate-limit.trusted-proxies` | *(empty)* | Exact proxy IPs whose `X-Forwarded-For` may be trusted; empty = never trust it |
@@ -1204,9 +1204,10 @@ external mode separates lifecycle, logs, resources and upgrades.
   (or runtime LLM Settings, memory-only). Rotate the shared token by
   restarting both sides with the new value. Keys are never logged,
   persisted or returned.
-- **Resources:** the AI service is a small Python process (tens of MB
-  idle); size CPU for embedding bursts on reindex. Java adds no AI
-  dependencies and no blocking boot cost.
+- **Resources:** the AI service is a small Python process; measure
+  its memory in your own environment (index size and provider traffic
+  change it) and size CPU for embedding bursts on reindex. Java adds
+  no AI dependencies and no blocking boot cost.
 - **Scaling limits (honest):** one AI service serves one document set
   (one aggregating app). SQLite is single-writer: do not share one
   index file between instances. For N app instances, run N AI
@@ -1217,14 +1218,23 @@ external mode separates lifecycle, logs, resources and upgrades.
 - **Backup/restore:** stop the AI service (or the embedded child by
   stopping the app) and copy the `.db` file
   (`APISCOPE_SQLITE_VEC_PATH`, or under the embedded cache
-  `instances/<id>/apiscope-index.db`). Restore by copying it back.
-  The index is also fully rebuildable: delete it and the Java app
-  re-syncs and re-embeds automatically.
+  `instances/<id>/apiscope-index.db`) together with its `-wal` and
+  `-shm` sidecar files if they are present — copying the `.db` alone
+  while sidecars exist can lose the most recent writes. Restore by
+  copying all of them back while the service is stopped. The backup
+  holds the index only: runtime LLM settings and API keys are
+  memory-only and are not in it, and environment configuration lives
+  wherever you set it, so keep those separately. The index is also
+  fully rebuildable: delete it and the Java app re-syncs and
+  re-embeds automatically.
 - **Upgrade/rollback:** upgrade the starter JAR; embedded mode
   re-extracts on content-hash change and reuses the dependency venv
-  when pins are unchanged. Rollback is the previous JAR; the index
-  file is forward/backward compatible within a major version, and
-  deleting it always recovers by resync.
+  when pins are unchanged. In external mode, upgrade the AI service
+  first, check `GET /health` and `GET /apiscope/api/status`, then
+  upgrade the starter JAR; roll back in the reverse order. Rollback
+  is the previous JAR (and previous AI service, in external mode).
+  Do not rely on the index file being readable across versions: it
+  is rebuildable, and deleting it always recovers by resync.
 - **Observability:** `GET /apiscope/api/status` reports AI mode/state,
   index state/counts and call metrics; AI-service logs carry
   correlation IDs; child logs are forwarded with an `[APIScope AI]`
@@ -1254,9 +1264,12 @@ Stated honestly, so nothing here surprises you in production:
 - **Python 3.11+ for AI features**: embedded mode auto-starts the
   bundled Python AI service; without Python (or with it disabled),
   Explorer / API Testing execute / Flow / tracing / graphs work and AI
-  features report the reason in plain English. First embedded run
-  needs network (or a pip cache) to install pinned dependencies once.
-  Docker Compose is optional.
+  features report the reason in plain English. The first embedded
+  run installs pinned Python dependencies once: from the network, a
+  pip cache, a local wheelhouse (`embedded.wheelhouse-dir`, with
+  `embedded.offline=true` to forbid downloads), or a pre-provisioned
+  Python environment (`embedded.install-dependencies=false`). Docker
+  Compose is optional.
 - **One AI service per document set**: the service holds one full-set
   index. Two Java apps syncing to the same AI service would overwrite
   each other's documents — give each aggregating app its own service

@@ -18,7 +18,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 from ..providers import registry
-from ..providers.base import ProviderDefinition, Side
+from ..providers.base import (ProviderDefinition, Side,
+                              base_url_problem,
+                              warn_if_plain_http)
 from ..settings import Settings
 
 
@@ -78,11 +80,14 @@ def _resolve_chat(settings: Settings, provider: Optional[str]) -> Side:
         problem = (f"Chat is not configured — set "
                    f"{definition.api_key_env_var} or APISCOPE_LLM_API_KEY "
                    f"for the '{provider}' provider.")
+    base_url = _base_url(settings, definition, settings.llm_base_url)
+    problem = problem or base_url_problem(base_url, provider)
+    warn_if_plain_http(base_url, provider, api_key)
     return Side(
         provider=provider,
         model=_first(settings.llm_chat_model,
                      definition.default_chat_model),
-        base_url=_base_url(settings, definition, settings.llm_base_url),
+        base_url=base_url,
         api_key=api_key,
         api_key_required=definition.api_key_required,
         api_key_env_var=definition.api_key_env_var,
@@ -137,14 +142,17 @@ def _resolve_embedding(settings: Settings, provider: Optional[str],
                    f"APISCOPE_LLM_EMBEDDING_API_KEY for the "
                    f"'{embedding_provider}' embedding provider. "
                    "Indexing/AI search will be unavailable until then.")
+    base_url = _base_url(
+        settings, definition,
+        settings.llm_embedding_base_url,
+        settings.llm_base_url if embedding_provider == provider else None)
+    problem = problem or base_url_problem(base_url, embedding_provider)
+    warn_if_plain_http(base_url, embedding_provider, api_key)
     return Side(
         provider=embedding_provider,
         model=_first(settings.llm_embedding_model,
                      definition.default_embedding_model),
-        base_url=_base_url(
-            settings, definition,
-            settings.llm_embedding_base_url,
-            settings.llm_base_url if embedding_provider == provider else None),
+        base_url=base_url,
         api_key=api_key,
         api_key_required=definition.api_key_required,
         api_key_env_var=definition.api_key_env_var,

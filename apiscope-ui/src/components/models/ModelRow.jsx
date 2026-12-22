@@ -67,7 +67,7 @@ export default function ModelRow({ model }) {
         </p>
       )}
       {model.supportedMethods.length > 0 && (
-        <p className="mt-1 text-xs text-slate-500">
+        <p className="mt-1 text-xs text-slate-400">
           Supports: {model.supportedMethods.join(', ')}
         </p>
       )}

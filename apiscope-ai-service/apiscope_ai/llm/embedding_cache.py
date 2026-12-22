@@ -7,6 +7,9 @@ Concurrent requests for the same text coalesce onto one in-flight
 provider call. Failures are never cached. ``max_entries=0``
 disables caching (coalescing still applies while a call is in
 flight only if caching is enabled; disabled means pass-through).
+Bounded by entry count AND estimated bytes (entries x dimension x
+8 bytes per float plus per-entry overhead), so a large-dimension
+model cannot bloat memory through the entry cap alone.
 """
 
 from __future__ import annotations
@@ -32,24 +35,39 @@ def identity_fingerprint(provider: Optional[str], model: Optional[str],
     return digest.hexdigest()[:32]
 
 
+DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+_ENTRY_OVERHEAD_BYTES = 128
+
+
+def _entry_bytes(vector: tuple[float, ...]) -> int:
+    return len(vector) * 8 + _ENTRY_OVERHEAD_BYTES
+
+
 class EmbeddingCache:
     """LRU cache of vectors keyed by (identity, text hash)."""
 
     def __init__(self, max_entries: int = 256,
-                 metrics: Optional[Metrics] = None) -> None:
+                 metrics: Optional[Metrics] = None,
+                 max_bytes: int = DEFAULT_MAX_BYTES) -> None:
         self._max_entries = max(0, max_entries)
+        self._max_bytes = max(0, max_bytes)
         self._metrics = metrics
         self._entries: OrderedDict[tuple[str, str],
                                    tuple[float, ...]] = OrderedDict()
+        self._bytes = 0
         self._inflight: dict[tuple[str, str],
                              asyncio.Task] = {}
 
     @property
     def enabled(self) -> bool:
-        return self._max_entries > 0
+        return self._max_entries > 0 and self._max_bytes > 0
 
     def __len__(self) -> int:
         return len(self._entries)
+
+    @property
+    def estimated_bytes(self) -> int:
+        return self._bytes
 
     async def get_or_embed(self, identity: str, text: str,
                            embed, *, force: bool = False,
@@ -110,10 +128,19 @@ class EmbeddingCache:
 
     def _store(self, key: tuple[str, str],
                vector: tuple[float, ...]) -> None:
+        size = _entry_bytes(vector)
+        if size > self._max_bytes:
+            return  # one vector alone exceeds the budget: don't cache
+        previous = self._entries.get(key)
+        if previous is not None:
+            self._bytes -= _entry_bytes(previous)
         self._entries[key] = vector
         self._entries.move_to_end(key)
-        while len(self._entries) > self._max_entries:
-            self._entries.popitem(last=False)
+        self._bytes += size
+        while len(self._entries) > self._max_entries \
+                or self._bytes > self._max_bytes:
+            _evicted_key, evicted = self._entries.popitem(last=False)
+            self._bytes -= _entry_bytes(evicted)
 
     def _record(self, hit: bool, coalesced: bool = False) -> None:
         if self._metrics is not None:

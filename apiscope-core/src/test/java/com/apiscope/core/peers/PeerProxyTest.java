@@ -95,4 +95,33 @@ class PeerProxyTest {
                 false);
         assertThat(tls.getMessage()).contains("truststore");
     }
+
+    @Test
+    void proxyUrlWithOutOfRangePortIsRejected() {
+        assertThat(com.apiscope.core.config.ApiScopeProperties
+                .validProxyUrl("http://corp-proxy:99999")).isNull();
+        assertThat(com.apiscope.core.config.ApiScopeProperties
+                .validProxyUrl("http://corp-proxy:0")).isNull();
+        assertThat(com.apiscope.core.config.ApiScopeProperties
+                .validProxyUrl("http://corp-proxy:65535")).isNotNull();
+        assertThat(com.apiscope.core.config.ApiScopeProperties
+                .validProxyUrl("http://corp-proxy")).isNotNull();
+        // Rejected configured proxy falls back to direct, never throws.
+        var proxy = new PeerProxy("http://corp-proxy:99999",
+                List.of(), Map.of());
+        assertThat(proxy.forUri(PEER)).isEqualTo(Proxy.NO_PROXY);
+    }
+
+    @Test
+    void malformedNoProxyPortEntryIsIgnoredNotThrown() {
+        assertThat(PeerProxy.matchesAny(
+                List.of("billing:99999999999999999999"), "billing", 8080))
+                .isFalse();
+        assertThat(PeerProxy.matchesAny(
+                List.of("billing:99999"), "billing", 8080)).isFalse();
+        assertThat(PeerProxy.matchesAny(
+                List.of("billing:"), "billing", 8080)).isFalse();
+        assertThat(PeerProxy.matchesAny(
+                List.of("billing:8080"), "billing", 8080)).isTrue();
+    }
 }

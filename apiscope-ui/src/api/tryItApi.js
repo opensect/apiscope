@@ -1,6 +1,8 @@
 import { withAppBase } from '../constants/apiUrls'
 import { LIMITS } from '../constants/config'
 import { bearerHeader } from '../utils/authHeader'
+import { readCappedBody } from './client'
+import { truncateWithNotice, truncationNotice } from '../utils/bodyText'
 import { fillPath } from '../utils/pathParams'
 
 /** HTTP methods that may carry a request body. */
@@ -40,14 +42,29 @@ export async function executeTryIt({ path, httpMethod, pathParams, queryParams, 
       body: BODY_METHODS.has(httpMethod) && body.trim() ? body : undefined,
       signal: AbortSignal.timeout(LIMITS.tryItTimeoutMs),
     })
-    const text = await response.text()
+    const { text, truncated } = await readCappedBody(
+      response,
+      LIMITS.maxDisplayedBodyChars,
+    )
+    if (truncated) {
+      return {
+        status: response.status,
+        ok: response.ok,
+        body: `${text}\n\n${truncationNotice(LIMITS.maxDisplayedBodyChars)}`,
+      }
+    }
     let pretty = text
     try {
       pretty = JSON.stringify(JSON.parse(text), null, 2)
     } catch {
       // Not JSON — show the body exactly as sent.
     }
-    return { status: response.status, ok: response.ok, body: pretty }
+    // Pretty-printing can expand a compact body past the display cap.
+    return {
+      status: response.status,
+      ok: response.ok,
+      body: truncateWithNotice(pretty, LIMITS.maxDisplayedBodyChars),
+    }
   } catch (err) {
     return {
       status: 0,

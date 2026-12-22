@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 
-from .base import ProviderDefinition, Side
+from .base import (DEFAULT_MAX_OUTPUT_TOKENS, ProviderDefinition,
+                   Side)
 from .openai_compatible import OpenAiCompatibleClient
 
 DEFINITION = ProviderDefinition(
@@ -17,6 +18,9 @@ DEFINITION = ProviderDefinition(
 
 
 def create_client(side: Side, timeout_seconds: int,
-                  transport=None
+                  transport=None,
+                  max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
                   ) -> OpenAiCompatibleClient:
-    return OpenAiCompatibleClient(side, timeout_seconds, transport)
+    return OpenAiCompatibleClient(
+        side, timeout_seconds, transport,
+        max_output_tokens=max_output_tokens)

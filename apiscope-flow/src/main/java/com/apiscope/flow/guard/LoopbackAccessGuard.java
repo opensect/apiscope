@@ -34,6 +34,8 @@ public class LoopbackAccessGuard {
 
     private final String featureName;
     private final FlowClientIpResolver clientIpResolver;
+    /** Denial warnings: one per minute, rest counted (no log flood). */
+    private final DenialLogThrottle denialLog = new DenialLogThrottle();
 
     /** Read guard honouring the configured trusted-proxy list. */
     public LoopbackAccessGuard(String featureName, List<String> trustedProxies) {
@@ -63,8 +65,13 @@ public class LoopbackAccessGuard {
         boolean loopback = httpRequest != null
                 && clientIpResolver.isLoopbackClient(httpRequest);
         if (!loopback) {
-            log.warn("{}: rejected non-loopback caller {}", featureName,
-                    httpRequest == null ? null : httpRequest.getRemoteAddr());
+            long suppressed = denialLog.acquire();
+            if (suppressed >= 0) {
+                log.warn("{}: rejected non-loopback caller {}{}", featureName,
+                        httpRequest == null ? null
+                                : httpRequest.getRemoteAddr(),
+                        DenialLogThrottle.suppressedSuffix(suppressed));
+            }
         }
         return loopback;
     }

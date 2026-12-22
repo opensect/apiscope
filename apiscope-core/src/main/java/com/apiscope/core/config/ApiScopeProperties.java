@@ -179,11 +179,16 @@ public record ApiScopeProperties(
         try {
             java.net.URI uri = java.net.URI.create(value.trim());
             String scheme = uri.getScheme();
+            int port = uri.getPort();
             boolean ok = ("http".equalsIgnoreCase(scheme)
                     || "https".equalsIgnoreCase(scheme))
                     && uri.getHost() != null && uri.getUserInfo() == null
                     && uri.getRawQuery() == null
-                    && uri.getRawFragment() == null;
+                    && uri.getRawFragment() == null
+                    // -1 = no port written (scheme default applies);
+                    // anything else must be a real TCP port, or the
+                    // proxy address construction would fail later.
+                    && (port == -1 || (port >= 1 && port <= 65535));
             return ok ? value.trim() : null;
         } catch (IllegalArgumentException ex) {
             return null;
@@ -299,6 +304,26 @@ public record ApiScopeProperties(
             if (syncMaxDocumentTextChars <= 0) {
                 syncMaxDocumentTextChars = 100000;
             }
+            // Defence in depth: clamp to the @Max bounds even when
+            // constructed directly (no Bean Validation). In
+            // particular maxResponseKb/maxStreamResponseKb are
+            // multiplied by 1024 into int byte caps, so an unclamped
+            // huge value would overflow into a negative cap.
+            connectTimeoutSeconds = Math.min(connectTimeoutSeconds, 60);
+            readTimeoutSeconds = Math.min(readTimeoutSeconds, 3600);
+            streamTimeoutSeconds = Math.min(streamTimeoutSeconds, 3600);
+            statusTimeoutSeconds = Math.min(statusTimeoutSeconds, 60);
+            statusCacheSeconds = Math.min(statusCacheSeconds, 3600);
+            syncRetryInitialDelaySeconds =
+                    Math.min(syncRetryInitialDelaySeconds, 3600);
+            syncRetryMaxDelaySeconds =
+                    Math.min(syncRetryMaxDelaySeconds, 86400);
+            syncRetryMaxAttempts = Math.min(syncRetryMaxAttempts, 100000);
+            maxResponseKb = Math.min(maxResponseKb, 262144);
+            maxStreamResponseKb = Math.min(maxStreamResponseKb, 1048576);
+            syncMaxDocuments = Math.min(syncMaxDocuments, 1000000);
+            syncMaxDocumentTextChars =
+                    Math.min(syncMaxDocumentTextChars, 10000000);
         }
 
         /** Compatibility constructor predating the response/sync caps. */
@@ -488,6 +513,29 @@ public record ApiScopeProperties(
                     fileLockTimeoutSeconds = 300;
                 }
                 if (maxLogLinesPerSecond <= 0) maxLogLinesPerSecond = 100;
+                // Clamp to the @Max bounds (defence in depth for
+                // direct construction without Bean Validation).
+                startupTimeoutSeconds =
+                        Math.min(startupTimeoutSeconds, 3600);
+                healthPollInitialMillis =
+                        Math.min(healthPollInitialMillis, 5000);
+                healthPollMaxMillis = Math.min(healthPollMaxMillis, 60000);
+                restartMaxAttempts = Math.min(restartMaxAttempts, 100);
+                restartInitialDelaySeconds =
+                        Math.min(restartInitialDelaySeconds, 3600);
+                restartMaxDelaySeconds =
+                        Math.min(restartMaxDelaySeconds, 86400);
+                shutdownTimeoutSeconds =
+                        Math.min(shutdownTimeoutSeconds, 300);
+                maxLogLineLength = Math.min(maxLogLineLength, 100000);
+                healthProbeTimeoutSeconds =
+                        Math.min(healthProbeTimeoutSeconds, 60);
+                restartStableResetSeconds =
+                        Math.min(restartStableResetSeconds, 86400);
+                fileLockTimeoutSeconds =
+                        Math.min(fileLockTimeoutSeconds, 3600);
+                maxLogLinesPerSecond =
+                        Math.min(maxLogLinesPerSecond, 100000);
                 pipIndexUrl = validIndexUrl(pipIndexUrl);
                 pipExtraIndexUrl = validIndexUrl(pipExtraIndexUrl);
                 pipTrustedHost = blankToNull(pipTrustedHost);
@@ -619,6 +667,17 @@ public record ApiScopeProperties(
                 }
                 if (maxConcurrentCalls <= 0) maxConcurrentCalls = 32;
                 if (bulkheadWaitSeconds < 0) bulkheadWaitSeconds = 5;
+                // Clamp to the @Max bounds (defence in depth).
+                circuitBreakerFailureThreshold =
+                        Math.min(circuitBreakerFailureThreshold, 10000);
+                circuitBreakerOpenSeconds =
+                        Math.min(circuitBreakerOpenSeconds, 86400);
+                retryMaxAttempts = Math.min(retryMaxAttempts, 10);
+                retryInitialDelayMillis =
+                        Math.min(retryInitialDelayMillis, 60000);
+                retryMaxDelayMillis = Math.min(retryMaxDelayMillis, 300000);
+                maxConcurrentCalls = Math.min(maxConcurrentCalls, 10000);
+                bulkheadWaitSeconds = Math.min(bulkheadWaitSeconds, 3600);
             }
 
             public static Resilience defaults() {
@@ -640,6 +699,13 @@ public record ApiScopeProperties(
             if (peerTimeoutSeconds <= 0) peerTimeoutSeconds = 5;
             if (peerMaxResponseKb <= 0) peerMaxResponseKb = 1024;
             if (peerFetchDeadlineSeconds < 0) peerFetchDeadlineSeconds = 0;
+            // Clamp to the @Max bounds (defence in depth);
+            // peerMaxResponseKb is multiplied by 1024 into an int.
+            peerRefreshSeconds = Math.min(peerRefreshSeconds, 86400);
+            peerTimeoutSeconds = Math.min(peerTimeoutSeconds, 60);
+            peerMaxResponseKb = Math.min(peerMaxResponseKb, 16384);
+            peerFetchDeadlineSeconds =
+                    Math.min(peerFetchDeadlineSeconds, 3600);
         }
 
         /** Compatibility constructor predating the overall fetch deadline. */
@@ -671,6 +737,9 @@ public record ApiScopeProperties(
         @ConstructorBinding
         public Security {
             if (maxRequestBodyKb <= 0) maxRequestBodyKb = 4096;
+            // Clamp to the @Max bound: multiplied by 1024 into an
+            // int byte cap, so huge values must not overflow it.
+            maxRequestBodyKb = Math.min(maxRequestBodyKb, 1048576);
         }
 
         /** Compatibility constructor predating the request-body cap. */
@@ -718,6 +787,7 @@ public record ApiScopeProperties(
                             ? List.of(5, 15, 60, 360)
                             : topologyWindowOptionsMinutes.stream()
                                     .filter(option -> option != null && option > 0)
+                                    .map(option -> Math.min(option, 10080))
                                     .distinct().sorted().toList();
             if (topologyWindowOptionsMinutes.isEmpty()) {
                 topologyWindowOptionsMinutes = List.of(60);
@@ -737,6 +807,22 @@ public record ApiScopeProperties(
             }
             if (trafficMaxTotalBuckets <= 0) trafficMaxTotalBuckets = 25000;
             if (trafficMaxTotalSamples <= 0) trafficMaxTotalSamples = 250000;
+            // Clamp to the @Max bounds (defence in depth).
+            topologyWindowMinutes = Math.min(topologyWindowMinutes, 10080);
+            refreshSeconds = Math.min(refreshSeconds, 300);
+            maxNodes = Math.min(maxNodes, 5000);
+            trafficBucketSeconds = Math.min(trafficBucketSeconds, 3600);
+            trafficRetentionBuckets =
+                    Math.min(trafficRetentionBuckets, 10000);
+            trafficMaxEndpoints = Math.min(trafficMaxEndpoints, 10000);
+            maxBeans = Math.min(maxBeans, 5000);
+            recentTracesLimit = Math.min(recentTracesLimit, 200);
+            trafficMaxSamplesPerBucket =
+                    Math.min(trafficMaxSamplesPerBucket, 100000);
+            trafficMaxTotalBuckets =
+                    Math.min(trafficMaxTotalBuckets, 10000000);
+            trafficMaxTotalSamples =
+                    Math.min(trafficMaxTotalSamples, 100000000);
         }
 
         /** Compatibility constructor predating the traffic budgets. */
@@ -800,6 +886,9 @@ public record ApiScopeProperties(
                 throw new IllegalArgumentException(
                         "apiscope.tracing.sampling-ratio must be between 0 and 1");
             }
+            // Clamp to the @Max bounds (defence in depth).
+            maxSpans = Math.min(maxSpans, 1000000);
+            peerTimeoutSeconds = Math.min(peerTimeoutSeconds, 30);
         }
 
         /** Compatibility constructor predating peer proxy settings. */
@@ -858,6 +947,9 @@ public record ApiScopeProperties(
         public RateLimit {
             trustedProxies = trustedProxies == null ? List.of() : List.copyOf(trustedProxies);
             if (maxBuckets <= 0) maxBuckets = 10000;
+            // Clamp to the @Max bounds (defence in depth).
+            requestsPerMinute = Math.min(requestsPerMinute, 10000);
+            maxBuckets = Math.min(maxBuckets, 1000000);
         }
 
         /** Compatibility constructor predating {@code max-buckets}. */

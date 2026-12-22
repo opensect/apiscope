@@ -45,9 +45,13 @@ Frontend** (`npm ci`, `npm run lint`, `npm run build`, plus a check that
 the committed UI bundle in the starter is not stale), and **Test AI
 Service (Python 3.12)** (`pip install -e ".[dev]"`, `pytest`, plus
 checks that the embedded Python zipapp is not stale and that every
-version string matches — see Releasing). CI runs with read-only
-permissions and cancels superseded runs (except on `main`). All must
-be green.
+version string matches — see Releasing). The frontend job also fails
+if the main JS bundle grows past ~650 KB uncompressed. CI runs with
+read-only permissions, per-job timeouts, and cancels superseded runs
+(except on `main`). All must be green. Dependabot
+(`.github/dependabot.yml`) opens weekly grouped minor/patch update
+PRs for npm, GitHub Actions, Maven and pip; major bumps come as
+individual PRs.
 
 ## Run APIScope in a host app
 
@@ -168,9 +172,11 @@ rules:
    - [ ] `README.md` dependency snippet `<version>X.Y.Z</version>`
    - [ ] Rebuild the bundled UI if UI source changed (`npm run build`
      in `apiscope-ui/`) and commit the rebuilt bundle
-   Then commit and tag `vX.Y.Z`. The release workflow re-runs the
-   stale-UI, stale-zipapp and version-consistency checks (and the
-   tag-vs-POM check) before signing or uploading anything.
+   Then commit and tag `vX.Y.Z`. The release workflow's verify job
+   (which has no access to any secret) re-runs the stale-UI,
+   stale-zipapp and version-consistency checks, the tag-vs-POM
+   check, the UI lint and the Python tests before the separate
+   publish job signs or uploads anything.
 2. Publish a GitHub release for that tag. The release workflow
    (`.github/workflows/release.yml`) fails if the tag does not match the
    POM version, then signs and deploys **only the parent POM and the

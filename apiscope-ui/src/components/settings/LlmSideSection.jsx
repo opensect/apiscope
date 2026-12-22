@@ -229,7 +229,7 @@ export default function LlmSideSection({
             autoComplete="off"
             className={`${inputClass} font-mono`}
           />
-          <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
+          <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-400">
             <KeyRound size={12} aria-hidden="true" />
             Sent through this app's backend to the AI service only — never
             stored in Java and never shown again.

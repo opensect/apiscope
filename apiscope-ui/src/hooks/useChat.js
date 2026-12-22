@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { sendChatMessageStream } from '../api/chatApi'
 import { useStatus } from './useStatus'
 import { LIMITS } from '../constants/config'
+import { truncateWithNotice } from '../utils/bodyText'
 
 let nextMessageId = 1
 const newMessage = (role, content) => ({
@@ -84,7 +85,17 @@ export function useChat() {
       const abort = sendChatMessageStream(question, history, {
         aiService: aiServiceRef.current,
         onToken: (token) => {
-          if (isCurrent()) updateAssistant((msg) => ({ content: msg.content + token }))
+          if (!isCurrent()) return
+          updateAssistant((msg) =>
+            msg.content.length > LIMITS.maxChatMessageChars
+              ? {} // already capped (notice appended); keep no more
+              : {
+                  content: truncateWithNotice(
+                    msg.content + token,
+                    LIMITS.maxChatMessageChars,
+                  ),
+                },
+          )
         },
         onSources: (sources) => {
           if (isCurrent()) updateAssistant(() => ({ sources }))

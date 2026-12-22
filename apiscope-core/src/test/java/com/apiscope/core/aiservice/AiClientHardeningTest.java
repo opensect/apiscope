@@ -37,7 +37,7 @@ class AiClientHardeningTest {
         var settings = new ApiScopeProperties.AiService.Resilience(
                 true, 1, 30, 0, 0, 0, 4, 0);
         var breaker = new AiCircuitBreaker(settings, clock);
-        breaker.onTransportFailure();
+        breaker.onTransportFailure(AiCircuitBreaker.Permit.NORMAL);
         clock.advance(Duration.ofSeconds(31));
 
         var probe = breaker.tryAcquirePermit();
@@ -50,6 +50,37 @@ class AiClientHardeningTest {
         breaker.onAbandoned(probe);
         assertThat(breaker.tryAcquirePermit())
                 .isEqualTo(AiCircuitBreaker.Permit.PROBE);
+    }
+
+    @Test
+    void staleNormalCallDoesNotSettleHalfOpenProbe() {
+        MutableClock clock = new MutableClock();
+        var settings = new ApiScopeProperties.AiService.Resilience(
+                true, 1, 30, 0, 0, 0, 4, 0);
+        var breaker = new AiCircuitBreaker(settings, clock);
+        breaker.onTransportFailure(AiCircuitBreaker.Permit.NORMAL);
+        clock.advance(Duration.ofSeconds(31));
+
+        var probe = breaker.tryAcquirePermit();
+        assertThat(probe).isEqualTo(AiCircuitBreaker.Permit.PROBE);
+        // A stale NORMAL call admitted before the breaker opened
+        // answers while the probe is in flight: neither its success
+        // nor its failure may settle the probe or close/re-open the
+        // breaker over it.
+        breaker.onReachable(AiCircuitBreaker.Permit.NORMAL);
+        assertThat(breaker.state())
+                .isEqualTo(AiCircuitBreaker.State.HALF_OPEN);
+        assertThat(breaker.tryAcquirePermit()).isNull();
+        breaker.onTransportFailure(AiCircuitBreaker.Permit.NORMAL);
+        assertThat(breaker.state())
+                .isEqualTo(AiCircuitBreaker.State.HALF_OPEN);
+        assertThat(breaker.tryAcquirePermit()).isNull();
+        // The probe's own result decides.
+        breaker.onReachable(probe);
+        assertThat(breaker.state())
+                .isEqualTo(AiCircuitBreaker.State.CLOSED);
+        assertThat(breaker.tryAcquirePermit())
+                .isEqualTo(AiCircuitBreaker.Permit.NORMAL);
     }
 
     @Test
@@ -242,6 +273,52 @@ class AiClientHardeningTest {
                 AiServiceEndpointProvider.State.EXTERNAL,
                 URI.create("http://127.0.0.1:9999"), null, null));
         client.indexSnapshot();
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void indexSnapshotWaiterServesStaleInsteadOfBlocking()
+            throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        var fetchStarted = new CountDownLatch(1);
+        var releaseFetch = new CountDownLatch(1);
+        AiServiceTransport transport = new AiServiceTransport() {
+            @Override public Response send(Request request) {
+                if (calls.incrementAndGet() > 1) {
+                    fetchStarted.countDown();
+                    try {
+                        releaseFetch.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return new Response(200,
+                        "{\"state\":\"ready\",\"documentCount\":1}");
+            }
+            @Override public CompletableFuture<StreamResponse> sendStream(
+                    Request request) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var resilience = new ApiScopeProperties.AiService.Resilience(
+                false, 5, 30, 0, 0, 0, 32, 0);
+        // statusCacheSeconds=0: cache is never fresh, so every call
+        // would fetch — the waiter must still not block.
+        var client = new AiServiceClient(settings(resilience),
+                new ObjectMapper(), transport);
+        assertThat(client.indexSnapshot().reachable()).isTrue();
+
+        Thread fetcher = new Thread(client::indexSnapshot);
+        fetcher.start();
+        assertThat(fetchStarted.await(10, TimeUnit.SECONDS)).isTrue();
+        long started = System.nanoTime();
+        var stale = client.indexSnapshot();
+        long elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS
+                .toMillis(System.nanoTime() - started);
+        assertThat(stale.reachable()).isTrue();
+        assertThat(elapsedMs).isLessThan(5_000);
+        releaseFetch.countDown();
+        fetcher.join(10_000);
         assertThat(calls).hasValue(2);
     }
 

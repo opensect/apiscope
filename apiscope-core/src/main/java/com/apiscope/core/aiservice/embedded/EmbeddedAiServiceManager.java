@@ -273,8 +273,23 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
                     + "process: {} (working directory {}, loopback "
                     + "127.0.0.1:{} only).",
                     String.join(" ", command), dataDir, port);
+            // Shutdown race: re-check immediately before launching —
+            // discovery/extraction/venv setup above can take a while,
+            // and a host that began stopping meanwhile must not get a
+            // fresh child process.
+            if (shuttingDown.get()) return;
             Process child = launcher.launch(command, environment, dataDir);
             process = child;
+            if (shuttingDown.get()) {
+                // Shutdown began while the launch was in flight and
+                // may already have looked for (and missed) the child:
+                // destroy the just-launched process ourselves instead
+                // of leaving it running past host shutdown.
+                if (process == child) process = null;
+                stopProcess(child, Duration.ofSeconds(
+                        settings.embedded().shutdownTimeoutSeconds()));
+                return;
+            }
             pumpLogs(child, token);
             URI baseUri = URI.create("http://127.0.0.1:" + port);
             if (!awaitHealthy(child, baseUri, token)) {
@@ -282,6 +297,12 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
                 throw new IOException("AI service did not become healthy "
                         + "within " + settings.embedded()
                         .startupTimeoutSeconds() + " seconds");
+            }
+            if (shuttingDown.get()) {
+                if (process == child) process = null;
+                stopProcess(child, Duration.ofSeconds(
+                        settings.embedded().shutdownTimeoutSeconds()));
+                return;
             }
             restartAttempt = attempt;
             readyAt = Instant.now();

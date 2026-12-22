@@ -10,8 +10,14 @@ one registry line.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 import math
 from typing import AsyncIterator, Optional, Protocol
+from urllib.parse import urlparse
+
+log = logging.getLogger("apiscope_ai.providers")
+
+DEFAULT_MAX_OUTPUT_TOKENS = 4096
 
 
 @dataclass(frozen=True)
@@ -118,12 +124,15 @@ class ProviderError(Exception):
     """
 
     def __init__(self, provider: str, status: Optional[int] = None,
-                 detail: str = "") -> None:
+                 detail: str = "", kind: str = "") -> None:
         super().__init__(f"{provider} call failed"
                          + (f" (HTTP {status})" if status else ""))
         self.provider = provider
         self.status = status
         self.detail = detail
+        # Transport kind (timeout/busy/...) so callers can answer a
+        # plain 504/503 instead of a generic 502. Never a body/key.
+        self.kind = kind
 
 
 class ChatClient(Protocol):
@@ -191,3 +200,60 @@ def validate_vector(value: object, provider: str) -> list[float]:
     if all(number == 0.0 for number in vector):
         raise ProviderError(provider, detail="embedding vector is zero")
     return vector
+
+
+def base_url_problem(base_url: Optional[str],
+                     provider_label: str) -> Optional[str]:
+    """Plain-English problem for an unusable provider base URL.
+
+    Only http/https with a host is accepted and embedded
+    credentials (userinfo) are rejected outright — a key must ride
+    in its header, never in a URL that could be logged or paired
+    with another host. The URL itself is never echoed back.
+    """
+    value = (base_url or "").strip()
+    if not value:
+        return (f"The {provider_label} base URL is empty — set it to "
+                "the provider's http(s) API address.")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace()
+           for ch in value):
+        return (f"The {provider_label} base URL contains spaces or "
+                "control characters — check the configured value.")
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return (f"The {provider_label} base URL is not a valid "
+                "http(s) URL — check the configured base URL.")
+    if parsed.username or parsed.password:
+        return (f"The {provider_label} base URL must not contain a "
+                "username or password — remove the credentials from "
+                "the URL; the API key is sent in its header instead.")
+    try:
+        _ = parsed.port
+    except ValueError:
+        return (f"The {provider_label} base URL has an invalid "
+                "port — check the configured base URL.")
+    return None
+
+
+def warn_if_plain_http(base_url: Optional[str], provider_label: str,
+                       api_key: Optional[str]) -> None:
+    """Loud plain warning: a key over http:// travels in clear text.
+
+    Not a refusal (a local proxy may legitimately be http), but
+    never silent for key-bearing providers.
+    """
+    if api_key and (base_url or "").strip().lower().startswith("http://"):
+        log.warning(
+            "WARNING: the %s base URL uses http://, so its API key "
+            "is sent without encryption. Use https:// unless this "
+            "is a trusted local proxy.", provider_label)
+
+
+def checked_base_url(base_url: Optional[str], provider_label: str,
+                     api_key: Optional[str] = None) -> str:
+    """Validate (raise ValueError plainly) + http warning; return URL."""
+    problem = base_url_problem(base_url, provider_label)
+    if problem:
+        raise ValueError(problem)
+    warn_if_plain_http(base_url, provider_label, api_key)
+    return (base_url or "").strip()

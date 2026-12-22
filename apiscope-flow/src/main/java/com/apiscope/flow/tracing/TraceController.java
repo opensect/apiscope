@@ -58,18 +58,21 @@ public class TraceController {
                                    HttpServletRequest httpRequest) {
         if (!loopbackGuard.isCallerAllowed(httpRequest)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", loopbackGuard.rejectionMessage()));
+                    .body(Map.of("error", loopbackGuard.rejectionMessage(),
+                            "kind", "forbidden"));
         }
         if (!TraceParent.isValidTraceId(traceId)) {
             return ResponseEntity.badRequest()
-                    .body(Map.of("error", "traceId must be 32 lowercase hex characters."));
+                    .body(Map.of("error", "traceId must be 32 lowercase hex characters.",
+                            "kind", "invalid-request"));
         }
         List<Span> local = tracingService.spanStore().byTraceId(traceId);
         PeerCollector.MergedTrace merged = peerCollector.collect(traceId, local);
         if (merged.spans().isEmpty() && !merged.partial()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(Map.of("error", "No spans found for that trace. It may have "
-                            + "aged out of the in-memory span store."));
+                            + "aged out of the in-memory span store.",
+                            "kind", "not-found"));
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("traceId", traceId);
@@ -95,11 +98,13 @@ public class TraceController {
                                     + " header (a peer token is configured, "
                                     + "so loopback alone is not enough)."
                             : "Peer span access requires a loopback caller "
-                                    + "(no peer token is configured)."));
+                                    + "(no peer token is configured).",
+                            "kind", "forbidden"));
         }
         if (!TraceParent.isValidTraceId(traceId)) {
             return ResponseEntity.badRequest()
-                    .body(Map.of("error", "traceId must be 32 lowercase hex characters."));
+                    .body(Map.of("error", "traceId must be 32 lowercase hex characters.",
+                            "kind", "invalid-request"));
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("serviceName", tracingService.serviceName());

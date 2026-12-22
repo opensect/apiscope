@@ -132,6 +132,47 @@ class EmbeddedHardeningTest {
     }
 
     @Test
+    void shutdownDuringLaunchDestroysJustLaunchedChild() throws Exception {
+        // Lazy start so the manager reference exists before the launch;
+        // the launcher then simulates shutdown beginning while the
+        // child launch is in flight.
+        var embedded = new ApiScopeProperties.AiService.Embedded(
+                true, tempDir.toString(), "python3", 0, false,
+                10, 5, 20, 0, 0, 0, 1, 2000, 2, 60, 300, 100);
+        var settings = new ApiScopeProperties.AiService(true,
+                ApiScopeProperties.AiService.Mode.EMBEDDED,
+                ApiScopeProperties.AiService.DEFAULT_BASE_URL, null,
+                embedded, ApiScopeProperties.AiService.Resilience.defaults(),
+                2, 120, 300, 2, 5, 5, 60, 0);
+        FakeProcess child = new FakeProcess();
+        var managerRef = new java.util.concurrent.atomic
+                .AtomicReference<EmbeddedAiServiceManager>();
+        var manager = new EmbeddedAiServiceManager(
+                settings, discovery(true),
+                new EmbeddedBundleExtractor(() -> bundleBytes()),
+                (command, environment, dir) -> {
+                    if (command.contains("-c")) {
+                        FakeProcess check = new FakeProcess();
+                        check.exit();
+                        return check;
+                    }
+                    managerRef.get().shutdown();
+                    return child;
+                },
+                (baseUri, token, timeout) -> true);
+        managerRef.set(manager);
+        manager.ensureStarted();
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (child.isAlive() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(child.isAlive()).isFalse();
+        assertThat(manager.snapshot().state())
+                .isNotEqualTo(AiServiceEndpointProvider.State.READY);
+        manager.shutdown();
+    }
+
+    @Test
     void healthProbeRequiresTokenProof() {
         // Composition test via the probe seam: /ready alone (which an
         // impostor squatting on the port can answer) is not enough;

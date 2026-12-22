@@ -46,14 +46,16 @@ public class ApiTestingController {
                                      HttpServletRequest httpRequest) {
         if (!executeGuard.isCallerAllowed(httpRequest)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", executeGuard.rejectionMessage()));
+                    .body(Map.of("error", executeGuard.rejectionMessage(),
+                            "kind", "forbidden"));
         }
         try {
             return ResponseEntity.ok(executor.execute(request));
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest()
                     .body(Map.of("error", ex.getMessage() != null
-                            ? ex.getMessage() : "Invalid test request."));
+                            ? ex.getMessage() : "Invalid test request.",
+                            "kind", "invalid-request"));
         } catch (IllegalStateException ex) {
             // Server coordinates not known yet etc.: same error shape.
             Map<String, String> body = new LinkedHashMap<>();

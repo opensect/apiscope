@@ -14,6 +14,24 @@ from typing import Optional
 
 from .catalog_http import ModelCatalogError
 
+# Bounded catalogue parsing: model count per page/list and field
+# lengths are capped so a hostile/broken upstream list cannot bloat
+# memory or the API response. Oversize ids are skipped (unusable as
+# a model name anyway); display text is truncated.
+MAX_CATALOGUE_MODELS = 5000
+MAX_MODELS_PER_PAGE = 1000
+MAX_MODEL_ID_LENGTH = 200
+MAX_DISPLAY_NAME_LENGTH = 200
+MAX_DESCRIPTION_LENGTH = 1000
+MAX_METHODS = 20
+MAX_METHOD_LENGTH = 100
+MAX_PAGE_TOKEN_LENGTH = 4096
+
+
+def _capped_text(value: object, limit: int) -> Optional[str]:
+    text = value if isinstance(value, str) else None
+    return text[:limit] if text is not None else None
+
 
 def _model(model_id: str, display_name: Optional[str],
            description: Optional[str], input_limit: Optional[int],
@@ -110,7 +128,7 @@ def parse_gemini_page(body: str) -> tuple[list[dict], Optional[str]]:
     root = _parse_json(body, "Gemini")
     models: list[dict] = []
     entries = _entries(root, "models", "Gemini")
-    for entry in entries:
+    for entry in entries[:MAX_MODELS_PER_PAGE]:
         if not isinstance(entry, dict):
             continue
         name = _text(entry.get("name"))
@@ -118,13 +136,17 @@ def parse_gemini_page(body: str) -> tuple[list[dict], Optional[str]]:
             continue
         model_id = name[len("models/"):] \
             if name.startswith("models/") else name
-        if not model_id.strip():
+        model_id = model_id.strip()
+        if not model_id or len(model_id) > MAX_MODEL_ID_LENGTH:
             continue
-        methods = [m for m in entry.get("supportedGenerationMethods")
+        methods = [m[:MAX_METHOD_LENGTH]
+                   for m in entry.get("supportedGenerationMethods")
                    or [] if isinstance(m, str) and m.strip()] \
+            [:MAX_METHODS] \
             if isinstance(entry.get("supportedGenerationMethods"),
                           list) else []
-        display = _text(entry.get("displayName"))
+        display = _capped_text(entry.get("displayName"),
+                               MAX_DISPLAY_NAME_LENGTH)
         if methods:
             chat = ("generateContent" in methods
                     or "generateMessage" in methods)
@@ -134,11 +156,17 @@ def parse_gemini_page(body: str) -> tuple[list[dict], Optional[str]]:
         models.append(_model(
             model_id,
             display if display and display.strip() else model_id,
-            _text(entry.get("description")),
+            _capped_text(entry.get("description"),
+                         MAX_DESCRIPTION_LENGTH),
             _int(entry.get("inputTokenLimit")),
             _int(entry.get("outputTokenLimit")),
             methods, chat, embedding))
     token = _text(root.get("nextPageToken"))
+    if token and len(token) > MAX_PAGE_TOKEN_LENGTH:
+        raise ModelCatalogError(
+            ModelCatalogError.UPSTREAM_ERROR,
+            "Gemini returned an unreadable model list — "
+            "try again shortly.")
     return models, token if token and token.strip() else None
 
 
@@ -147,13 +175,15 @@ def parse_ollama(body: str) -> list[dict]:
     root = _parse_json(body, "Ollama")
     models: list[dict] = []
     entries = _entries(root, "models", "Ollama")
-    for entry in entries:
+    for entry in entries[:MAX_MODELS_PER_PAGE]:
         if not isinstance(entry, dict):
             continue
         name = _text(entry.get("name"))
         if not name or not name.strip():
             continue
         model_id = name.strip()
+        if len(model_id) > MAX_MODEL_ID_LENGTH:
+            continue
         chat, embedding = _guess_capability(model_id)
         models.append(_model(
             model_id, model_id, _describe_ollama(entry.get("details")),
@@ -166,10 +196,12 @@ def _describe_ollama(details: object) -> Optional[str]:
         return None
     parts = []
     for field_name in ("family", "parameter_size", "quantization_level"):
-        value = _text(details.get(field_name))
+        value = _capped_text(details.get(field_name),
+                             MAX_DISPLAY_NAME_LENGTH)
         if value and value.strip():
             parts.append(value)
-    return " · ".join(parts) if parts else None
+    return " · ".join(parts)[:MAX_DESCRIPTION_LENGTH] \
+        if parts else None
 
 
 def parse_openai_compatible(body: str, provider_label: str) -> list[dict]:
@@ -181,13 +213,15 @@ def parse_openai_compatible(body: str, provider_label: str) -> list[dict]:
     root = _parse_json(body, provider_label)
     models: list[dict] = []
     entries = _entries(root, "data", provider_label)
-    for entry in entries:
+    for entry in entries[:MAX_MODELS_PER_PAGE]:
         if not isinstance(entry, dict):
             continue
         raw_id = _text(entry.get("id"))
         if not raw_id or not raw_id.strip():
             continue
         model_id = raw_id.strip()
+        if len(model_id) > MAX_MODEL_ID_LENGTH:
+            continue
         chat, embedding = _guess_capability(model_id)
         models.append(_model(model_id, model_id, None, None, None,
                              [], chat, embedding))

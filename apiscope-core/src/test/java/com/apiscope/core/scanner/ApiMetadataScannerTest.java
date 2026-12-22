@@ -133,4 +133,16 @@ class ApiMetadataScannerTest {
         verify(handlerMapping, times(2)).getHandlerMethods();
     }
 
+
+    @Test
+    @DisplayName("missing handler mapping (non-MVC host) degrades to an empty scan")
+    void missingHandlerMapping_degradesToEmptyScan() {
+        var noMvc = new ApiMetadataScanner(
+                (RequestMappingHandlerMapping) null, eventPublisher);
+        noMvc.onApplicationEvent(event);
+        assertThat(noMvc.getScannedEndpoints()).isEmpty();
+        assertThat(noMvc.scanCompleted()).isTrue();
+        verify(eventPublisher).publishEvent(
+                org.mockito.ArgumentMatchers.any(ApiScanCompletedEvent.class));
+    }
 }

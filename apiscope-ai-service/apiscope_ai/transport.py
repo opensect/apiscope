@@ -14,6 +14,16 @@ the stubbed path exercises the real pooling/semaphore code.
 configured provider endpoint, never through an ambient proxy.
 Redirects are not followed (a redirect could leak the key header to
 another host; providers answer directly).
+
+Decompression safety: every call sends ``Accept-Encoding: identity``
+and a non-identity ``Content-Encoding`` response is rejected before
+its body is read, so a compressed (gzip-bomb) upstream body can
+never expand past the byte caps inside httpx decompression
+(CVE-2026-142228/142229 class). Overall deadlines: a non-stream
+call plus its semaphore wait share one ``asyncio.timeout`` budget
+derived from the configured per-call timeout; a streaming call
+bounds only the semaphore wait the same way (the stream itself is
+bounded by the line/total caps and the per-read timeout).
 """
 
 from __future__ import annotations
@@ -35,8 +45,9 @@ DEFAULT_MAX_STREAM_TOTAL_BYTES = 16 * 1024 * 1024
 class TransportError(Exception):
     """A provider HTTP call failed at the transport level.
 
-    ``kind`` is ``timeout``, ``unreachable``, ``too_large`` or
-    ``closed``; the message never
+    ``kind`` is ``timeout`` (overall deadline), ``busy`` (semaphore
+    wait expired), ``unreachable``, ``too_large``, ``bad_encoding``
+    (non-identity Content-Encoding) or ``closed``; the message never
     contains the URL, headers or body (keys ride in headers).
     """
 
@@ -68,6 +79,26 @@ def http_timeout(timeout_seconds: float):
         write=float(timeout_seconds),
         pool=float(timeout_seconds),
     )
+
+
+def _identity_headers(headers: Optional[dict]) -> dict:
+    """Caller headers with Accept-Encoding forced to identity."""
+    merged = {name: value for name, value in (headers or {}).items()
+              if name.lower() != "accept-encoding"}
+    merged["Accept-Encoding"] = "identity"
+    return merged
+
+
+def _reject_encoded(headers) -> None:
+    """Reject a compressed response before any body byte is read."""
+    try:
+        encoding = headers.get("content-encoding", "") or ""
+    except AttributeError:
+        encoding = ""
+    tokens = [token.strip().lower()
+              for token in str(encoding).split(",") if token.strip()]
+    if tokens and tokens != ["identity"]:
+        raise TransportError("bad_encoding")
 
 
 class _CappedStreamResponse:
@@ -140,13 +171,36 @@ class SharedHttpClient:
         self._max_stream_line_bytes = max(1, max_stream_line_bytes)
         self._max_stream_total_bytes = max(1, max_stream_total_bytes)
         self._active = 0
-        self._semaphore = asyncio.Semaphore(max(1, max_concurrency))
+        self._waiting = 0
+        self._max_concurrency = max(1, max_concurrency)
+        self._semaphore = asyncio.Semaphore(self._max_concurrency)
         self._client = None
         self._closed = False
 
     @property
     def closed(self) -> bool:
         return self._closed
+
+    @property
+    def active(self) -> int:
+        return self._active
+
+    @property
+    def waiting(self) -> int:
+        """Calls currently queued on the provider semaphore."""
+        return self._waiting
+
+    def queue_depth(self) -> dict:
+        return {"providerActive": self._active,
+                "providerWaiting": self._waiting,
+                "providerMaxConcurrency": self._max_concurrency}
+
+    async def _acquire(self) -> None:
+        self._waiting += 1
+        try:
+            await self._semaphore.acquire()
+        finally:
+            self._waiting -= 1
 
     def reopen(self) -> None:
         """Explicit restart after aclose (service start-after-stop)."""
@@ -166,41 +220,66 @@ class SharedHttpClient:
                         10, self._max_connections)),
                 trust_env=False,
                 follow_redirects=False,
+                headers={"Accept-Encoding": "identity"},
             )
         return self._client
 
     async def post(self, url: str, *, json: dict, headers: dict,
                    timeout_seconds: float, label: str):
-        """POST JSON; returns the response with a size-capped body."""
+        """POST JSON; returns the response with a size-capped body.
+
+        One overall deadline (the configured timeout) covers the
+        semaphore wait plus the call: expiry while queued is
+        ``busy`` (503 upstream), expiry mid-call is ``timeout``
+        (504 upstream). The httpx per-phase timeouts still apply
+        inside that budget.
+        """
         import httpx
 
-        async with self._semaphore:
-            self._active += 1
-            try:
-                async with self._get_client().stream(
-                        "POST", url, json=json, headers=headers,
-                        timeout=http_timeout(timeout_seconds)) as resp:
-                    body = bytearray()
-                    async for chunk in resp.aiter_bytes():
-                        body.extend(chunk)
-                        if len(body) > self._max_response_bytes:
-                            self._record(label, failed=True)
-                            raise TransportError("too_large")
-                    response = httpx.Response(
-                        resp.status_code, headers=resp.headers,
-                        content=bytes(body), request=resp.request)
-            except TransportError:
-                raise
-            except httpx.TimeoutException:
+        budget = max(0.001, float(timeout_seconds))
+        acquired = False
+        try:
+            async with asyncio.timeout(budget):
+                await self._acquire()
+                acquired = True
+                self._active += 1
+                try:
+                    async with self._get_client().stream(
+                            "POST", url, json=json,
+                            headers=_identity_headers(headers),
+                            timeout=http_timeout(timeout_seconds)
+                            ) as resp:
+                        _reject_encoded(resp.headers)
+                        body = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            body.extend(chunk)
+                            if len(body) > self._max_response_bytes:
+                                self._record(label, failed=True)
+                                raise TransportError("too_large")
+                        response = httpx.Response(
+                            resp.status_code, headers=resp.headers,
+                            content=bytes(body), request=resp.request)
+                finally:
+                    self._active -= 1
+        except TimeoutError:
+            self._record(label, failed=True)
+            raise TransportError(
+                "timeout" if acquired else "busy") from None
+        except TransportError as error:
+            if error.kind == "bad_encoding":
                 self._record(label, failed=True)
-                raise TransportError("timeout") from None
-            except httpx.HTTPError:
-                self._record(label, failed=True)
-                raise TransportError("unreachable") from None
-            finally:
-                self._active -= 1
-            self._record(label, failed=response.status_code >= 400)
-            return response
+            raise
+        except httpx.TimeoutException:
+            self._record(label, failed=True)
+            raise TransportError("timeout") from None
+        except httpx.HTTPError:
+            self._record(label, failed=True)
+            raise TransportError("unreachable") from None
+        finally:
+            if acquired:
+                self._semaphore.release()
+        self._record(label, failed=response.status_code >= 400)
+        return response
 
     @asynccontextmanager
     async def stream(self, method: str, url: str, *,
@@ -208,36 +287,50 @@ class SharedHttpClient:
                      headers: Optional[dict] = None,
                      timeout_seconds: float,
                      label: str) -> AsyncIterator:
-        """Stream a request; the semaphore is held for the stream."""
+        """Stream a request; the semaphore is held for the stream.
+
+        Only the semaphore wait is deadline-bounded here (expiry is
+        ``busy``); a legitimately long stream is bounded by the
+        line/total byte caps and the httpx per-read timeout.
+        """
         import httpx
 
+        budget = max(0.001, float(timeout_seconds))
+        try:
+            async with asyncio.timeout(budget):
+                await self._acquire()
+        except TimeoutError:
+            self._record(label, failed=True)
+            raise TransportError("busy") from None
         recorded = False
-        async with self._semaphore:
-            self._active += 1
-            try:
-                async with self._get_client().stream(
-                        method, url, json=json, headers=headers or {},
-                        timeout=http_timeout(timeout_seconds)) as resp:
-                    recorded = True
-                    self._record(label,
-                                 failed=resp.status_code >= 400)
-                    yield _CappedStreamResponse(
-                        resp, self._max_stream_line_bytes,
-                        self._max_stream_total_bytes)
-            except TransportError:
-                if not recorded:
-                    self._record(label, failed=True)
-                raise
-            except httpx.TimeoutException:
-                if not recorded:
-                    self._record(label, failed=True)
-                raise TransportError("timeout") from None
-            except httpx.HTTPError:
-                if not recorded:
-                    self._record(label, failed=True)
-                raise TransportError("unreachable") from None
-            finally:
-                self._active -= 1
+        self._active += 1
+        try:
+            async with self._get_client().stream(
+                    method, url, json=json,
+                    headers=_identity_headers(headers),
+                    timeout=http_timeout(timeout_seconds)) as resp:
+                _reject_encoded(resp.headers)
+                recorded = True
+                self._record(label,
+                             failed=resp.status_code >= 400)
+                yield _CappedStreamResponse(
+                    resp, self._max_stream_line_bytes,
+                    self._max_stream_total_bytes)
+        except TransportError:
+            if not recorded:
+                self._record(label, failed=True)
+            raise
+        except httpx.TimeoutException:
+            if not recorded:
+                self._record(label, failed=True)
+            raise TransportError("timeout") from None
+        except httpx.HTTPError:
+            if not recorded:
+                self._record(label, failed=True)
+            raise TransportError("unreachable") from None
+        finally:
+            self._active -= 1
+            self._semaphore.release()
 
     def _record(self, label: str, failed: bool) -> None:
         if self._metrics is not None:

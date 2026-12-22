@@ -36,6 +36,10 @@ import java.util.concurrent.TimeUnit;
 public class PeerCollector {
 
     private static final Logger log = LoggerFactory.getLogger(PeerCollector.class);
+    /** Malformed NO_PROXY entries warn once, never per peer call. */
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            WARNED_MALFORMED_NO_PROXY =
+            new java.util.concurrent.atomic.AtomicBoolean();
     public static final String PEER_TOKEN_HEADER = "X-ApiScope-Peer-Token";
 
     /** Max peers contacted per collection (config beyond this is ignored). */
@@ -376,9 +380,12 @@ public class PeerCollector {
         if (value == null || value.isBlank()) return null;
         try {
             URI uri = URI.create(value.trim());
+            int port = uri.getPort();
             boolean ok = ("http".equalsIgnoreCase(uri.getScheme())
                     || "https".equalsIgnoreCase(uri.getScheme()))
-                    && uri.getHost() != null && uri.getUserInfo() == null;
+                    && uri.getHost() != null && uri.getUserInfo() == null
+                    // -1 = no port written; else a real TCP port.
+                    && (port == -1 || (port >= 1 && port <= 65535));
             return ok ? value.trim() : null;
         } catch (IllegalArgumentException ex) {
             return null;
@@ -395,13 +402,34 @@ public class PeerCollector {
             if (entry.isEmpty()) continue;
             if (entry.equals("*")) return true;
             int colon = entry.lastIndexOf(':');
-            if (colon > 0 && entry.indexOf(':') == colon
-                    && entry.substring(colon + 1).chars()
-                            .allMatch(Character::isDigit)) {
-                if (Integer.parseInt(entry.substring(colon + 1)) != port) {
-                    continue;
+            if (colon > 0 && entry.indexOf(':') == colon) {
+                String entryPort = entry.substring(colon + 1);
+                if (!entryPort.isEmpty() && entryPort.chars()
+                        .allMatch(Character::isDigit)) {
+                    // Guarded parse (mirrors core PeerProxy): a huge
+                    // digit string or a port above 65535 is a
+                    // malformed entry — ignore it with one plain
+                    // warning, never throw into a peer call.
+                    long parsed;
+                    try {
+                        parsed = Long.parseLong(entryPort);
+                    } catch (NumberFormatException ex) {
+                        parsed = -1;
+                    }
+                    if (parsed < 1 || parsed > 65535) {
+                        if (WARNED_MALFORMED_NO_PROXY
+                                .compareAndSet(false, true)) {
+                            log.warn("Ignoring a malformed no-proxy "
+                                    + "entry with an invalid port; peer "
+                                    + "proxy bypass entries must look "
+                                    + "like host or host:port with a "
+                                    + "port between 1 and 65535.");
+                        }
+                        continue;
+                    }
+                    if (parsed != port) continue;
+                    entry = entry.substring(0, colon);
                 }
-                entry = entry.substring(0, colon);
             }
             if (entry.startsWith(".")) {
                 if (normalized.endsWith(entry)

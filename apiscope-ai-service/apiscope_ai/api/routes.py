@@ -62,6 +62,12 @@ def build_router(services: Services) -> Router:
             "retainedDocumentCount":
                 services.index.retained_document_count,
         }
+        # Additive: queue depth + index state at the top level too.
+        payload["indexState"] = services.index.state
+        payload["queue"] = {
+            **services.http.queue_depth(),
+            "indexPending": services.index.queue_depth,
+        }
         payload["ready"] = services.ready
         return Response.json(payload)
 
@@ -72,8 +78,8 @@ def build_router(services: Services) -> Router:
                      metadata=dict(item.metadata or {}))
             for item in body.documents
         ]
-        result = services.index.sync(documents, body.fingerprint,
-                                     force=body.force)
+        result = await services.index.sync_async(
+            documents, body.fingerprint, force=body.force)
         return Response.json(result, status=202)
 
     async def reindex(_request: Request) -> Response:

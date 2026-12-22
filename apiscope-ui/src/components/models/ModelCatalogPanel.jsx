@@ -176,7 +176,7 @@ export default function ModelCatalogPanel({ providers, aiService, onClose }) {
                     value={filter}
                     onChange={(event) => setFilter(event.target.value)}
                     placeholder="Filter by name or id…"
-                    className="w-full bg-transparent text-sm text-slate-100 outline-none placeholder:text-slate-500"
+                    className="w-full bg-transparent text-sm text-slate-100 outline-none placeholder:text-slate-400"
                   />
                 </label>
                 <span className="text-xs text-slate-400">

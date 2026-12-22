@@ -210,9 +210,11 @@ class UsageRecordingEmbeddingClient:
         self.model = delegate.model
 
     async def embed(self, text: str,
-                    record_tokens: bool = True) -> EmbedResult:
+                    record_tokens: bool = True,
+                    bypass_cache: bool = False) -> EmbedResult:
         try:
-            result = await self._delegate.embed(text)
+            result = await self._delegate.embed(
+                text, bypass_cache=bypass_cache)
         except asyncio.CancelledError:
             raise  # cancellation is not a provider error
         except Exception:

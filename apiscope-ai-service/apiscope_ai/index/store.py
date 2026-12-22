@@ -13,9 +13,14 @@ Replaces the old custom JSON store. Schema:
 
 Sync is one transaction: delete missing, upsert changed, update the
 marker — a crash cannot leave a half-synced set claiming to be
-valid. A corrupt/unreadable DB file is quarantined (renamed aside
-with its WAL sidecars) and a fresh DB started; the Java app's
-reconciliation re-syncs. The sqlite-vec extension is loaded from
+valid. Only a corruption-class failure (corrupt / not-a-database /
+integrity-check failure) quarantines the DB file (renamed aside
+with its WAL sidecars) and starts fresh; the Java app's
+reconciliation re-syncs. Locked / read-only / IO errors fail loud
+and keep the file untouched — quarantining a healthy DB because it
+was briefly locked would destroy the index. DB files are chmod
+0600 (a newly created DB directory 0700) where POSIX allows, and
+quarantine retention is capped by count and total bytes. The sqlite-vec extension is loaded from
 the installed ``sqlite-vec`` wheel without importing its Python
 package (which probes for numpy); ``serialize_float32`` is just
 ``struct.pack``.
@@ -41,6 +46,45 @@ from .documents import Document, IndexedDocument, text_hash
 log = logging.getLogger("apiscope_ai.index")
 
 SCHEMA_VERSION = "1"
+
+DEFAULT_QUARANTINE_MAX_BYTES = 64 * 1024 * 1024
+
+# SQLite primary result codes that mean the file itself is corrupt:
+# SQLITE_CORRUPT (11) and SQLITE_NOTADB (26). Everything else
+# (locked/busy 5/6, readonly 8, IO 10, cantopen 14, full 13, ...)
+# is an environment problem: fail loud, keep the file.
+_CORRUPTION_CODES = frozenset({11, 26})
+_CORRUPTION_MARKERS = (
+    "integrity_check failed",
+    "unknown schema version",
+    "document hash mismatch",
+    "document metadata unreadable",
+    "document metadata is not an object",
+    "embedding dimension marker unreadable",
+    "stored vector missing or invalid",
+    "file is not a database",
+    "database disk image is malformed",
+    "database schema is corrupt",
+    "malformed database schema",
+)
+
+
+def _is_corruption(error: sqlite3.Error) -> bool:
+    code = getattr(error, "sqlite_errorcode", None)
+    if isinstance(code, int) and (code & 0xFF) in _CORRUPTION_CODES:
+        return True
+    message = str(error).lower()
+    return any(marker in message for marker in _CORRUPTION_MARKERS)
+
+
+def _chmod_private(path: Path, mode: int) -> None:
+    """Best-effort POSIX permission tightening (no-op elsewhere)."""
+    if os.name != "posix":
+        return
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        log.debug("Could not tighten permissions on a vector DB file")
 
 
 class StoreError(Exception):
@@ -128,9 +172,12 @@ class SqliteVecStore:
     """
 
     def __init__(self, path: str,
-                 quarantine_retention: int = 5) -> None:
+                 quarantine_retention: int = 5,
+                 quarantine_max_bytes: int =
+                 DEFAULT_QUARANTINE_MAX_BYTES) -> None:
         self._path = Path(path)
         self._quarantine_retention = max(1, quarantine_retention)
+        self._quarantine_max_bytes = max(0, quarantine_max_bytes)
         self._lock = threading.Lock()
         self._conn: Optional[sqlite3.Connection] = None
         self._dimension: Optional[int] = None
@@ -140,11 +187,18 @@ class SqliteVecStore:
     def path(self) -> Path:
         return self._path
 
+    def _chmod_files(self) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            candidate = Path(str(self._path) + suffix)
+            if candidate.is_file():
+                _chmod_private(candidate, 0o600)
+
     # -- connection ------------------------------------------------------
 
     def _connect(self) -> sqlite3.Connection:
         if self._conn is not None:
             return self._conn
+        parent_existed = self._path.parent.exists()
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -152,8 +206,13 @@ class SqliteVecStore:
                 "The vector database directory could not be created. "
                 "Check that APISCOPE_SQLITE_VEC_PATH points at a "
                 "writable location, then reindex.") from None
+        if not parent_existed:
+            # Only a directory we created is tightened; an existing
+            # parent (e.g. the working directory) is never chmodded.
+            _chmod_private(self._path.parent, 0o700)
         conn = sqlite3.connect(str(self._path), check_same_thread=False,
                                timeout=5.0)
+        self._chmod_files()
         try:
             conn.enable_load_extension(True)
             try:
@@ -177,6 +236,7 @@ class SqliteVecStore:
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA foreign_keys=ON")
             self._create_schema(conn)
+            self._chmod_files()  # WAL sidecars exist by now
         except StoreError:
             raise
         except sqlite3.Error:
@@ -231,11 +291,30 @@ class SqliteVecStore:
                 return self._load(current_identity)
             except StoreError:
                 raise
-            except sqlite3.Error:
+            except sqlite3.Error as error:
+                if not _is_corruption(error):
+                    # Locked / read-only / IO: the file may be
+                    # perfectly healthy. Fail loud, keep it, and
+                    # let the index state show failed.
+                    self._close_conn_quietly()
+                    log.error(
+                        "Vector DB could not be opened (locked, "
+                        "read-only or IO error) — keeping the file "
+                        "untouched. Check that "
+                        "APISCOPE_SQLITE_VEC_PATH points at a "
+                        "writable location not held by another "
+                        "process, then reindex.")
+                    raise StoreError(
+                        "The vector database could not be opened — "
+                        "it may be locked by another process or "
+                        "read-only. Check that "
+                        "APISCOPE_SQLITE_VEC_PATH points at a "
+                        "writable location, then reindex."
+                    ) from error
                 log.warning(
-                    "Vector DB is corrupt or unreadable — "
-                    "quarantining it and starting empty; the Java "
-                    "app will re-sync the documents.")
+                    "Vector DB is corrupt — quarantining it and "
+                    "starting empty; the Java app will re-sync "
+                    "the documents.")
                 self._quarantine()
                 try:
                     fresh = self._load(current_identity)
@@ -249,6 +328,14 @@ class SqliteVecStore:
                                    retained=fresh.retained,
                                    fingerprint=fresh.fingerprint,
                                    recovered=True)
+
+    def _close_conn_quietly(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
+            self._conn = None
 
     def _load(self, current_identity: str) -> LoadedStore:
         existed = self._path.is_file() and self._path.stat().st_size > 0
@@ -440,6 +527,7 @@ class SqliteVecStore:
                         " SET value=excluded.value",
                         sorted(meta.items()))
                 self._dimension = dimension
+                self._chmod_files()
             except StoreError:
                 raise
             except sqlite3.Error as error:
@@ -532,6 +620,7 @@ class SqliteVecStore:
                           + f".quarantined-{unique}" + suffix)
             try:
                 os.replace(source, target)
+                _chmod_private(target, 0o600)
                 continue
             except OSError:
                 pass
@@ -574,7 +663,26 @@ class SqliteVecStore:
             sets.values(),
             key=lambda files: max(f.stat().st_mtime for f in files),
             reverse=True)
-        for files in ordered[self._quarantine_retention:]:
+        # Keep newest sets within BOTH the count cap and the byte
+        # cap; the newest set is always kept (it is the evidence
+        # for the latest corruption), older sets beyond either cap
+        # are pruned.
+        kept_bytes = 0
+        for position, files in enumerate(ordered):
+            size = 0
+            for entry in files:
+                try:
+                    size += entry.stat().st_size
+                except OSError:
+                    pass
+            if position == 0:
+                kept_bytes = size
+                continue
+            if position < self._quarantine_retention \
+                    and kept_bytes + size \
+                    <= self._quarantine_max_bytes:
+                kept_bytes += size
+                continue
             for entry in files:
                 try:
                     entry.unlink(missing_ok=True)

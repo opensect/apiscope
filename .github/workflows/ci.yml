@@ -22,8 +22,11 @@ jobs:
   build-and-test:
     name: Build & Test (Java 21)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Java 21
         uses: actions/setup-java@v6
@@ -46,8 +49,11 @@ jobs:
   lint-frontend:
     name: Lint Frontend (Node.js)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v7
@@ -68,6 +74,21 @@ jobs:
         working-directory: apiscope-ui
         run: npm run build
 
+      # Bundle-size budget: the UI ships inside the starter JAR and is
+      # served by the host app, so the main JS chunk must stay lean.
+      # Fail above ~650 KB uncompressed (raise deliberately, with a
+      # reason, if a feature genuinely needs it).
+      - name: Fail if main JS bundle exceeds budget
+        run: |
+          ASSETS=apiscope-spring-boot-starter/src/main/resources/static/apiscope/assets
+          MAIN=$(ls "$ASSETS"/index-*.js)
+          SIZE=$(stat -c%s "$MAIN")
+          echo "Main JS bundle: $MAIN is $SIZE bytes (budget 665600)"
+          if [ "$SIZE" -gt 665600 ]; then
+            echo "::error::Main JS bundle $MAIN is $SIZE bytes, over the ~650 KB budget. Code-split or trim dependencies before raising the budget."
+            exit 1
+          fi
+
       # The starter ships the pre-built UI from its static resources, so a
       # UI source change without a rebuilt bundle would ship stale assets.
       # Fail if the build changed anything there (modified, deleted or new
@@ -84,8 +105,11 @@ jobs:
   test-ai-service:
     name: Test AI Service (Python 3.12)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v7

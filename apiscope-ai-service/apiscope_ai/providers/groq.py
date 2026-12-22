@@ -8,7 +8,8 @@ exactly as in Java. Key from ``GROQ_API_KEY``.
 from __future__ import annotations
 
 
-from .base import ProviderDefinition, ProviderError, Side
+from .base import (DEFAULT_MAX_OUTPUT_TOKENS, ProviderDefinition,
+                   ProviderError, Side)
 from .openai_compatible import OpenAiCompatibleClient
 
 DEFINITION = ProviderDefinition(
@@ -24,12 +25,15 @@ DEFINITION = ProviderDefinition(
 class GroqClient(OpenAiCompatibleClient):
     """Chat client; embedding calls fail honestly instead of faking it."""
 
-    async def embed(self, text: str, record_tokens: bool = True):
+    async def embed(self, text: str, record_tokens: bool = True,
+                    bypass_cache: bool = False):
         raise ProviderError(
             "groq", detail="Groq has no embeddings API")
 
 
 def create_client(side: Side, timeout_seconds: int,
-                  transport=None
+                  transport=None,
+                  max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
                   ) -> GroqClient:
-    return GroqClient(side, timeout_seconds, transport)
+    return GroqClient(side, timeout_seconds, transport,
+                      max_output_tokens=max_output_tokens)

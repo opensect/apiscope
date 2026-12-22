@@ -2,6 +2,9 @@ package com.apiscope.core.peers;
 
 import com.apiscope.core.config.ApiScopeProperties;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
@@ -27,6 +30,12 @@ import java.util.Map;
  * unauthenticated internal proxy or direct peer routes.</p>
  */
 final class PeerProxy {
+
+    private static final Logger log = LoggerFactory.getLogger(PeerProxy.class);
+    /** Malformed NO_PROXY entries warn once, never per peer call. */
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            WARNED_MALFORMED_NO_PROXY =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     private final String configuredProxy;
     private final List<String> configuredNoProxy;
@@ -93,8 +102,30 @@ final class PeerProxy {
             int colon = entry.lastIndexOf(':');
             if (colon > 0 && entry.indexOf(':') == colon) {
                 String entryPort = entry.substring(colon + 1);
-                if (entryPort.chars().allMatch(Character::isDigit)) {
-                    if (Integer.parseInt(entryPort) != port) continue;
+                if (!entryPort.isEmpty() && entryPort.chars()
+                        .allMatch(Character::isDigit)) {
+                    // Guarded parse: a huge digit string (or a port
+                    // above 65535) is a malformed entry — ignore it
+                    // with one plain warning, never throw into a
+                    // peer call.
+                    long parsed;
+                    try {
+                        parsed = Long.parseLong(entryPort);
+                    } catch (NumberFormatException ex) {
+                        parsed = -1;
+                    }
+                    if (parsed < 1 || parsed > 65535) {
+                        if (WARNED_MALFORMED_NO_PROXY
+                                .compareAndSet(false, true)) {
+                            log.warn("[APIScope] Ignoring a malformed "
+                                    + "no-proxy entry with an invalid "
+                                    + "port; peer proxy bypass entries "
+                                    + "must look like host or host:port "
+                                    + "with a port between 1 and 65535.");
+                        }
+                        continue;
+                    }
+                    if (parsed != port) continue;
                     entry = entry.substring(0, colon);
                 }
             }

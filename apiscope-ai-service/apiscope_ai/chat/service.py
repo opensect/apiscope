@@ -116,10 +116,15 @@ class ChatService:
             return {"answer": FALLBACK_ANSWER, "sources": []}
         try:
             result = await client.complete(
-                self._system_prompt(), _context(retrieved), safe_question)
+                self._system_prompt(),
+                _context(retrieved,
+                         self._settings.chat_context_max_chars),
+                safe_question)
+        except ApiError:
+            raise
         except Exception as ex:
             log.warning("Chat LLM call failed: %s", type(ex).__name__)
-            raise ApiError(502, LLM_ERROR_MESSAGE, "llm-error") from None
+            raise _llm_failure(ex) from None
         answer = result.text if result.text and result.text.strip() \
             else FALLBACK_ANSWER
         return {"answer": answer,
@@ -135,8 +140,8 @@ class ChatService:
         ``error`` event carrying ``{error, kind}`` JSON.
         """
         safe_question = sanitize(question)
-        await self._index.wait_loaded()
         try:
+            await self._index.wait_loaded()
             client = self._require_client()
             self._require_index_ready()
             retrieved = await self._retrieve(safe_question, history)
@@ -150,7 +155,10 @@ class ChatService:
             yield "token", FALLBACK_ANSWER
             return
         stream = client.stream(
-            self._system_prompt(), _context(retrieved), safe_question)
+            self._system_prompt(),
+            _context(retrieved,
+                     self._settings.chat_context_max_chars),
+            safe_question)
         sent_any = False
         try:
             async for chunk in stream:
@@ -160,8 +168,7 @@ class ChatService:
                     yield "token", text
         except Exception as ex:
             log.warning("Streaming chat failed: %s", type(ex).__name__)
-            yield "error", json.dumps(
-                {"error": LLM_ERROR_MESSAGE, "kind": "llm-error"})
+            yield "error", json.dumps(_llm_failure(ex).body())
             return
         finally:
             aclose = getattr(stream, "aclose", None)
@@ -228,5 +235,45 @@ class ChatService:
         return custom
 
 
-def _context(retrieved: list[RetrievedEndpoint]) -> str:
-    return "\n---\n".join(item.text for item in retrieved)
+def _llm_failure(ex: Exception) -> ApiError:
+    """Plain 503/504 for queue/deadline expiry, else 502 llm-error."""
+    kind = getattr(ex, "kind", "")
+    if kind == "busy":
+        return ApiError(
+            503,
+            "The AI model is busy with other requests — wait a "
+            "moment, then ask again.",
+            "llm-busy")
+    if kind == "timeout":
+        return ApiError(
+            504,
+            "The AI model took too long to answer — check that the "
+            "LLM provider is reachable, then try again.",
+            "llm-timeout")
+    return ApiError(502, LLM_ERROR_MESSAGE, "llm-error")
+
+
+def _context(retrieved: list[RetrievedEndpoint],
+             max_chars: int = 24000) -> str:
+    """Retrieved context within a total character budget.
+
+    The budget is split evenly across documents and each document
+    is truncated to its share (with a plain marker), so one huge
+    endpoint document cannot crowd out the rest or blow up the
+    prompt. Normal documents are untouched.
+    """
+    if not retrieved:
+        return ""
+    budget = max(1, int(max_chars))
+    separator = "\n---\n"
+    per_doc = max(1, (budget - len(separator)
+                      * (len(retrieved) - 1)) // len(retrieved))
+    parts = []
+    for item in retrieved:
+        text = item.text
+        if len(text) > per_doc:
+            marker = "\n…(truncated)"
+            keep = max(0, per_doc - len(marker))
+            text = text[:keep] + marker if keep else text[:per_doc]
+        parts.append(text)
+    return separator.join(parts)[:budget]

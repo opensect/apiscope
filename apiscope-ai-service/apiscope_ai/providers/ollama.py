@@ -14,8 +14,9 @@ import json
 from typing import AsyncIterator, Optional
 
 from ..transport import TransportError, as_http_client
-from .base import (ChatResult, EmbedResult, ProviderDefinition,
-                   ProviderError, Side, StreamChunk, Tokens, as_int,
+from .base import (DEFAULT_MAX_OUTPUT_TOKENS, ChatResult, EmbedResult,
+                   ProviderDefinition, ProviderError, Side,
+                   StreamChunk, Tokens, as_int, checked_base_url,
                    render_system_prompt, validate_vector)
 from .openai_compatible import join_url
 
@@ -33,9 +34,13 @@ class OllamaClient:
     """Chat + embedding client for one resolved Ollama side."""
 
     def __init__(self, side: Side, timeout_seconds: int,
-                 transport=None) -> None:
+                 transport=None,
+                 max_output_tokens: int =
+                 DEFAULT_MAX_OUTPUT_TOKENS) -> None:
         # ``transport`` is the shared HttpPort in production, or a raw
         # httpx transport in tests (wrapped by as_http_client).
+        checked_base_url(side.base_url, "Ollama", side.api_key)
+        self._max_output_tokens = max(1, int(max_output_tokens))
         self._side = side
         self.provider = "ollama"
         self.model = side.model
@@ -59,6 +64,7 @@ class OllamaClient:
             "model": self.model,
             "messages": self._messages(system_template, context, question),
             "stream": False,
+            "options": {"num_predict": self._max_output_tokens},
         }
         data = await self._post_json("/api/chat", payload)
         return ChatResult(text=_message_text(data),
@@ -70,6 +76,7 @@ class OllamaClient:
             "model": self.model,
             "messages": self._messages(system_template, context, question),
             "stream": True,
+            "options": {"num_predict": self._max_output_tokens},
         }
         try:
             async with self._http.stream(
@@ -85,8 +92,9 @@ class OllamaClient:
                     chunk = self._stream_line(line)
                     if chunk is not None:
                         yield chunk
-        except TransportError:
-            raise ProviderError(self.provider) from None
+        except TransportError as error:
+            raise ProviderError(self.provider,
+                                kind=error.kind) from None
 
     def _stream_line(self, line: str) -> Optional[StreamChunk]:
         line = line.strip()
@@ -109,7 +117,9 @@ class OllamaClient:
         return None
 
     async def embed(self, text: str,
-                    record_tokens: bool = True) -> EmbedResult:
+                    record_tokens: bool = True,
+                    bypass_cache: bool = False) -> EmbedResult:
+        # bypass_cache: protocol parity (caching decorator honours it).
         payload = {"model": self.model, "input": text}
         data = await self._post_json("/api/embed", payload)
         embeddings = data.get("embeddings")
@@ -128,8 +138,9 @@ class OllamaClient:
                 headers={"Accept": "application/json",
                          "Content-Type": "application/json"},
                 timeout_seconds=self._timeout, label=self.provider)
-        except TransportError:
-            raise ProviderError(self.provider) from None
+        except TransportError as error:
+            raise ProviderError(self.provider,
+                                kind=error.kind) from None
         if response.status_code != 200:
             raise ProviderError(self.provider, response.status_code)
         try:

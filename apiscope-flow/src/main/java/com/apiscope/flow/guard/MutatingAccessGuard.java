@@ -40,6 +40,8 @@ public class MutatingAccessGuard {
     private final FlowGuardSettings settings;
     private final FlowClientIpResolver clientIpResolver;
     private final FlowAuthenticatedUserDetector authenticatedUserDetector;
+    /** Denial warnings: one per minute, rest counted (no log flood). */
+    private final DenialLogThrottle denialLog = new DenialLogThrottle();
 
     public MutatingAccessGuard(String featureName, FlowGuardSettings settings) {
         this(featureName, settings, FlowAuthenticatedUserDetector.springSecurity());
@@ -73,8 +75,12 @@ public class MutatingAccessGuard {
         if (clientIpResolver.isLoopbackClient(httpRequest)) return true;
         if (adminTokenMatches(httpRequest.getHeader(ADMIN_TOKEN_HEADER))) return true;
         if (authenticatedUserDetector.isAuthenticatedUser()) return true;
-        log.warn("{}: rejected remote, unauthenticated caller {}",
-                featureName, httpRequest.getRemoteAddr());
+        long suppressed = denialLog.acquire();
+        if (suppressed >= 0) {
+            log.warn("{}: rejected remote, unauthenticated caller {}{}",
+                    featureName, httpRequest.getRemoteAddr(),
+                    DenialLogThrottle.suppressedSuffix(suppressed));
+        }
         return false;
     }
 

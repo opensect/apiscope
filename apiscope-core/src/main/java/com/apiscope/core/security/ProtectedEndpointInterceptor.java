@@ -52,6 +52,8 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
     private final AdminTokenChecker adminTokenChecker;
     private final AdminTokenChecker peerTokenChecker;
     private final AuthenticatedUserDetector authenticatedUserDetector;
+    /** Denial warnings: one per minute, rest counted (no log flood). */
+    private final DenialLogThrottle denialLog = new DenialLogThrottle();
 
     public ProtectedEndpointInterceptor(ProtectionSettings settings) {
         this(settings, AuthenticatedUserDetector.springSecurity());
@@ -80,9 +82,12 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
                         ProtectedEndpoints.ADMIN_TOKEN_HEADER))) {
             // CSRF/DNS-rebinding: a browser POST from another origin
             // arrives from loopback and would pass the policy below.
-            log.warn("[APIScope] Blocked cross-site POST {} (browser "
-                    + "Origin/Sec-Fetch-Site did not match this app).",
-                    path);
+            long suppressed = denialLog.acquire();
+            if (suppressed >= 0) {
+                log.warn("[APIScope] Blocked cross-site POST {} (browser "
+                        + "Origin/Sec-Fetch-Site did not match this app).{}",
+                        path, DenialLogThrottle.suppressedSuffix(suppressed));
+            }
             deny(response, "This APIScope action was blocked because "
                     + "the request came from a different website "
                     + "(cross-site POST). Open APIScope from this app's "
@@ -116,10 +121,14 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
                 authenticatedUserDetector.isAuthenticatedUser());
         if (allowed) return true;
 
-        log.warn("[APIScope] Blocked protected {} {} from a remote, unauthenticated "
-                        + "caller (no valid {} header).",
-                request.getMethod(), path,
-                ProtectedEndpoints.ADMIN_TOKEN_HEADER);
+        long suppressed = denialLog.acquire();
+        if (suppressed >= 0) {
+            log.warn("[APIScope] Blocked protected {} {} from a remote, "
+                            + "unauthenticated caller (no valid {} header).{}",
+                    request.getMethod(), path,
+                    ProtectedEndpoints.ADMIN_TOKEN_HEADER,
+                    DenialLogThrottle.suppressedSuffix(suppressed));
+        }
         deny(response, ProtectionPolicy.denialMessage(group), "forbidden");
         return false;
     }
@@ -146,9 +155,14 @@ public class ProtectedEndpointInterceptor implements HandlerInterceptor {
                 || authenticatedUserDetector.isAuthenticatedUser();
         if (allowed) return true;
 
-        log.warn("[APIScope] Blocked remote {} {} without a valid {} header "
-                        + "(a peer token is configured).",
-                request.getMethod(), path, PeerEndpointClient.PEER_TOKEN_HEADER);
+        long suppressed = denialLog.acquire();
+        if (suppressed >= 0) {
+            log.warn("[APIScope] Blocked remote {} {} without a valid {} "
+                            + "header (a peer token is configured).{}",
+                    request.getMethod(), path,
+                    PeerEndpointClient.PEER_TOKEN_HEADER,
+                    DenialLogThrottle.suppressedSuffix(suppressed));
+        }
         deny(response, "This APIScope endpoint list is protected because a peer "
                 + "token is configured, so it was not returned. Call it from this "
                 + "computer (localhost), send the configured token in the "

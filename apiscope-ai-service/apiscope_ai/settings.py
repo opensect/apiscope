@@ -27,6 +27,30 @@ def _normalise_provider(value: Optional[str]) -> Optional[str]:
     return trimmed.lower() if trimmed else None
 
 
+# Environment string caps mirror the runtime/API caps, so a huge
+# env value fails plainly at startup instead of travelling through
+# the service (provider 50 / model 200 / API key 4096 as in the
+# runtime-config and routes validation).
+MAX_ENV_PROVIDER_LENGTH = 50
+MAX_ENV_MODEL_LENGTH = 200
+MAX_ENV_API_KEY_LENGTH = 4096
+MAX_ENV_BASE_URL_LENGTH = 2048
+MAX_ENV_TOKEN_LENGTH = 4096
+MAX_ENV_HOST_LENGTH = 255
+MAX_ENV_PATH_LENGTH = 4096
+MAX_ENV_SYSTEM_PROMPT_LENGTH = 20000
+
+
+def _capped_env(env: Mapping[str, str], name: str,
+                maximum: int) -> Optional[str]:
+    value = _blank_to_none(env.get(name))
+    if value is not None and len(value) > maximum:
+        raise ValueError(
+            f"{name} is too long (max {maximum} characters). "
+            "Fix the environment variable and restart the AI service.")
+    return value
+
+
 def _int_env(env: Mapping[str, str], name: str, default: int,
              minimum: int, maximum: int) -> int:
     raw = _blank_to_none(env.get(name))
@@ -195,6 +219,16 @@ class Settings:
     llm_max_stream_line_bytes: int = 1024 * 1024
     llm_max_stream_total_bytes: int = 16 * 1024 * 1024
     vector_db_quarantine_retention: int = 5
+    # Production bounds (all operator-tunable, see .env.example):
+    # uvicorn connection cap, chat context budget, explicit provider
+    # output-token cap, embedding-cache byte budget, quarantine byte
+    # cap and the startup index-load wait for chat.
+    ai_max_concurrency: int = 64
+    chat_context_max_chars: int = 24000
+    llm_max_output_tokens: int = 4096
+    embedding_cache_max_bytes: int = 16 * 1024 * 1024
+    vector_db_quarantine_max_bytes: int = 64 * 1024 * 1024
+    index_load_timeout_seconds: int = 30
     parent_pid: Optional[int] = None
     parent_poll_seconds: float = 2.0
     top_k: int = 5
@@ -210,29 +244,48 @@ class Settings:
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
         source: Mapping[str, str] = os.environ if env is None else env
         min_score = _float_env(source, "APISCOPE_RETRIEVAL_MIN_SCORE", 0.15)
+        for _name in ("OPENAI_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY"):
+            _capped_env(source, _name, MAX_ENV_API_KEY_LENGTH)
+        for _name in ("OLLAMA_BASE_URL", "OPENAI_BASE_URL",
+                      "GROQ_BASE_URL", "GEMINI_BASE_URL"):
+            _capped_env(source, _name, MAX_ENV_BASE_URL_LENGTH)
+        for _name in ("APISCOPE_SQLITE_VEC_PATH",
+                      "APISCOPE_VECTOR_STORE_PATH"):
+            _capped_env(source, _name, MAX_ENV_PATH_LENGTH)
         if not 0.0 <= min_score <= 1.0:
             raise ValueError(
                 "APISCOPE_RETRIEVAL_MIN_SCORE must be between 0 and 1. "
                 "Fix the environment variable and restart the AI service."
             )
         return cls(
-            host=_blank_to_none(source.get("APISCOPE_AI_HOST")) or "127.0.0.1",
+            host=_capped_env(source, "APISCOPE_AI_HOST",
+                             MAX_ENV_HOST_LENGTH) or "127.0.0.1",
             port=_int_env(source, "APISCOPE_AI_PORT", 8765, 1, 65535),
-            token=_blank_to_none(source.get("APISCOPE_AI_TOKEN")),
-            llm_provider=_normalise_provider(
-                source.get("APISCOPE_LLM_PROVIDER")),
-            llm_embedding_provider=_normalise_provider(
-                source.get("APISCOPE_LLM_EMBEDDING_PROVIDER")),
-            llm_chat_model=_blank_to_none(
-                source.get("APISCOPE_LLM_CHAT_MODEL")),
-            llm_embedding_model=_blank_to_none(
-                source.get("APISCOPE_LLM_EMBEDDING_MODEL")),
-            llm_api_key=_blank_to_none(source.get("APISCOPE_LLM_API_KEY")),
-            llm_embedding_api_key=_blank_to_none(
-                source.get("APISCOPE_LLM_EMBEDDING_API_KEY")),
-            llm_base_url=_blank_to_none(source.get("APISCOPE_LLM_BASE_URL")),
-            llm_embedding_base_url=_blank_to_none(
-                source.get("APISCOPE_LLM_EMBEDDING_BASE_URL")),
+            token=_capped_env(source, "APISCOPE_AI_TOKEN",
+                              MAX_ENV_TOKEN_LENGTH),
+            llm_provider=_normalise_provider(_capped_env(
+                source, "APISCOPE_LLM_PROVIDER",
+                MAX_ENV_PROVIDER_LENGTH)),
+            llm_embedding_provider=_normalise_provider(_capped_env(
+                source, "APISCOPE_LLM_EMBEDDING_PROVIDER",
+                MAX_ENV_PROVIDER_LENGTH)),
+            llm_chat_model=_capped_env(
+                source, "APISCOPE_LLM_CHAT_MODEL",
+                MAX_ENV_MODEL_LENGTH),
+            llm_embedding_model=_capped_env(
+                source, "APISCOPE_LLM_EMBEDDING_MODEL",
+                MAX_ENV_MODEL_LENGTH),
+            llm_api_key=_capped_env(
+                source, "APISCOPE_LLM_API_KEY", MAX_ENV_API_KEY_LENGTH),
+            llm_embedding_api_key=_capped_env(
+                source, "APISCOPE_LLM_EMBEDDING_API_KEY",
+                MAX_ENV_API_KEY_LENGTH),
+            llm_base_url=_capped_env(
+                source, "APISCOPE_LLM_BASE_URL",
+                MAX_ENV_BASE_URL_LENGTH),
+            llm_embedding_base_url=_capped_env(
+                source, "APISCOPE_LLM_EMBEDDING_BASE_URL",
+                MAX_ENV_BASE_URL_LENGTH),
             llm_timeout_seconds=_int_env(
                 source, "APISCOPE_LLM_TIMEOUT_SECONDS", 180, 1, 600),
             llm_models_timeout_seconds=_int_env(
@@ -269,14 +322,32 @@ class Settings:
             vector_db_quarantine_retention=_int_env(
                 source, "APISCOPE_VECTOR_DB_QUARANTINE_RETENTION",
                 5, 1, 100),
+            ai_max_concurrency=_int_env(
+                source, "APISCOPE_AI_MAX_CONCURRENCY", 64, 1, 10000),
+            chat_context_max_chars=_int_env(
+                source, "APISCOPE_CHAT_CONTEXT_MAX_CHARS",
+                24000, 1000, 1000000),
+            llm_max_output_tokens=_int_env(
+                source, "APISCOPE_LLM_MAX_OUTPUT_TOKENS",
+                4096, 1, 32768),
+            embedding_cache_max_bytes=_int_env(
+                source, "APISCOPE_EMBEDDING_CACHE_MAX_BYTES",
+                16 * 1024 * 1024, 0, 256 * 1024 * 1024),
+            vector_db_quarantine_max_bytes=_int_env(
+                source, "APISCOPE_VECTOR_DB_QUARANTINE_MAX_BYTES",
+                64 * 1024 * 1024, 0, 1024 * 1024 * 1024),
+            index_load_timeout_seconds=_int_env(
+                source, "APISCOPE_INDEX_LOAD_TIMEOUT_SECONDS",
+                30, 1, 600),
             parent_pid=_parent_pid_env(source),
             parent_poll_seconds=_parent_poll_seconds(source),
             top_k=_int_env(source, "APISCOPE_TOP_K", 5, 1, 50),
             retrieval_candidate_pool_size=_int_env(
                 source, "APISCOPE_RETRIEVAL_CANDIDATE_POOL_SIZE", 20, 1, 200),
             retrieval_min_score=min_score,
-            system_prompt=_blank_to_none(
-                source.get("APISCOPE_SYSTEM_PROMPT")),
+            system_prompt=_capped_env(
+                source, "APISCOPE_SYSTEM_PROMPT",
+                MAX_ENV_SYSTEM_PROMPT_LENGTH),
             env=dict(source),
         )
 
