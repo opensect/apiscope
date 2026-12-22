@@ -49,14 +49,18 @@ version string matches — see Releasing). CI runs with read-only
 permissions and cancels superseded runs (except on `main`). All must
 be green.
 
-## Run the sample app
+## Run APIScope in a host app
+
+Build and install the starter locally, add it to your own Spring Boot
+3.x app on Java 21+ (see "Add APIScope to Your Own App" in the
+README), then run that app:
 
 ```bash
 mvn clean install -DskipTests
-# Embedded mode (default): the sample app auto-starts the bundled
-# Python AI service (Python 3.11+ required). For external mode, start
-# apiscope-ai-service yourself and set apiscope.ai-service.mode=external.
-cd apiscope-sample-app
+# In your host app (embedded mode is the default: the starter
+# auto-starts the bundled Python AI service, Python 3.11+ required).
+# For external mode, start apiscope-ai-service yourself and set
+# apiscope.ai-service.mode=external in the host app.
 APISCOPE_LLM_PROVIDER=ollama mvn spring-boot:run
 ```
 
@@ -67,15 +71,15 @@ variables (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`,
 `OLLAMA_BASE_URL`) pass through, unrelated host secrets do not, and
 Java overrides the child's host/port/token/index path (dropping
 `PYTHONPATH`/`PYTHONHOME`). So provider selection and keys set on the
-sample-app command reach the AI service. For external mode, set them
+host-app command reach the AI service. For external mode, set them
 on the AI service process instead. Then open
-<http://localhost:8080/apiscope/>. For local AI chat, install Ollama,
-pull `llama3.2` + `nomic-embed-text`, and keep `ollama serve` running.
-Without Python 3.11+ the sample still boots — only AI features report
-unavailable. For UI development,
-run `npm run dev` in `apiscope-ui/` (Vite on port 5173, proxying to the
-backend on 8080); run `npm run build` afterwards so the bundled UI in the
-starter stays current.
+<http://localhost:8080/apiscope/> (or your host app's port). For local
+AI chat, install Ollama, pull `llama3.2` + `nomic-embed-text`, and
+keep `ollama serve` running. Without Python 3.11+ the host app still
+boots — only AI features report unavailable. For UI development,
+run `npm run dev` in `apiscope-ui/` (Vite on port 5173, proxying to
+the backend on 8080); run `npm run build` afterwards so the bundled
+UI in the starter stays current.
 
 ## Module map
 
@@ -85,7 +89,6 @@ starter stays current.
 | `apiscope-flow` | Flow Tracer (AOP call/SQL capture), API-testing execution, distributed tracing, graph topology |
 | `apiscope-spring-boot-starter` | Auto-configuration and bundled pre-built UI; this is what users depend on (core + flow are shaded into it) |
 | `apiscope-ai-service` | Python AI service: LLM providers (one file each), embeddings, vector index, hybrid retrieval, chat, model catalogues, runtime settings, usage, mock data. Internal HTTP API only; keys live here, never in Java |
-| `apiscope-sample-app` | Runnable demo host app: payments/billing areas, service-to-service client demos, security-demo profile. Its code has no APIScope imports; the POM/config carry demo wiring |
 | `apiscope-ui` | React frontend source (Vite + Tailwind) |
 
 `apiscope-flow` deliberately does not depend on `apiscope-core`; keep it
@@ -104,8 +107,8 @@ rules:
   fail startup validation with a clear message.)
 - **Modularity, small files.** One responsibility per file; aim under
   ~200 lines and split past ~300 as a guideline, not a hard rule — a few
-  cohesive files (properties records, large controllers in the sample
-  app) legitimately run longer; do not split them mechanically. Backend packages by responsibility
+  cohesive files (properties records, large controllers) legitimately
+  run longer; do not split them mechanically. Backend packages by responsibility
   (aiservice/chat/config/scanner/status/testing/tracing/… in Java;
   providers/llm/index/retrieval/chat/mock/api in Python);
   frontend components render, hooks own state, `src/api` fetches,
@@ -162,8 +165,6 @@ rules:
      updates the lockfile)
    - [ ] `apiscope-ai-service/pyproject.toml`, then rebuild the
      embedded zipapp (`python3 apiscope-ai-service/tools/build_embedded_zipapp.py`)
-   - [ ] `docker-compose.yml` sample jar name
-     (`apiscope-sample-app-X.Y.Z.jar`)
    - [ ] `README.md` dependency snippet `<version>X.Y.Z</version>`
    - [ ] Rebuild the bundled UI if UI source changed (`npm run build`
      in `apiscope-ui/`) and commit the rebuilt bundle
@@ -174,8 +175,7 @@ rules:
    (`.github/workflows/release.yml`) fails if the tag does not match the
    POM version, then signs and deploys **only the parent POM and the
    starter** — `apiscope-core`/`apiscope-flow` are shaded into the
-   starter JAR and the sample app is never published (those modules skip
-   deploy/signing in their POMs).
+   starter JAR (those modules skip deploy/signing in their POMs).
 3. `autoPublish` is off: the workflow only uploads a deployment bundle.
    A human must review and publish it in the Maven Central Portal
    (<https://central.sonatype.com/publishing>) before users can resolve

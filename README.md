@@ -27,7 +27,6 @@
 - [Project Structure](#project-structure)
 - [Setup & Running](#setup--running)
 - [Add APIScope to Your Own App](#add-apiscope-to-your-own-app)
-- [Running the Sample App](#running-the-sample-app)
 - [Running the UI (Development)](#running-the-ui-development)
 - [Accessing the Agent](#accessing-the-agent)
 - [API Endpoints](#api-endpoints)
@@ -118,9 +117,8 @@ APIScope/
 ├── apiscope-flow/                 # Flow Tracer (execution tracing)
 ├── apiscope-spring-boot-starter/  # Auto-configuration & bundled UI (what you depend on)
 ├── apiscope-ai-service/           # Python AI service: LLM, embeddings, index, chat
-├── apiscope-sample-app/           # Runnable demo application
 ├── apiscope-ui/                   # React frontend source (Vite)
-└── docker-compose.yml             # Optional: AI service (+ Ollama/sample profiles)
+└── docker-compose.yml             # Optional: AI service (+ Ollama profile)
 ```
 
 ---
@@ -140,7 +138,7 @@ cd apiscope
 mvn clean install -DskipTests
 ```
 
-This builds all modules in order: `core` → `flow` → `spring-boot-starter` → `sample-app`, and installs the starter into your local Maven repository. To run the test suite: `mvn test`.
+This builds all modules in order: `core` → `flow` → `spring-boot-starter`, and installs the starter into your local Maven repository. To run the test suite: `mvn test`.
 
 ---
 
@@ -163,13 +161,14 @@ ollama pull nomic-embed-text
 ollama serve
 ```
 
-**Step 2:** Run the sample app (or your own app with the starter). The
-embedded AI service starts with it; watch the log line
-`[APIScope] Embedded AI service ready ...` or `GET /apiscope/api/status`
-(`aiService.mode` / `aiService.state`):
+**Step 2:** Add the starter to your own Spring Boot app (see
+[Add APIScope to Your Own App](#add-apiscope-to-your-own-app) below)
+and run that app. The embedded AI service starts with it; watch the
+log line `[APIScope] Embedded AI service ready ...` or
+`GET /apiscope/api/status` (`aiService.mode` / `aiService.state`):
 
 ```bash
-cd apiscope-sample-app
+# in your host app, with the starter dependency added
 APISCOPE_LLM_PROVIDER=ollama mvn spring-boot:run
 ```
 
@@ -199,7 +198,7 @@ apiscope.ai-service.base-url=http://127.0.0.1:8765
 apiscope.ai-service.token=<same secret as APISCOPE_AI_TOKEN>
 ```
 
-**Optional Docker:** `docker compose up -d ai-service` runs just the AI service (loopback-published, data in a named volume); `--profile ollama` adds Ollama, and `--profile sample` adds the sample app (build its jar first with `mvn clean package -DskipTests`). Compose is a convenience, never required. See `docker-compose.yml` for the provider/token environment variables.
+**Optional Docker:** `docker compose up -d ai-service` runs just the AI service (loopback-published, data in a named volume); `--profile ollama` adds Ollama. Compose is a convenience, never required. See `docker-compose.yml` for the provider/token environment variables.
 
 ---
 
@@ -227,164 +226,116 @@ on Linux, `~/Library/Caches/apiscope/ai-service` on macOS,
 `%LOCALAPPDATA%\APIScope\ai-service` on Windows; override with
 `apiscope.ai-service.embedded.cache-dir`). Later starts reuse the cache.
 
-Modes (`apiscope.ai-service.mode`):
+### `application.properties` in your app
+
+Everything below is optional — with no properties at all, APIScope is
+on and the AI service runs embedded. Uncomment and change only what
+you need (defaults shown):
 
 ```properties
-# embedded (default) — Java auto-starts the bundled Python service
-# apiscope.ai-service.mode=embedded
-# apiscope.ai-service.embedded.lazy=true   # start on first AI use instead of at boot
+# Master switch for APIScope (UI, scanning, Explorer, graphs).
+apiscope.enabled=true
 
-# external (recommended for production) — you run the AI service
-apiscope.ai-service.mode=external
-apiscope.ai-service.base-url=http://ai-service-host:8765
-apiscope.ai-service.token=<same value as APISCOPE_AI_TOKEN in the AI service>
-
-# disabled — no AI features, everything else keeps working
+# AI service mode: embedded = Java auto-starts the bundled Python
+# service (default, needs Python 3.11+); external = you run the AI
+# service yourself (recommended for production); disabled = no AI
+# features, everything else keeps working.
+apiscope.ai-service.mode=embedded
+# apiscope.ai-service.mode=external
 # apiscope.ai-service.mode=disabled
+
+# Embedded mode only: start the AI service on first AI use instead
+# of at boot (default false).
+# apiscope.ai-service.embedded.lazy=true
+
+# Embedded mode only: Python 3.11+ executable to use when the default
+# lookup (python3/python, or py -3 on Windows) finds the wrong one.
+# apiscope.ai-service.embedded.python-executable=python3
+
+# External mode only: where your AI service listens (default
+# http://127.0.0.1:8765) and the shared secret matching
+# APISCOPE_AI_TOKEN in the AI service environment. Keep the secret in
+# an environment variable, not in the file.
+# apiscope.ai-service.base-url=http://127.0.0.1:8765
+# apiscope.ai-service.token=${APISCOPE_AI_TOKEN:}
+
+# Optional: allow protected actions (reindex, mock data, execute,
+# LLM settings) from non-local callers presenting this token in the
+# X-ApiScope-Admin-Token header. Unset = loopback or logged-in user.
+# apiscope.admin-token=${APISCOPE_ADMIN_TOKEN:}
+
+# Optional: aggregate peer services into one index/chat and collect
+# their traces. Format: label=url, comma-separated. Set the same
+# peer token on every service (environment variable, not the file).
+# apiscope.peers=billing=http://billing:8080,user=http://user:8080
+# apiscope.peer-token=${APISCOPE_PEER_TOKEN:}
+
+# Flow Tracer (live method/SQL call chain) is opt-in (default false).
+# apiscope.flow.enabled=true
+
+# Distributed tracing across services is opt-in (default false).
+# apiscope.tracing.enabled=true
+
+# Interactive Graph view is on by default; set false to turn it off.
+# apiscope.graph.enabled=false
 ```
 
 Migration: if `mode` is unset but you already set a non-default
 `base-url` or a `token`, external mode is inferred, so existing
 separate-service setups keep working unchanged.
 
-Start your app and open `http://localhost:8080/apiscope/` (`/` and
-`/apiscope` redirect there, context-path aware). Your endpoints are
-scanned and synced to the AI service automatically; AI-service/provider/
-key/peer misconfiguration (service down, missing API key, embedding
-model down, peer unreachable) never stops your app starting — the UI and
-status endpoint explain what to fix, and everything non-AI keeps
-working. Invalid property values are different: they fail startup
-validation with a clear message, so a typo'd limit cannot silently do
-the wrong thing. Host-provided Spring AI `ChatModel`/`EmbeddingModel`/
+### Commands
+
+Build APIScope itself and install the starter into your local Maven
+repository (one-time, and after pulling updates):
+
+```bash
+git clone https://github.com/opensect/apiscope.git
+cd apiscope
+mvn clean install -DskipTests
+```
+
+Run your own app with the starter added (embedded AI service starts
+automatically; set your LLM provider in the environment, or pick one
+later in LLM Settings):
+
+```bash
+# in your host app
+APISCOPE_LLM_PROVIDER=ollama mvn spring-boot:run
+```
+
+Then open <http://localhost:8080/apiscope/> (your host app's port if
+it differs; `/` and `/apiscope` redirect there, context-path aware).
+Your endpoints are scanned and synced to the AI service
+automatically; AI-service/provider/key/peer misconfiguration
+(service down, missing API key, embedding model down, peer
+unreachable) never stops your app starting — the UI and status
+endpoint explain what to fix, and everything non-AI keeps working.
+Invalid property values are different: they fail startup validation
+with a clear message, so a typo'd limit cannot silently do the wrong
+thing. Host-provided Spring AI `ChatModel`/`EmbeddingModel`/
 `VectorStore` beans are **not** used any more — the AI service owns
 models and the vector index (see [Known Limits](#known-limits)).
 
-Optional switches: `apiscope.flow.enabled=true` for the Flow Tracer,
-`apiscope.tracing.enabled=true` for distributed tracing,
-`apiscope.peers=billing=http://billing:8080,user=http://user:8080` to
-aggregate peer services into one index (see
-[Multi-Service Aggregation](#multi-service-aggregation)), and
-`apiscope.admin-token` to allow protected actions from non-local callers.
-See the [Configuration Reference](#configuration-reference).
-
----
-
-## Running the Sample App
-
-Once started, the backend runs on **http://localhost:8080**. The
-embedded AI service starts automatically with it (Python 3.11+
-required) for AI Chat and
-mock data; without it the sample still boots and Explorer / API Testing
-/ Flow / graphs work.
-
-The sample app's **code** is independent of APIScope: no APIScope
-annotations, imports or API calls anywhere in the sample source. The only
-coupling is the starter dependency in `apiscope-sample-app/pom.xml` (plus
-the APIScope parent POM and `apiscope.*` settings in
-`application.properties`). Delete the starter dependency and those
-settings and it is still a fully working Spring Boot app. That is the
-point: it shows what a real host application looks like, with APIScope
-observing it from the outside.
-
-Beyond the original demo controllers, the sample app implements the
-techniques a real project uses, all inside the same app (no extra module):
-
-- **Downstream billing area** (`/api/v1/billing/**`): layered
-  controller → service → repository, DTO records with Bean Validation, a
-  manual DTO mapper, JPA entities, pagination/sorting (`Page<T>`),
-  idempotent creates (`Idempotency-Key` header), refunds with balance
-  checks, multipart attachment upload, `@Cacheable` reads with eviction on
-  write, async application events (invoice-created → receipt notification),
-  `@ConfigurationProperties`, a global `@RestControllerAdvice` error body,
-  and Actuator health/info/metrics (the downstream check gates the
-  readiness health group only, so a down downstream never fails liveness).
-- **Service-to-service clients**: eight demo endpoints (create + fetch per
-  technique) call the downstream billing service over real HTTP.
-  `sample.downstream.base-url` defaults to the app's own address, so **one
-  instance demonstrates everything** via self-calls; point it at a second
-  instance and the same code makes true cross-service calls. Connect/read
-  timeouts come from configuration, correlation id / idempotency key /
-  Authorization headers propagate downstream, the downstream status
-  (201 create vs 200 idempotent replay), `Location` and `X-Request-Id`
-  propagate back, redirects are not followed, downstream 4xx passes
-  through (error detail capped), and a down, hung or undecodable
-  downstream returns a clean `502` — the app stays up. With a random port
-  (`--server.port=0`) the default self-call URL cannot know the real port,
-  so set `sample.downstream.base-url` explicitly in that case.
-
-| Demo endpoint | Technique |
-|---|---|
-| `POST/GET /api/v1/demo/clients/rest-template/invoices[/{id}]` | RestTemplate (classic synchronous client) |
-| `POST/GET /api/v1/demo/clients/rest-client/invoices[/{id}]` | RestClient (Spring Framework 6 fluent client) |
-| `POST/GET /api/v1/demo/clients/web-client/invoices[/{id}]` | WebClient (reactive client, bounded block in MVC) |
-| `POST/GET /api/v1/demo/clients/feign/invoices[/{id}]` | OpenFeign (declarative interface client) |
-| `POST/GET /api/v1/billing/invoices[/{id}]`, `POST/GET /api/v1/billing/invoices/{id}/refunds` | Downstream billing API the clients call |
-| `POST /api/v1/billing/invoices/{id}/attachment` | Multipart file upload |
-| `GET /api/v1/billing/notifications/recent` | Async event processing result |
+External AI-service mode (production): run the Python service
+yourself, then set `apiscope.ai-service.mode=external` plus
+`base-url`/`token` above in your app:
 
 ```bash
-# One instance: downstream defaults to itself
-curl -X POST http://localhost:8080/api/v1/demo/clients/feign/invoices \
-  -H 'Content-Type: application/json' \
-  -d '{"customerName":"Alice Johnson","customerEmail":"alice@example.com",
-       "amount":499.00,"currency":"INR"}'
+cd apiscope-ai-service
+python3 -m venv .venv
+.venv/bin/pip install .
+APISCOPE_LLM_PROVIDER=ollama APISCOPE_AI_TOKEN=$APISCOPE_AI_TOKEN .venv/bin/python -m apiscope_ai
 ```
 
-### Two instances: aggregation + distributed tracing demo
-
-Run the same app twice — `payment-service` calling `billing-service` — to
-see multi-service aggregation and a merged cross-service trace:
-
-```bash
-# Terminal 1: downstream billing instance (peer only — its own AI
-# features are off; the aggregating instance indexes its endpoints)
-cd apiscope-sample-app
-mvn spring-boot:run -Dspring-boot.run.arguments="\
-  --server.port=8081 --spring.application.name=billing-service \
-  --apiscope.tracing.enabled=true --apiscope.peer-token=demo-peer-token \
-  --apiscope.ai-service.enabled=false"
-
-# Terminal 2: payment instance, downstream + peer pointing at billing
-# (AI service running on 127.0.0.1:8765 as in Setup)
-mvn spring-boot:run -Dspring-boot.run.arguments="\
-  --server.port=8080 --spring.application.name=payment-service \
-  --sample.downstream.base-url=http://localhost:8081 \
-  --apiscope.tracing.enabled=true \
-  --apiscope.peers=billing-service=http://localhost:8081 \
-  --apiscope.peer-token=demo-peer-token"
-```
-
-Then open `http://localhost:8080/apiscope`: the Explorer/chat index contains
-both services' endpoints (labelled by service), and calling any demo
-endpoint above produces one trace spanning both services — outbound
-RestTemplate/RestClient/WebClient/Feign calls propagate the W3C
-`traceparent` automatically when tracing is enabled. Stop the billing
-instance and call a demo endpoint again to see the graceful `502`.
-
-### Security demo profile (off by default)
-
-Default boot is completely open (the H2 console is off by default too —
-opt in locally with `--spring.h2.console.enabled=true`; it is an
-unauthenticated SQL console, so never enable it anywhere shared). With the
-`security-demo` profile, billing endpoints require HTTP Basic auth and
-refunds require the ADMIN role (`@PreAuthorize`); liveness
-(`/actuator/health`, `/api/v1/billing/ping`) stays public. Scope is
-billing only: every other demo controller and the APIScope UI/API stay
-public, Actuator web exposure drops to health only, and the H2 console is
-forced off. CSRF is disabled because the demo is a stateless Basic-auth
-API with no session cookie; re-enable it if you add cookie login:
-
-```bash
-mvn spring-boot:run -Dspring-boot.run.arguments="--spring.profiles.active=security-demo"
-curl -u user:user123 http://localhost:8080/api/v1/billing/invoices          # 200
-curl -u user:user123 -X POST http://localhost:8080/api/v1/billing/invoices/1/refunds \
-  -H 'Content-Type: application/json' -d '{"amount":10.00,"reason":"demo"}'  # 403
-curl -u admin:admin123 -X POST http://localhost:8080/api/v1/billing/invoices/1/refunds \
-  -H 'Content-Type: application/json' -d '{"amount":10.00,"reason":"demo"}'  # 201
-```
-
-Demo credentials only (`sample.security.*`, overridable via environment) —
-never ship them anywhere real.
+It binds `127.0.0.1:8765` by default (`APISCOPE_AI_HOST` /
+`APISCOPE_AI_PORT` to change). For a cloud provider, set
+`APISCOPE_LLM_PROVIDER` to `openai`, `groq` or `gemini` and the
+matching key variable (`OPENAI_API_KEY`, `GROQ_API_KEY`,
+`GEMINI_API_KEY`) in the AI service environment — keys never go in
+the Java app. See [LLM Providers](#llm-providers) and the
+[Configuration Reference](#configuration-reference) for every
+property.
 
 ---
 
@@ -409,8 +360,7 @@ cd .. && mvn install -DskipTests -pl apiscope-spring-boot-starter -am
 ```
 The `npm run build` step writes the bundle into the starter's static
 resources; the Maven install step is what puts the rebuilt bundle into
-your local Maven repository so the sample app (or your own app) picks it
-up. CI fails if the committed bundle is stale relative to the UI source.
+your local Maven repository so your host app picks it up. CI fails if the committed bundle is stale relative to the UI source.
 
 ---
 
@@ -507,21 +457,6 @@ response is documented as a map with no invented fields, and
 void/String/primitive/enum responses have no fields. The Explorer's
 Inputs & Outputs panel shows both sides, and chat context includes them.
 
-### Sample App Endpoints (PaymentsController)
-
-| Method | URL | Description |
-|--------|-----|-------------|
-| `GET` | `/api/v1/subscriptions/{id}` | Get subscription details by ID |
-| `GET` | `/api/v1/accounts/{accountId}/subscriptions` | List all subscriptions for an account |
-| `POST` | `/api/v1/subscriptions/{id}/terminate` | Terminate a subscription with refund type |
-| `PUT` | `/api/v1/subscriptions/{id}/plan` | Upgrade or downgrade a subscription plan |
-| `POST` | `/api/v1/billing/refund/calculate` | Calculate refund amount |
-| `POST` | `/api/v1/payments/process` | Process a payment |
-| `GET` | `/api/v1/accounts/{accountId}/payments` | Get paginated payment history |
-| `POST` | `/api/v1/payments/refund` | Issue a manual refund |
-
----
-
 ## What's New
 
 Recent work (see git history for details):
@@ -538,9 +473,7 @@ Recent work (see git history for details):
   FastAPI/Pydantic are gone (small ASGI app + uvicorn + httpx), and the
   Java→AI link gained a circuit breaker, bulkhead, idempotent retries,
   correlation IDs and metrics. Placeholder/dummy content was removed
-  from the product UI and docs; the sample app deliberately keeps its
-  seeded demo data (`data.sql`), demo endpoints and off-by-default
-  security-demo credentials — that is the demo, stated as such.
+  from the product UI and docs.
 
 - **Python AI service split** — all AI (LLM chat/RAG, embeddings, vector
   index, retrieval, model catalogues, runtime LLM settings, usage,
@@ -561,9 +494,7 @@ Recent work (see git history for details):
   context-path-aware UI redirects, peer-token protection on the endpoints
   payload, loopback-only trace/graph reads, chat LLM failures as
   `502 {error, kind}`, automatic re-ingest
-  when the embedding provider/model changes, and a sample app whose H2
-  console is off by default and whose demo clients propagate downstream
-  status/Location honestly.
+  when the embedding provider/model changes.
 
 - **Interactive Graph view** — service topology with animated live traffic,
   function-call flow graph, endpoint traffic charts/heatmap, bean
@@ -606,7 +537,7 @@ Recent work (see git history for details):
   fields with constraints) are extracted automatically at startup and
   shown in the Explorer and used as LLM context.
 - **42 audit bugs fixed** — startup ingestion, starter packaging, Flow
-  SSRF, rate-limit spoofing, sample-app validation and more; CI green on
+  SSRF, rate-limit spoofing, validation and more; CI green on
   GitHub Actions.
 
 ---
@@ -914,8 +845,8 @@ are the AI-service environment variables above. Host Spring AI beans
 - **Spring Boot 3.x on Java 21+** (jakarta namespace) with Spring MVC
   (servlet) is the supported target. The starter is compiled to Java 21
   bytecode and the Flow Tracer runs executions on virtual threads, so a
-  Java 17 host cannot load it. The sample app and starter are built and
-  tested against Boot 3.5. The AI service needs Python 3.11+ and has no
+  Java 17 host cannot load it. The starter is built and tested against
+  Boot 3.5. The AI service needs Python 3.11+ and has no
   Java/Spring dependency; the Java side has no AI dependency.
 - **Boot 2.x (javax) is not supported** — APIScope uses jakarta APIs.
 - **WebFlux is not supported**: APIScope activates only in servlet web
@@ -1337,8 +1268,8 @@ Stated honestly, so nothing here surprises you in production:
   incomplete); with nothing indexed, chat answers
   `503 index-not-ready` instead of guessing. Mock data is LLM-only with
   no fallback — failures fill nothing.
-- The sample app, tracing retention and graph caps keep their documented
-  demo/developer-tool limits (see those sections).
+- Tracing retention and graph caps keep their documented
+  developer-tool limits (see those sections).
 
 ## Known Issues & Fixes
 
@@ -1355,19 +1286,6 @@ class of failure cannot recur.
 | 7 | Ingestor ran before scanner (empty endpoint list) | Fixed `@Order`: scanner `@Order(1)`, ingestor `@Order(2)` |
 | 8 | App crash on startup when the AI side failed | AI failures are isolated from startup — API Explorer always works even if AI chat cannot connect (today: a down/missing AI service degrades only AI features, with a plain-English banner) |
 
-Sample-app limitations (deliberate demo scope, stated honestly):
-
-- The legacy catalogue/order/payment area stores money as `double`
-  (the billing area uses `BigDecimal` properly). Do not copy the legacy
-  area's money handling into a real service.
-- Stock adjustments echo the caller's `reason` but do not persist it
-  (`reasonPersisted: false` — there is no stock-movement table), and the
-  valuation report supports FIFO only because no cost layers are stored.
-- Payments store no failure reason, so failure analysis reports counts
-  only and says so instead of inventing a reason breakdown.
-
----
-
 ## What is it?
 
 Standard API docs are just lists of endpoints. **APIScope** embeds a **RAG (Retrieval-Augmented Generation) Agent** directly into your browser, and adds a **Flow Tracer** tab that streams real-time Spring AOP execution events as you call your endpoints. Instead of searching through long tables, you can ask the documentation questions in plain English — and watch the full call chain light up live.
@@ -1382,7 +1300,7 @@ The agent reads your project's REST endpoints and generates the specific **React
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | Java 21+ (build and host apps) + Spring Boot 3.5.16 (build/sample; host apps on Boot 3.x); Python 3.11+ AI service |
+| Backend | Java 21+ (build and host apps) + Spring Boot 3.5.16 (build; host apps on Boot 3.x); Python 3.11+ AI service |
 | AI / RAG | Python AI service (small ASGI app + uvicorn + httpx), hybrid vector + BM25 retrieval |
 | LLM (cloud) | OpenAI `gpt-4o-mini`, Groq `llama-3.3-70b-versatile`, Google Gemini |
 | LLM (local) | Ollama `llama3.2` + `nomic-embed-text` |

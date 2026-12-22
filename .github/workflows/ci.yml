@@ -130,9 +130,6 @@ jobs:
               "apiscope-ui/package-lock.json (packages[''])": json.loads(
                   Path("apiscope-ui/package-lock.json").read_text()
               )["packages"][""]["version"],
-              "docker-compose.yml (sample jar)": re.search(
-                  r"apiscope-sample-app-([0-9][^/]*)\.jar",
-                  Path("docker-compose.yml").read_text()).group(1),
               "README.md (dependency snippet)": re.search(
                   r"apiscope-spring-boot-starter</artifactId>\s*"
                   r"<version>([^<]+)</version>",

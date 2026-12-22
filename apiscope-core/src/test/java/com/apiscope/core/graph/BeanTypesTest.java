@@ -18,10 +18,10 @@ class BeanTypesTest {
 
     @Test
     void hostAppsUnderComApiScopeStillAppear() {
-        // The sample app lives in com.apiscope.sample — filtering the whole
+        // A host app may live under com.apiscope — filtering the whole
         // com.apiscope tree would hide every one of its beans.
         assertThat(BeanTypes.isFrameworkName(
-                "com.apiscope.sample.billing.InvoiceController")).isFalse();
+                "com.apiscope.host.billing.InvoiceController")).isFalse();
         assertThat(BeanTypes.isFrameworkName(
                 "com.example.shop.OrderService")).isFalse();
     }

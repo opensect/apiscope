@@ -14,8 +14,8 @@ Closes # <!-- link the GitHub issue number, e.g. Closes #42 -->
 
 ## How Was This Tested?
 - [ ] Added unit tests in `apiscope-core/src/test/`
-- [ ] Manually tested against the sample app with OpenAI
-- [ ] Manually tested against the sample app with Ollama
+- [ ] Manually tested in a host Spring Boot app with OpenAI
+- [ ] Manually tested in a host Spring Boot app with Ollama
 - [ ] No testing needed (docs / comment change only)
 
 ## Checklist

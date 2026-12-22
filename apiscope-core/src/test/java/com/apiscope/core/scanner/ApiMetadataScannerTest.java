@@ -28,8 +28,6 @@ import static org.mockito.Mockito.*;
  *   <li>Empty handler map — graceful handling when no endpoints are registered.</li>
  * </ul>
  *
- * <p>Full end-to-end scanning of real {@code @RestController} endpoints is covered by
- * the integration test ({@code ApiScopeIntegrationTest}) in the sample-app module.</p>
  */
 @ExtendWith(MockitoExtension.class)
 class ApiMetadataScannerTest {

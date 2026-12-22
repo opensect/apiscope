@@ -34,8 +34,8 @@ final class BeanTypes {
             "javax.", "jdk.", "sun.", "com.sun.", "com.zaxxer.", "feign.",
             "ch.qos.", "org.slf4j.", "io.netty.", "reactor.",
             // APIScope's own library packages — but not com.apiscope.*
-            // generally: the sample app (and any host app that happens to
-            // live under com.apiscope) must still show its beans.
+            // generally: a host app that happens to live under
+            // com.apiscope must still show its beans.
             "com.apiscope.core.", "com.apiscope.flow.",
             "com.apiscope.autoconfigure.");
 

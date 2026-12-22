@@ -11,7 +11,7 @@
     <!-- To release: mvn versions:set -DnewVersion=X.Y.Z, commit, tag vX.Y.Z and
          publish a GitHub release; .github/workflows/release.yml verifies the
          tag matches this version, deploys parent + starter only (core/flow
-         are shaded into the starter; the sample app is never published),
+         are shaded into the starter),
          and uploads to Maven Central with autoPublish=false — a human must
          then publish the deployment in the Central Portal. -->
     <name>APIScope Parent</name>
@@ -56,7 +56,6 @@
         <module>apiscope-core</module>
         <module>apiscope-flow</module>
         <module>apiscope-spring-boot-starter</module>
-        <module>apiscope-sample-app</module>
     </modules>
 
     <properties>

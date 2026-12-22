@@ -1,11 +1,9 @@
 # Optional convenience only — APIScope does not require Docker.
 # The Java starter runs in your Spring Boot app; this file runs the
-# separate Python AI service (and, with profiles, Ollama / the sample).
+# separate Python AI service (and, with a profile, Ollama).
 #
 #   docker compose up -d ai-service
 #   docker compose --profile ollama up -d        # + local Ollama
-#   mvn clean package -DskipTests                # build the sample jar
-#   docker compose --profile sample up -d        # + sample app on :8080
 #
 # Provider example (Ollama on the host or via the ollama profile):
 #   APISCOPE_LLM_PROVIDER=ollama docker compose --profile ollama up -d
@@ -13,7 +11,7 @@
 #   docker compose up -d ai-service
 # Set APISCOPE_AI_TOKEN here and apiscope.ai-service.token in the Java
 # app to the same value if anything else can reach port 8765. The
-# sample app receives it through its environment (Spring relaxed
+# Pass it to your Java app through its environment (Spring relaxed
 # binding: apiscope.ai-service.token -> APISCOPE_AISERVICE_TOKEN),
 # never on the java command line, where process listings would show it.
 # Images are pinned to exact versions; bump them deliberately.
@@ -55,28 +53,6 @@ services:
     # Pull models once after first start:
     #   docker compose exec ollama ollama pull llama3.2
     #   docker compose exec ollama ollama pull nomic-embed-text
-
-  sample-app:
-    image: eclipse-temurin:21.0.13.1_2-jre-noble
-    profiles: ["sample"]
-    # Non-root numeric user (no account needed in the image); HOME
-    # points at the world-writable /tmp since the uid has no home dir.
-    user: "10001:10001"
-    environment:
-      HOME: /tmp
-      APISCOPE_AISERVICE_MODE: external
-      APISCOPE_AISERVICE_BASEURL: http://ai-service:8765
-      APISCOPE_AISERVICE_TOKEN: "${APISCOPE_AI_TOKEN:-}"
-    depends_on:
-      ai-service:
-        condition: service_healthy
-    command: java -jar /sample/apiscope-sample-app.jar
-    volumes:
-      # Build first: mvn clean package -DskipTests
-      - ./apiscope-sample-app/target/apiscope-sample-app-1.0.4.jar:/sample/apiscope-sample-app.jar:ro
-    ports:
-      - "127.0.0.1:8080:8080"
-    restart: unless-stopped
 
 volumes:
   ai-service-data:
