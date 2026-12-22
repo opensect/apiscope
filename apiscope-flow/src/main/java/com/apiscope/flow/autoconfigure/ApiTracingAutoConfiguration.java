@@ -147,7 +147,15 @@ public class ApiTracingAutoConfiguration {
                 ? (properties.peerToken() == null
                         ? null : properties.peerToken().trim())
                 : sharedToken.trim();
-        return properties.withPeersAndToken(peers, token);
+        String sharedProxy = binder
+                .bind("apiscope.peer-proxy", Bindable.of(String.class))
+                .orElse(null);
+        List<String> sharedNoProxy = binder
+                .bind("apiscope.peer-no-proxy",
+                        Bindable.listOf(String.class))
+                .orElse(List.of());
+        return properties.withPeersAndToken(peers, token)
+                .withPeerProxy(sharedProxy, sharedNoProxy);
     }
 
     @Bean

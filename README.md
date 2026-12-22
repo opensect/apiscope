@@ -723,7 +723,14 @@ rows.
 | `apiscope.ai-service.embedded.cache-dir` | per-OS user cache | Where the extracted bundle, dependency venv and index data live |
 | `apiscope.ai-service.embedded.python-executable` | *(auto-detect)* | Python 3.11+ executable override (otherwise `python3`/`python`, `py -3` on Windows) |
 | `apiscope.ai-service.embedded.port` | `0` (free port) | Fixed loopback port for the embedded child |
-| `apiscope.ai-service.embedded.install-dependencies` | `true` | One-time pip install of pinned dependencies into the cached venv; `false` for pre-provisioned Python environments |
+| `apiscope.ai-service.embedded.install-dependencies` | `true` | One-time pip install of pinned dependencies into the cached venv; `false` for pre-provisioned Python environments (imports verified at startup) |
+| `apiscope.ai-service.embedded.pip-index-url` | *(pip default / `PIP_INDEX_URL`)* | Pip index URL for first-run dependency install; wins over the environment variable |
+| `apiscope.ai-service.embedded.pip-extra-index-url` | *(unset)* | Additional pip index URL |
+| `apiscope.ai-service.embedded.pip-trusted-host` | *(unset)* | **Warning:** disables TLS verification for this pip host; only when required — prefer `pip-cert` |
+| `apiscope.ai-service.embedded.pip-cert` | *(unset)* | CA bundle (PEM) for pip TLS verification |
+| `apiscope.ai-service.embedded.pip-proxy` | *(unset / proxy environment)* | Proxy URL for pip downloads |
+| `apiscope.ai-service.embedded.wheelhouse-dir` | *(unset)* | Local directory of dependency wheels; install runs fully offline (`--no-index --find-links`). Build with `apiscope-ai-service/tools/build_wheelhouse.py` |
+| `apiscope.ai-service.embedded.offline` | `false` | `true` = never download dependencies; requires `wheelhouse-dir` (or pre-provisioned Python), otherwise fails plainly |
 | `apiscope.ai-service.embedded.startup-timeout-seconds` | `600` | Embedded startup deadline (first run includes dependency install) |
 | `apiscope.ai-service.embedded.health-poll-initial-millis` | `50` | First health-check poll delay while the embedded child starts (validated 5–5000; doubles up to the max below) |
 | `apiscope.ai-service.embedded.health-poll-max-millis` | `1000` | Health-check poll delay cap during embedded startup (validated 10–60000; raised to the initial delay if set lower) |
@@ -760,6 +767,8 @@ rows.
 | `apiscope.admin-token` | *(unset)* | Shared secret for protected endpoints: non-loopback callers may send a matching `X-ApiScope-Admin-Token` header (constant-time compared; never logged/returned) |
 | `apiscope.peers` | *(empty)* | Shared peer list for aggregation **and** tracing: optionally labelled base URLs (`billing=http://billing:8080`), comma-separated. Wins over `apiscope.tracing.peers` when set |
 | `apiscope.peer-token` | *(unset)* | Shared peer token sent as `X-ApiScope-Peer-Token` for aggregation + span collection. Wins over `apiscope.tracing.peer-token` when set |
+| `apiscope.peer-proxy` | *(unset / `HTTP(S)_PROXY` env)* | Explicit http(s) proxy for peer calls only (aggregation + tracing); no credentials in the URL. A JVM-wide proxy is never used |
+| `apiscope.peer-no-proxy` | *(unset / `NO_PROXY` env)* | Hosts that bypass the peer proxy (`*`, `.suffix` subdomains, optional `:port`) |
 | `apiscope.index.peer-refresh-seconds` | `300` | How often peer endpoints are re-fetched for the aggregated index; `0` disables periodic refresh (startup + reindex still refresh) |
 | `apiscope.index.peer-timeout-seconds` | `5` | Per-peer endpoint fetch timeout |
 | `apiscope.index.peer-max-response-kb` | `1024` | Per-peer endpoint payload size cap |

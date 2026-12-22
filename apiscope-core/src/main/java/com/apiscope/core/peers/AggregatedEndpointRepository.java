@@ -69,7 +69,7 @@ public class AggregatedEndpointRepository implements EndpointRepository {
             DocumentSyncService documentSync,
             Environment environment) {
         this(localRepository, () -> properties, documentSync,
-                new PeerEndpointClient(new HttpPeerTransport()),
+                new PeerEndpointClient(new HttpPeerTransport(properties)),
                 environment, Clock.systemUTC());
     }
 

@@ -276,6 +276,20 @@ public class PeerCollector {
                 super.prepareConnection(connection, httpMethod);
                 connection.setInstanceFollowRedirects(false);
             }
+
+            @Override
+            protected java.net.HttpURLConnection openConnection(
+                    java.net.URL url, java.net.Proxy proxy)
+                    throws java.io.IOException {
+                // Per-peer proxy resolution (configured property,
+                // then HTTP(S)_PROXY environment, NO_PROXY bypass);
+                // never the JVM-wide proxy selector.
+                return (java.net.HttpURLConnection) url.openConnection(
+                        resolvePeerProxy(url.toString(),
+                                properties.peerProxy(),
+                                properties.peerNoProxy(),
+                                System.getenv()));
+            }
         };
         Duration timeout = Duration.ofSeconds(properties.peerTimeoutSeconds());
         factory.setConnectTimeout(timeout);
@@ -309,6 +323,103 @@ public class PeerCollector {
             });
             return parseSpans(mapper, body);
         };
+    }
+
+    /**
+     * Proxy for one peer URL. Mirrors the core module's PeerProxy
+     * (flow has no core dependency): explicit property first, then
+     * {@code HTTP(S)_PROXY} environment by scheme, with
+     * {@code peer-no-proxy}/{@code NO_PROXY} bypass ({@code *},
+     * leading-dot subdomains, optional {@code :port}). Proxy URLs
+     * with credentials are ignored. Direct otherwise.
+     */
+    static java.net.Proxy resolvePeerProxy(String peerUrl,
+                                           String configuredProxy,
+                                           List<String> configuredNoProxy,
+                                           Map<String, String> environment) {
+        URI uri;
+        try {
+            uri = URI.create(peerUrl);
+        } catch (IllegalArgumentException ex) {
+            return java.net.Proxy.NO_PROXY;
+        }
+        String host = uri.getHost();
+        if (host == null) return java.net.Proxy.NO_PROXY;
+        int port = uri.getPort() > 0 ? uri.getPort()
+                : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+        if (noProxyMatches(configuredNoProxy, host, port)) {
+            return java.net.Proxy.NO_PROXY;
+        }
+        String envNoProxy = firstSet(environment.get("NO_PROXY"),
+                environment.get("no_proxy"));
+        if (envNoProxy != null && noProxyMatches(
+                List.of(envNoProxy.split(",")), host, port)) {
+            return java.net.Proxy.NO_PROXY;
+        }
+        String proxyUrl = validProxyUrl(configuredProxy);
+        if (proxyUrl == null) {
+            String name = "https".equalsIgnoreCase(uri.getScheme())
+                    ? "HTTPS_PROXY" : "HTTP_PROXY";
+            proxyUrl = validProxyUrl(firstSet(environment.get(name),
+                    environment.get(name.toLowerCase(
+                            java.util.Locale.ROOT))));
+        }
+        if (proxyUrl == null) return java.net.Proxy.NO_PROXY;
+        URI proxy = URI.create(proxyUrl);
+        int proxyPort = proxy.getPort() > 0 ? proxy.getPort()
+                : "https".equalsIgnoreCase(proxy.getScheme()) ? 443 : 80;
+        return new java.net.Proxy(java.net.Proxy.Type.HTTP,
+                new java.net.InetSocketAddress(proxy.getHost(), proxyPort));
+    }
+
+    private static String validProxyUrl(String value) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            URI uri = URI.create(value.trim());
+            boolean ok = ("http".equalsIgnoreCase(uri.getScheme())
+                    || "https".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null && uri.getUserInfo() == null;
+            return ok ? value.trim() : null;
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    private static boolean noProxyMatches(List<String> entries,
+                                          String host, int port) {
+        if (entries == null) return false;
+        String normalized = host.toLowerCase(java.util.Locale.ROOT);
+        for (String raw : entries) {
+            if (raw == null) continue;
+            String entry = raw.trim().toLowerCase(java.util.Locale.ROOT);
+            if (entry.isEmpty()) continue;
+            if (entry.equals("*")) return true;
+            int colon = entry.lastIndexOf(':');
+            if (colon > 0 && entry.indexOf(':') == colon
+                    && entry.substring(colon + 1).chars()
+                            .allMatch(Character::isDigit)) {
+                if (Integer.parseInt(entry.substring(colon + 1)) != port) {
+                    continue;
+                }
+                entry = entry.substring(0, colon);
+            }
+            if (entry.startsWith(".")) {
+                if (normalized.endsWith(entry)
+                        || normalized.equals(entry.substring(1))) {
+                    return true;
+                }
+            } else if (normalized.equals(entry)
+                    || normalized.endsWith("." + entry)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String firstSet(String first, String second) {
+        if (first != null && !first.isBlank()) return first.trim();
+        if (second != null && !second.isBlank()) return second.trim();
+        return null;
     }
 
     static List<Span> parseSpans(ObjectMapper mapper, String body) throws Exception {

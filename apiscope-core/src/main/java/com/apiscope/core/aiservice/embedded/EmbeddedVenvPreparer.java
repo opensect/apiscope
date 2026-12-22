@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -45,8 +46,10 @@ final class EmbeddedVenvPreparer {
                          Path cacheRoot)
             throws IOException, InterruptedException {
         if (!embedded.installDependencies()) {
+            verifyPreProvisioned(interpreter.command());
             return interpreter.command();
         }
+        Path wheelhouse = validatedWheelhouse();
         byte[] requirements = readBundleEntry(extracted.bundleFile(),
                 "requirements-embedded.txt");
         String venvKey = EmbeddedBundleExtractor.sha256(requirements)
@@ -69,8 +72,13 @@ final class EmbeddedVenvPreparer {
             }
             if (!Files.isRegularFile(venvPython)) {
                 runChecked(interpreter.commandWith("-m", "venv",
-                        venv.toString()),
-                        "create Python virtual environment");
+                                venv.toString()),
+                        "create Python virtual environment",
+                        "the Python installation may lack venv/ensurepip "
+                                + "(common in minimal corporate images); "
+                                + "install the full Python 3.11+ or "
+                                + "pre-provision dependencies and set "
+                                + "install-dependencies=false.");
             }
             Path requirementsFile = venv.resolve(
                     "requirements-embedded.txt");
@@ -78,14 +86,96 @@ final class EmbeddedVenvPreparer {
             log.info("[APIScope] Installing embedded AI service "
                     + "dependencies into the cache (one-time setup; "
                     + "later starts reuse them).");
-            runChecked(List.of(venvPython.toString(), "-m", "pip",
-                    "install", "--disable-pip-version-check", "--no-input",
-                    "-r", requirementsFile.toString()),
-                    "install AI service dependencies");
+            runChecked(pipInstallCommand(venvPython, requirementsFile,
+                    wheelhouse),
+                    "install AI service dependencies",
+                    "Check the network, proxy and pip index settings "
+                            + "(apiscope.ai-service.embedded.pip-*), or "
+                            + "use a local wheelhouse "
+                            + "(apiscope.ai-service.embedded."
+                            + "wheelhouse-dir) so no download is needed.");
             Files.writeString(venv.resolve(".apiscope-ready"), venvKey,
                     StandardCharsets.UTF_8);
             return List.of(venvPython.toString());
         }
+    }
+
+    /**
+     * Offline/corporate first run: when a wheelhouse directory is
+     * configured, pip installs only from it ({@code --no-index
+     * --find-links}) and never touches the network. {@code offline}
+     * without a wheelhouse is a configuration error with a plain
+     * remedy instead of a doomed download attempt behind a firewall.
+     */
+    private Path validatedWheelhouse() throws IOException {
+        if (embedded.wheelhouseDir() == null) {
+            if (embedded.offline()) {
+                throw new IOException("Embedded AI service offline mode "
+                        + "is on but no wheelhouse is configured. Set "
+                        + "apiscope.ai-service.embedded.wheelhouse-dir "
+                        + "to a directory of dependency wheels (see "
+                        + "apiscope-ai-service/tools/build_wheelhouse.py), "
+                        + "pre-provision the Python environment and set "
+                        + "install-dependencies=false, or turn offline "
+                        + "mode off.");
+            }
+            return null;
+        }
+        Path wheelhouse = Path.of(embedded.wheelhouseDir());
+        if (!Files.isDirectory(wheelhouse)) {
+            throw new IOException("The configured AI service wheelhouse "
+                    + "directory does not exist: " + wheelhouse
+                    + ". Build it with apiscope-ai-service/tools/"
+                    + "build_wheelhouse.py on a machine with network "
+                    + "access and copy it here.");
+        }
+        try (var entries = Files.list(wheelhouse)) {
+            if (entries.noneMatch(entry -> entry.getFileName()
+                    .toString().endsWith(".whl"))) {
+                throw new IOException("The configured AI service "
+                        + "wheelhouse directory contains no wheels: "
+                        + wheelhouse + ". Build it with "
+                        + "apiscope-ai-service/tools/build_wheelhouse.py.");
+            }
+        }
+        return wheelhouse;
+    }
+
+    /** Pip install command; wheelhouse mode is fully offline. */
+    static List<String> pipInstallCommand(Path venvPython,
+                                          Path requirementsFile,
+                                          Path wheelhouse) {
+        List<String> command = new ArrayList<>(List.of(
+                venvPython.toString(), "-m", "pip", "install",
+                "--disable-pip-version-check", "--no-input",
+                "--no-warn-script-location"));
+        if (wheelhouse != null) {
+            command.addAll(List.of("--no-index", "--find-links",
+                    wheelhouse.toString()));
+        }
+        command.addAll(List.of("-r", requirementsFile.toString()));
+        return List.copyOf(command);
+    }
+
+    /**
+     * Pre-provisioned mode ({@code install-dependencies=false}):
+     * prove the configured Python can import the AI service
+     * dependencies, so a missing package fails here with a plain
+     * remedy instead of as an opaque child crash loop.
+     */
+    private void verifyPreProvisioned(List<String> pythonCommand)
+            throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>(pythonCommand);
+        command.addAll(List.of("-I", "-c",
+                "import uvicorn, httpx, sqlite_vec"));
+        runChecked(command, "find the AI service dependencies in the "
+                        + "configured Python",
+                "install-dependencies=false expects uvicorn, httpx and "
+                        + "sqlite-vec already installed for that Python "
+                        + "(pip install -r requirements-embedded.txt, or "
+                        + "from a local wheelhouse), or set "
+                        + "install-dependencies=true.",
+                Math.min(60, embedded.startupTimeoutSeconds()));
     }
 
     private static boolean ready(Path venv, Path venvPython) {
@@ -117,15 +207,28 @@ final class EmbeddedVenvPreparer {
      */
     private void runChecked(List<String> command, String action)
             throws IOException, InterruptedException {
+        runChecked(command, action, null,
+                embedded.startupTimeoutSeconds());
+    }
+
+    private void runChecked(List<String> command, String action,
+                            String hint)
+            throws IOException, InterruptedException {
+        runChecked(command, action, hint,
+                embedded.startupTimeoutSeconds());
+    }
+
+    private void runChecked(List<String> command, String action,
+                            String hint, int timeoutSeconds)
+            throws IOException, InterruptedException {
         Process child = launcher.launch(command,
-                ChildEnvironment.forPip(System.getenv()), null);
+                ChildEnvironment.forPip(System.getenv(), embedded), null);
         int capBytes = Math.max(1024, embedded.maxLogLineLength() * 4);
         var stdout = captureCapped(child.getInputStream(), capBytes);
         var stderr = captureCapped(child.getErrorStream(), capBytes);
         boolean finished;
         try {
-            finished = child.waitFor(embedded.startupTimeoutSeconds(),
-                    TimeUnit.SECONDS);
+            finished = child.waitFor(timeoutSeconds, TimeUnit.SECONDS);
         } catch (InterruptedException ex) {
             ProcessTrees.destroyTreeForcibly(child);
             throw ex;
@@ -133,12 +236,17 @@ final class EmbeddedVenvPreparer {
         if (!finished) {
             ProcessTrees.destroyTree(child, Duration.ofSeconds(5));
             throw new IOException("Timed out trying to " + action + ". "
-                    + tail(stderr, stdout));
+                    + tail(stderr, stdout) + hintSuffix(hint));
         }
         if (child.exitValue() != 0) {
             throw new IOException("Could not " + action + " (exit "
-                    + child.exitValue() + "): " + tail(stderr, stdout));
+                    + child.exitValue() + "): " + tail(stderr, stdout)
+                    + hintSuffix(hint));
         }
+    }
+
+    private static String hintSuffix(String hint) {
+        return hint == null || hint.isBlank() ? "" : " Hint: " + hint;
     }
 
     /** Redacted, capped tail of captured output for error messages. */

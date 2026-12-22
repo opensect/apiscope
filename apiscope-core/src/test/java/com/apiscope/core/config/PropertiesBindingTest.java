@@ -60,6 +60,34 @@ class PropertiesBindingTest {
     }
 
     @Test
+    @DisplayName("corporate pip/wheelhouse and peer proxy settings bind")
+    void corporateSettings_bind() {
+        ApiScopeProperties properties = bind(new MockEnvironment()
+                .withProperty("apiscope.ai-service.embedded.pip-index-url",
+                        "https://pypi.internal.example/simple")
+                .withProperty("apiscope.ai-service.embedded.pip-cert",
+                        "/etc/ssl/corp-ca.pem")
+                .withProperty("apiscope.ai-service.embedded.wheelhouse-dir",
+                        "/opt/wheelhouse")
+                .withProperty("apiscope.ai-service.embedded.offline",
+                        "true")
+                .withProperty("apiscope.peer-proxy",
+                        "http://proxy.internal.example:3128")
+                .withProperty("apiscope.peer-no-proxy",
+                        ".internal.example,localhost"));
+        var embedded = properties.aiService().embedded();
+        assertThat(embedded.pipIndexUrl())
+                .isEqualTo("https://pypi.internal.example/simple");
+        assertThat(embedded.pipCert()).isEqualTo("/etc/ssl/corp-ca.pem");
+        assertThat(embedded.wheelhouseDir()).isEqualTo("/opt/wheelhouse");
+        assertThat(embedded.offline()).isTrue();
+        assertThat(properties.peerProxy())
+                .isEqualTo("http://proxy.internal.example:3128");
+        assertThat(properties.peerNoProxy())
+                .containsExactly(".internal.example", "localhost");
+    }
+
+    @Test
     @DisplayName("AI service settings default when only apiscope.enabled is set")
     void aiServiceSettings_defaults() {
         ApiScopeProperties properties = bind(new MockEnvironment()

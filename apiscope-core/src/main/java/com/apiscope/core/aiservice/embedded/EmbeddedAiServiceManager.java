@@ -230,6 +230,8 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
                 "mode", settings.effectiveMode().wireName(),
                 "state", snapshot.get().state().wireName(),
                 "childRunning", current != null && current.isAlive(),
+                "childPid", current != null && current.isAlive()
+                        ? current.pid() : -1L,
                 "restartAttempt", restartAttempt,
                 "lastStartupMillis", lastStartupMillis,
                 "readyAt", readyAt == null ? "" : readyAt.toString());
@@ -264,6 +266,13 @@ public class EmbeddedAiServiceManager implements AiServiceEndpointProvider {
             List<String> command = new ArrayList<>(pythonCommand);
             command.addAll(List.of("-I", "-B",
                     extracted.bundleFile().toAbsolutePath().toString()));
+            // One clear launch line for endpoint-security allowlists:
+            // exact command (argument array, never a shell), working
+            // directory and loopback-only binding. No token/secrets.
+            log.info("[APIScope] Launching embedded AI service child "
+                    + "process: {} (working directory {}, loopback "
+                    + "127.0.0.1:{} only).",
+                    String.join(" ", command), dataDir, port);
             Process child = launcher.launch(command, environment, dataDir);
             process = child;
             pumpLogs(child, token);

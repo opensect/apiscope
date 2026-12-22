@@ -93,21 +93,31 @@ class EmbeddedAiServiceTest {
                 (command, environment, workingDirectory) -> {
                     commands.add(command);
                     environments.add(environment);
+                    if (command.contains("-c")) {
+                        // Pre-provisioned dependency import check:
+                        // exits 0 immediately.
+                        FakeProcess check = new FakeProcess();
+                        check.alive = false;
+                        return check;
+                    }
                     return process;
                 },
                 (baseUri, token, timeout) -> true);
         try {
             awaitState(manager, AiServiceEndpointProvider.State.READY);
-            assertThat(commands).hasSize(1);
-            assertThat(commands.get(0)).contains("-I", "-B");
-            assertThat(commands.get(0).get(commands.get(0).size() - 1))
+            // Import check first, then the service launch; both are
+            // argument arrays, never a shell.
+            assertThat(commands).hasSize(2);
+            assertThat(commands.get(0)).contains("-I", "-c");
+            assertThat(commands.get(1)).contains("-I", "-B");
+            assertThat(commands.get(1).get(commands.get(1).size() - 1))
                     .endsWith("apiscope-ai-service.pyz");
-            assertThat(environments.get(0))
+            assertThat(environments.get(1))
                     .containsEntry("APISCOPE_AI_HOST", "127.0.0.1")
                     .containsKey("APISCOPE_AI_TOKEN")
                     .containsKey("APISCOPE_SQLITE_VEC_PATH");
             assertThat(manager.snapshot().token())
-                    .isEqualTo(environments.get(0).get("APISCOPE_AI_TOKEN"))
+                    .isEqualTo(environments.get(1).get("APISCOPE_AI_TOKEN"))
                     .hasSizeGreaterThan(30);
             assertThat(manager.diagnostics().toString())
                     .doesNotContain(manager.snapshot().token());

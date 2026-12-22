@@ -97,6 +97,8 @@ public record ApiScopeProperties(
         @DefaultValue @Valid                               Tracing   tracing,
         List<String>                                       peers,
         String                                             peerToken,
+        String                                             peerProxy,
+        List<String>                                       peerNoProxy,
         @DefaultValue @Valid                               Index     index,
         @DefaultValue @Valid                               Security  security,
         @DefaultValue @Valid                               Graph     graph,
@@ -114,6 +116,11 @@ public record ApiScopeProperties(
         tracing = tracing == null ? Tracing.defaults() : tracing;
         peers = peers == null ? List.of() : List.copyOf(peers);
         peerToken = peerToken == null || peerToken.isBlank() ? null : peerToken.trim();
+        peerProxy = validProxyUrl(peerProxy);
+        peerNoProxy = peerNoProxy == null ? List.of()
+                : peerNoProxy.stream()
+                        .filter(entry -> entry != null && !entry.isBlank())
+                        .map(String::trim).toList();
         index = index == null ? Index.defaults() : index;
         security = security == null ? Security.defaults() : security;
         graph = graph == null ? Graph.defaults() : graph;
@@ -124,16 +131,18 @@ public record ApiScopeProperties(
     public ApiScopeProperties(boolean enabled, RateLimit rateLimit, Cors cors,
                               String adminToken) {
         this(enabled, rateLimit, cors, adminToken, AiService.defaults(),
-                Tracing.defaults(), List.of(), null, Index.defaults(),
-                Security.defaults(), Graph.defaults(), Ui.defaults());
+                Tracing.defaults(), List.of(), null, null, List.of(),
+                Index.defaults(), Security.defaults(), Graph.defaults(),
+                Ui.defaults());
     }
 
     /** Convenience constructor with explicit AI-service settings. */
     public ApiScopeProperties(boolean enabled, RateLimit rateLimit, Cors cors,
                               String adminToken, AiService aiService) {
         this(enabled, rateLimit, cors, adminToken, aiService,
-                Tracing.defaults(), List.of(), null, Index.defaults(),
-                Security.defaults(), Graph.defaults(), Ui.defaults());
+                Tracing.defaults(), List.of(), null, null, List.of(),
+                Index.defaults(), Security.defaults(), Graph.defaults(),
+                Ui.defaults());
     }
 
     /** Compatibility constructor predating {@code apiscope.ui.*}. */
@@ -143,7 +152,42 @@ public record ApiScopeProperties(
                               String peerToken, Index index,
                               Security security, Graph graph) {
         this(enabled, rateLimit, cors, adminToken, aiService, tracing,
-                peers, peerToken, index, security, graph, Ui.defaults());
+                peers, peerToken, null, List.of(), index, security, graph,
+                Ui.defaults());
+    }
+
+    /** Compatibility constructor predating peer proxy settings. */
+    public ApiScopeProperties(boolean enabled, RateLimit rateLimit, Cors cors,
+                              String adminToken, AiService aiService,
+                              Tracing tracing, List<String> peers,
+                              String peerToken, Index index,
+                              Security security, Graph graph, Ui ui) {
+        this(enabled, rateLimit, cors, adminToken, aiService, tracing,
+                peers, peerToken, null, List.of(), index, security, graph,
+                ui);
+    }
+
+    /**
+     * A peer proxy must be a plain http(s) URL with a host and no
+     * credentials: proxy credentials are not supported (they could
+     * leak to the peer origin), so a URL carrying userinfo is
+     * rejected rather than silently used. Invalid values become
+     * unset; peer calls then use the environment proxy settings.
+     */
+    public static String validProxyUrl(String value) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            java.net.URI uri = java.net.URI.create(value.trim());
+            String scheme = uri.getScheme();
+            boolean ok = ("http".equalsIgnoreCase(scheme)
+                    || "https".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null && uri.getUserInfo() == null
+                    && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null;
+            return ok ? value.trim() : null;
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     /**
@@ -171,6 +215,7 @@ public record ApiScopeProperties(
                 + ", aiService=" + aiService
                 + ", peerCount=" + effectivePeers().size()
                 + ", peerToken=" + (effectivePeerToken() == null ? "unset" : "***")
+                + ", peerProxy=" + (peerProxy == null ? "unset" : "set")
                 + ", index=" + index + ", security=" + security
                 + ", graph=" + graph + ", ui=" + ui + "]";
     }
@@ -405,7 +450,14 @@ public record ApiScopeProperties(
                 @DefaultValue("2") @Min(1) @Max(60) int healthProbeTimeoutSeconds,
                 @DefaultValue("60") @Min(0) @Max(86400) int restartStableResetSeconds,
                 @DefaultValue("300") @Min(1) @Max(3600) int fileLockTimeoutSeconds,
-                @DefaultValue("100") @Min(1) @Max(100000) int maxLogLinesPerSecond
+                @DefaultValue("100") @Min(1) @Max(100000) int maxLogLinesPerSecond,
+                String pipIndexUrl,
+                String pipExtraIndexUrl,
+                String pipTrustedHost,
+                String pipCert,
+                String pipProxy,
+                String wheelhouseDir,
+                @DefaultValue("false") boolean offline
         ) {
             @ConstructorBinding
             public Embedded {
@@ -436,6 +488,48 @@ public record ApiScopeProperties(
                     fileLockTimeoutSeconds = 300;
                 }
                 if (maxLogLinesPerSecond <= 0) maxLogLinesPerSecond = 100;
+                pipIndexUrl = validIndexUrl(pipIndexUrl);
+                pipExtraIndexUrl = validIndexUrl(pipExtraIndexUrl);
+                pipTrustedHost = blankToNull(pipTrustedHost);
+                pipCert = blankToNull(pipCert);
+                pipProxy = blankToNull(pipProxy);
+                wheelhouseDir = blankToNull(wheelhouseDir);
+            }
+
+            /** pip index URLs must be http(s); anything else is unset. */
+            private static String validIndexUrl(String value) {
+                String trimmed = blankToNull(value);
+                if (trimmed == null) return null;
+                try {
+                    String scheme = java.net.URI.create(trimmed).getScheme();
+                    return "http".equalsIgnoreCase(scheme)
+                            || "https".equalsIgnoreCase(scheme)
+                            ? trimmed : null;
+                } catch (IllegalArgumentException ex) {
+                    return null;
+                }
+            }
+
+            @Override
+            public String toString() {
+                // pip index/proxy URLs may carry credentials; never
+                // print them, only whether they are set.
+                return "Embedded[lazy=" + lazy
+                        + ", cacheDir=" + cacheDir
+                        + ", pythonExecutable=" + pythonExecutable
+                        + ", port=" + port
+                        + ", installDependencies=" + installDependencies
+                        + ", pipIndexUrl=" + setOrUnset(pipIndexUrl)
+                        + ", pipExtraIndexUrl=" + setOrUnset(pipExtraIndexUrl)
+                        + ", pipTrustedHost=" + pipTrustedHost
+                        + ", pipCert=" + pipCert
+                        + ", pipProxy=" + setOrUnset(pipProxy)
+                        + ", wheelhouseDir=" + wheelhouseDir
+                        + ", offline=" + offline + "]";
+            }
+
+            private static String setOrUnset(String value) {
+                return value == null ? "unset" : "set";
             }
 
             /** Compatibility constructor predating probe/lock/log caps. */
@@ -454,12 +548,40 @@ public record ApiScopeProperties(
                         healthPollInitialMillis, healthPollMaxMillis,
                         restartMaxAttempts, restartInitialDelaySeconds,
                         restartMaxDelaySeconds, shutdownTimeoutSeconds,
-                        maxLogLineLength, 2, 60, 300, 100);
+                        maxLogLineLength, 2, 60, 300, 100,
+                        null, null, null, null, null, null, false);
+            }
+
+            /** Compatibility constructor predating pip/offline settings. */
+            public Embedded(boolean lazy, String cacheDir,
+                            String pythonExecutable, int port,
+                            boolean installDependencies,
+                            int startupTimeoutSeconds,
+                            int healthPollInitialMillis,
+                            int healthPollMaxMillis, int restartMaxAttempts,
+                            int restartInitialDelaySeconds,
+                            int restartMaxDelaySeconds,
+                            int shutdownTimeoutSeconds,
+                            int maxLogLineLength,
+                            int healthProbeTimeoutSeconds,
+                            int restartStableResetSeconds,
+                            int fileLockTimeoutSeconds,
+                            int maxLogLinesPerSecond) {
+                this(lazy, cacheDir, pythonExecutable, port,
+                        installDependencies, startupTimeoutSeconds,
+                        healthPollInitialMillis, healthPollMaxMillis,
+                        restartMaxAttempts, restartInitialDelaySeconds,
+                        restartMaxDelaySeconds, shutdownTimeoutSeconds,
+                        maxLogLineLength, healthProbeTimeoutSeconds,
+                        restartStableResetSeconds, fileLockTimeoutSeconds,
+                        maxLogLinesPerSecond,
+                        null, null, null, null, null, null, false);
             }
 
             public static Embedded defaults() {
                 return new Embedded(false, null, null, 0, true, 600, 50,
-                        1000, 3, 1, 30, 5, 2000, 2, 60, 300, 100);
+                        1000, 3, 1, 30, 5, 2000, 2, 60, 300, 100,
+                        null, null, null, null, null, null, false);
             }
 
             private static String blankToNull(String value) {
@@ -662,18 +784,36 @@ public record ApiScopeProperties(
             String peerToken,
             @DefaultValue("1.0") double samplingRatio,
             @DefaultValue("10000") @Min(100) @Max(1000000) int maxSpans,
-            @DefaultValue("2") @Min(1) @Max(30) int peerTimeoutSeconds
+            @DefaultValue("2") @Min(1) @Max(30) int peerTimeoutSeconds,
+            String peerProxy,
+            List<String> peerNoProxy
     ) {
+        @ConstructorBinding
         public Tracing {
             peers = peers == null ? List.of() : List.copyOf(peers);
+            peerProxy = validProxyUrl(peerProxy);
+            peerNoProxy = peerNoProxy == null ? List.of()
+                    : peerNoProxy.stream()
+                            .filter(e -> e != null && !e.isBlank())
+                            .map(String::trim).toList();
             if (!(samplingRatio >= 0.0 && samplingRatio <= 1.0)) {
                 throw new IllegalArgumentException(
                         "apiscope.tracing.sampling-ratio must be between 0 and 1");
             }
         }
 
+        /** Compatibility constructor predating peer proxy settings. */
+        public Tracing(boolean enabled, String serviceName,
+                       List<String> peers, String peerToken,
+                       double samplingRatio, int maxSpans,
+                       int peerTimeoutSeconds) {
+            this(enabled, serviceName, peers, peerToken, samplingRatio,
+                    maxSpans, peerTimeoutSeconds, null, List.of());
+        }
+
         public static Tracing defaults() {
-            return new Tracing(false, null, List.of(), null, 1.0, 10000, 2);
+            return new Tracing(false, null, List.of(), null, 1.0, 10000, 2,
+                    null, List.of());
         }
 
         @Override

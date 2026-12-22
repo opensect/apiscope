@@ -74,7 +74,14 @@ class EmbeddedHardeningTest {
                     return new PythonDiscovery.Result(0, "3.12.1");
                 }, false),
                 new EmbeddedBundleExtractor(() -> bundleBytes()),
-                (command, environment, dir) -> process,
+                (command, environment, dir) -> {
+                    if (command.contains("-c")) {
+                        FakeProcess check = new FakeProcess();
+                        check.exit();
+                        return check;
+                    }
+                    return process;
+                },
                 (baseUri, token, timeout) -> true);
         try {
             awaitState(manager, AiServiceEndpointProvider.State.UNAVAILABLE);
@@ -98,6 +105,11 @@ class EmbeddedHardeningTest {
                 discovery(true),
                 new EmbeddedBundleExtractor(() -> bundleBytes()),
                 (command, environment, dir) -> {
+                    if (command.contains("-c")) {
+                        FakeProcess check = new FakeProcess();
+                        check.exit();
+                        return check;
+                    }
                     launches.incrementAndGet();
                     FakeProcess process = new FakeProcess();
                     processes.add(process);

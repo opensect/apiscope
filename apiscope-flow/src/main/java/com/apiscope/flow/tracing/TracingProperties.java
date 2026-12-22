@@ -1,6 +1,7 @@
 package com.apiscope.flow.tracing;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.util.List;
@@ -22,13 +23,16 @@ public record TracingProperties(
         String peerToken,
         @DefaultValue("1.0") double samplingRatio,
         @DefaultValue("10000") int maxSpans,
-        @DefaultValue("2") int peerTimeoutSeconds
+        @DefaultValue("2") int peerTimeoutSeconds,
+        String peerProxy,
+        List<String> peerNoProxy
 ) {
 
     /** Upper bounds mirror the core module's validated definitions. */
     public static final int MAX_SPANS_LIMIT = 1_000_000;
     public static final int MAX_PEER_TIMEOUT_SECONDS = 30;
 
+    @ConstructorBinding
     public TracingProperties {
         peers = peers == null ? List.of() : List.copyOf(peers);
         peerToken = peerToken == null || peerToken.isBlank()
@@ -42,17 +46,44 @@ public record TracingProperties(
         maxSpans = Math.max(100, Math.min(MAX_SPANS_LIMIT, maxSpans));
         peerTimeoutSeconds = Math.max(1,
                 Math.min(MAX_PEER_TIMEOUT_SECONDS, peerTimeoutSeconds));
+        peerProxy = peerProxy == null || peerProxy.isBlank()
+                ? null : peerProxy.trim();
+        peerNoProxy = peerNoProxy == null ? List.of()
+                : peerNoProxy.stream()
+                        .filter(entry -> entry != null && !entry.isBlank())
+                        .map(String::trim).toList();
+    }
+
+    /** Compatibility constructor predating peer proxy settings. */
+    public TracingProperties(boolean enabled, String serviceName,
+                             List<String> peers, String peerToken,
+                             double samplingRatio, int maxSpans,
+                             int peerTimeoutSeconds) {
+        this(enabled, serviceName, peers, peerToken, samplingRatio,
+                maxSpans, peerTimeoutSeconds, null, List.of());
     }
 
     /** Copy with the effective (shared-or-tracing) peers and peer token. */
     public TracingProperties withPeersAndToken(List<String> effectivePeers,
                                                String effectivePeerToken) {
         return new TracingProperties(enabled, serviceName, effectivePeers,
-                effectivePeerToken, samplingRatio, maxSpans, peerTimeoutSeconds);
+                effectivePeerToken, samplingRatio, maxSpans,
+                peerTimeoutSeconds, peerProxy, peerNoProxy);
+    }
+
+    /** Copy with shared apiscope.peer-proxy settings applied. */
+    public TracingProperties withPeerProxy(String proxy,
+                                           List<String> noProxy) {
+        return new TracingProperties(enabled, serviceName, peers,
+                peerToken, samplingRatio, maxSpans, peerTimeoutSeconds,
+                proxy != null ? proxy : peerProxy,
+                noProxy != null && !noProxy.isEmpty()
+                        ? noProxy : peerNoProxy);
     }
 
     public static TracingProperties defaults() {
-        return new TracingProperties(false, null, List.of(), null, 1.0, 10000, 2);
+        return new TracingProperties(false, null, List.of(), null, 1.0,
+                10000, 2, null, List.of());
     }
 
     @Override
@@ -61,6 +92,8 @@ public record TracingProperties(
                 + ", peerCount=" + peers.size()
                 + ", peerToken=" + (peerToken == null ? "unset" : "***")
                 + ", samplingRatio=" + samplingRatio + ", maxSpans=" + maxSpans
-                + ", peerTimeoutSeconds=" + peerTimeoutSeconds + "]";
+                + ", peerTimeoutSeconds=" + peerTimeoutSeconds
+                + ", peerProxy=" + (peerProxy == null ? "unset" : "set")
+                + "]";
     }
 }
